@@ -1,0 +1,88 @@
+#pragma once
+
+#include <sqlite3.h>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string_view>
+
+namespace Cipherazzi::Sqlite
+{
+struct DatabaseCloser { void operator()(sqlite3* value) const; };
+struct StatementCloser { void operator()(sqlite3_stmt* value) const; };
+using Database = std::unique_ptr<sqlite3, DatabaseCloser>;
+using Statement = std::unique_ptr<sqlite3_stmt, StatementCloser>;
+
+// Each helper throws the connection's SQLite error message when the statement fails.
+Statement prepare(sqlite3* database, const char* sql);
+void execute(sqlite3* database, const char* sql);
+int64_t scalar(sqlite3* database, const char* sql);
+int64_t scalar(const Statement& statement);
+void stepDone(sqlite3_stmt* statement);
+bool next(sqlite3_stmt* statement);
+
+inline const char* text(sqlite3_stmt* statement, int column)
+{
+    return reinterpret_cast<const char*>(sqlite3_column_text(statement, column));
+}
+
+inline int bindValue(sqlite3_stmt* statement, int index, int64_t value)
+{
+    return sqlite3_bind_int64(statement, index, value);
+}
+
+inline int bindValue(sqlite3_stmt* statement, int index, const char* value)
+{
+    return sqlite3_bind_text(statement, index, value, -1, SQLITE_TRANSIENT);
+}
+
+inline int bindValue(sqlite3_stmt* statement, int index, std::string_view value)
+{
+    return sqlite3_bind_text64(statement, index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+}
+
+inline int bindValue(sqlite3_stmt* statement, int index, std::span<const uint8_t> value)
+{
+    return sqlite3_bind_blob64(statement, index, value.data(), value.size(), SQLITE_TRANSIENT);
+}
+
+template<class T>
+std::optional<T> when(bool present, T value)
+{
+    return present ? std::optional{value} : std::nullopt;
+}
+
+template<class T>
+int bindValue(sqlite3_stmt* statement, int index, const std::optional<T>& value)
+{
+    return value ? bindValue(statement, index, *value) : sqlite3_bind_null(statement, index);
+}
+
+// Bind consecutive parameters and return the position for the next group.
+template<class... Values>
+int bindAt(sqlite3_stmt* statement, int index, const Values&... values)
+{
+    if (((bindValue(statement, index++, values) != SQLITE_OK) || ...))
+        throw std::runtime_error(sqlite3_errmsg(sqlite3_db_handle(statement)));
+    return index;
+}
+
+template<class... Values>
+sqlite3_stmt* bind(const Statement& statement, const Values&... values)
+{
+    auto* query = statement.get();
+    sqlite3_reset(query);
+    sqlite3_clear_bindings(query);
+    if constexpr (sizeof...(values) > 0)
+        bindAt(query, 1, values...);
+    return query;
+}
+
+template<class... Values>
+void execute(const Statement& statement, const Values&... values)
+{
+    stepDone(Sqlite::bind(statement, values...));
+}
+}

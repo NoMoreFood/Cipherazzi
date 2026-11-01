@@ -1,0 +1,136 @@
+using System.Text.Json;
+
+namespace Cipherazzi.Data;
+
+public sealed record MigrationChange(string Key, string Computer, string Application, string Peer, string Change,
+    long BaselineObservations, long CurrentObservations, double? BeforePercent, double? AfterPercent);
+
+public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, string DatabaseId, string ScopeKey,
+    int WindowMinutes, List<string> ClassificationRules, List<ReadinessRow> Rows)
+{
+    public const int CurrentSchemaVersion = 1;
+    public const int MaximumRows = 20000;
+    public const int MaximumWindowMinutes = 525600;
+    private const long MaximumFileBytes = 32 * 1024 * 1024;
+    private const int MaximumRules = 128;
+    private const int MaximumScopeKeyLength = 32768;
+    private const int MaximumDatabaseIdLength = 256;
+    private const int MaximumRuleLength = 128;
+    private const int MaximumRowKeyLength = 65536;
+    private const int MaximumFieldLength = 4096;
+    private const int MaximumCountEntries = 256;
+    private const int MaximumCountKeyLength = 512;
+    private const long MaximumRowTimeUs = 253402300799999000;
+    private const double PqKeyDecreaseThresholdPercent = 5.0;
+    private const double UnknownAuthIncreaseThresholdPercent = 10.0;
+    private const double FailureIncreaseThresholdPercent = 5.0;
+
+    public static MigrationBaseline Capture(PqcSnapshot snapshot, int windowMinutes) =>
+        new(CurrentSchemaVersion, DateTimeOffset.UtcNow, snapshot.DatabaseId, snapshot.ScopeKey,
+            windowMinutes, snapshot.RuleVersions, snapshot.Rows);
+
+    public void Save(string path) => SaveAsync(path).GetAwaiter().GetResult();
+
+    public Task SaveAsync(string path, CancellationToken cancellation = default)
+    {
+        Validate();
+        return ExportFile.WriteAsync(path, async (stream, token) =>
+        {
+            await JsonSerializer.SerializeAsync(stream, this, cancellationToken: token).ConfigureAwait(false);
+            if (stream.Length > MaximumFileBytes)
+                throw new InvalidDataException("Baseline exceeds 32 MiB. Narrow the current scope.");
+        }, cancellation);
+    }
+
+    public static MigrationBaseline Load(string path) => LoadAsync(path).GetAwaiter().GetResult();
+
+    public static async Task<MigrationBaseline> LoadAsync(string path, CancellationToken cancellation = default)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            ExportFile.StreamBufferBytes, FileOptions.Asynchronous);
+        if (stream.Length > MaximumFileBytes)
+            throw new InvalidDataException("Baseline exceeds 32 MiB.");
+        var baseline = await JsonSerializer.DeserializeAsync<MigrationBaseline>(stream, cancellationToken: cancellation)
+            .ConfigureAwait(false) ??
+            throw new InvalidDataException("The baseline is empty.");
+        baseline.Validate();
+        return baseline;
+    }
+
+    private void Validate()
+    {
+        // Comparison categories are exclusive per observation; decimal sums also reject overflowing input.
+        if (Schema != CurrentSchemaVersion || Rows is null || Rows.Count > MaximumRows ||
+            ClassificationRules is null || ClassificationRules.Count > MaximumRules ||
+            ScopeKey is null || ScopeKey.Length > MaximumScopeKeyLength ||
+            string.IsNullOrEmpty(DatabaseId) || DatabaseId.Length > MaximumDatabaseIdLength ||
+            ClassificationRules.Any(rule => string.IsNullOrEmpty(rule) || rule.Length > MaximumRuleLength) ||
+            WindowMinutes is < 0 or > MaximumWindowMinutes ||
+            Rows.Any(row => row is null || string.IsNullOrEmpty(row.Key) || row.Key.Length > MaximumRowKeyLength ||
+                new[] { row.Computer, row.Application, row.Peer,
+                row.Transport }.Any(value => value is null || value.Length > MaximumFieldLength) ||
+                row.FirstUs < 0 || row.LastUs < row.FirstUs || row.LastUs > MaximumRowTimeUs ||
+                row.Counts is null || row.Counts.Count > MaximumCountEntries ||
+                row.Counts.Keys.Any(key => key.Length > MaximumCountKeyLength) ||
+                row.Total < 0 || row.Counts.Values.Any(count => count < 0 || count > row.Total) ||
+                new[] { "Key establishment: ", "Server authentication: ", "Completion: " }.Any(prefix =>
+                    row.Counts.Where(count => count.Key.StartsWith(prefix, StringComparison.Ordinal))
+                        .Sum(count => (decimal)count.Value) > row.Total)) ||
+            Rows.Select(row => row.Key).Distinct(StringComparer
+                .OrdinalIgnoreCase).Count() != Rows.Count)
+            throw new InvalidDataException("The baseline format or counts are invalid.");
+    }
+
+    public List<MigrationChange> Compare(PqcSnapshot current, int windowMinutes, int minimumSamples)
+    {
+        if (minimumSamples < 1)
+            throw new ArgumentOutOfRangeException(nameof(minimumSamples));
+        if (ScopeKey != current.ScopeKey || WindowMinutes != windowMinutes)
+            throw new InvalidDataException("Baseline scope and time-window length must match the current view.");
+        if (Rows.Count > 0 && current.Rows.Count > 0 && !ClassificationRules.SequenceEqual(current.RuleVersions))
+            throw new InvalidDataException(
+                "Classification rules differ. Capture a baseline using the current classification rules.");
+        var before = Rows.ToDictionary(row => row.Key, StringComparer.OrdinalIgnoreCase);
+        var changes = new List<MigrationChange>();
+        foreach (var row in current.Rows)
+        {
+            if (!before.Remove(row.Key, out var baseline))
+            {
+                changes.Add(new(row.Key, row.Computer, row.Application, row.Peer, "New observed cohort",
+                    0, row.Total, null, null));
+                continue;
+            }
+            void Add(string text, double? first = null, double? last = null) =>
+                changes.Add(new(row.Key, row.Computer, row.Application,
+                    row.Peer, text, baseline.Total, row.Total, first, last));
+            if (baseline.Total < minimumSamples || row.Total < minimumSamples)
+            {
+                Add("Insufficient samples for comparison");
+                continue;
+            }
+            if (baseline.PqKeys > 0 && baseline.ClassicalKeys == 0 && row.ClassicalKeys > 0)
+                Add("Classical key establishment newly observed after PQ selection");
+            if (baseline.PqAuth > 0 && baseline.ClassicalAuth == 0 && row.ClassicalAuth > 0)
+                Add("Classical server authentication newly observed after PQ authentication");
+            foreach (var (label, first, last, threshold, decrease) in new[]
+            {
+                ("PQ key-selection share decreased", baseline.PqKeys, row.PqKeys,
+                    PqKeyDecreaseThresholdPercent, true),
+                ("Unknown server-authentication share increased", baseline.UnknownAuth, row.UnknownAuth,
+                    UnknownAuthIncreaseThresholdPercent, false),
+                ("Endpoint-reported failure share increased", baseline.Failures, row.Failures,
+                    FailureIncreaseThresholdPercent, false)
+            })
+            {
+                var firstPercent = first * 100.0 / baseline.Total;
+                var lastPercent = last * 100.0 / row.Total;
+                if ((decrease ? firstPercent - lastPercent : lastPercent - firstPercent) >= threshold)
+                    Add(label, firstPercent, lastPercent);
+            }
+        }
+        foreach (var row in before.Values)
+            changes.Add(new(row.Key, row.Computer, row.Application, row.Peer, "Cohort not observed in current scope",
+                row.Total, 0, null, null));
+        return changes;
+    }
+}

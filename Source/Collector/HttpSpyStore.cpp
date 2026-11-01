@@ -1,0 +1,311 @@
+#include "HttpSpyStore.h"
+#include "../Shared/FileSecurity.h"
+
+#include <sqlite3.h>
+#include <stdexcept>
+
+namespace Cipherazzi
+{
+std::filesystem::path HttpSpyStore::pathFor(const std::filesystem::path& journal)
+{
+    return journal.parent_path() / L"HttpSpy" / journal.filename();
+}
+
+HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, std::string runId, std::string source, int days,
+    uint64_t bytes, HttpSpyStatistics statistics) :
+    runId_(std::move(runId)), statistics_(std::move(statistics)), days_(days), bytes_(bytes)
+{
+    // An elevated collector keeps the folder private; replaying a capture without elevation stays with the user.
+    const auto absolute = std::filesystem::absolute(path);
+    const auto directory = absolute.parent_path();
+    const bool existing = !std::filesystem::create_directories(directory);
+    const bool administrative = FileSecurity::administrator();
+    if (administrative)
+    {
+        if (existing)
+            FileSecurity::requireAdministrativeOwner(directory);
+        FileSecurity::applyDacl(directory, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+        if (!existing)
+            FileSecurity::assignAdministrativeOwner(directory);
+
+        // Existing databases and SQLite sidecars may have protected permissions that ignore directory inheritance.
+        for (const auto suffix : {L"", L"-wal", L"-shm", L"-journal"})
+        {
+            auto file = absolute;
+            file += suffix;
+            const auto attributes = GetFileAttributesW(file.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                const auto error = GetLastError();
+                FileSecurity::require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND,
+                    "Inspect HTTP Spy storage");
+                continue;
+            }
+            if (attributes & FILE_ATTRIBUTE_DIRECTORY)
+                throw std::runtime_error("HTTP Spy storage must use ordinary files");
+            FileSecurity::requireAdministrativeOwner(file);
+            FileSecurity::requireAdministrativeWrites(file);
+            FileSecurity::applyDacl(file, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)");
+        }
+    }
+    sqlite3* database = nullptr;
+    const auto text = utf8(absolute.wstring());
+    const auto opened = sqlite3_open_v2(text.c_str(), &database,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+    database_.reset(database);
+    if (opened != SQLITE_OK)
+        throw std::runtime_error(database ? sqlite3_errmsg(database) : "Could not open the HTTP Spy database");
+    if (administrative)
+        FileSecurity::assignAdministrativeOwner(absolute);
+    sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
+    constexpr int InitialSchemaVersion = 1;
+    constexpr int StorePageSizeBytes = 8192;
+    const auto application = Sqlite::scalar(database, "PRAGMA application_id");
+    if (application != 0 && application != HttpSpyApplicationId)
+        throw std::runtime_error("The selected HTTP Spy database belongs to another application");
+    if (application == 0)
+    {
+        if (Sqlite::scalar(database, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'") != 0)
+            throw std::runtime_error("The selected HTTP Spy database is not empty");
+        Sqlite::execute(database, ("PRAGMA page_size=" + std::to_string(StorePageSizeBytes) +
+            "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
+    }
+    else if (const auto version = Sqlite::scalar(database, "PRAGMA user_version");
+        version != InitialSchemaVersion && version != HttpSpySchemaVersion)
+        throw std::runtime_error("Unsupported HTTP Spy database schema");
+    if (application == HttpSpyApplicationId && Sqlite::scalar(database, "PRAGMA user_version") == InitialSchemaVersion)
+        Sqlite::execute(database, ("BEGIN IMMEDIATE; "
+            "ALTER TABLE exchanges ADD COLUMN flow_started_us INTEGER NOT NULL DEFAULT 0; "
+            "ALTER TABLE exchanges ADD COLUMN connection_client_port INTEGER NOT NULL DEFAULT 0; "
+            "PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion) + "; COMMIT;").c_str());
+
+    // Deleted messages must not linger in free pages.
+    Sqlite::execute(database, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; "
+        "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;");
+    Sqlite::execute(database, R"SQL(
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS store (
+            id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL
+        ) STRICT;
+        INSERT OR IGNORE INTO store VALUES(1,lower(hex(randomblob(16))),0);
+        CREATE TABLE IF NOT EXISTS sessions (
+            run_id TEXT PRIMARY KEY, started_us INTEGER NOT NULL, updated_us INTEGER NOT NULL, source TEXT NOT NULL,
+            tls_flows INTEGER NOT NULL DEFAULT 0, decoded_flows INTEGER NOT NULL DEFAULT 0,
+            missing_secrets INTEGER NOT NULL DEFAULT 0, unsupported INTEGER NOT NULL DEFAULT 0,
+            failed INTEGER NOT NULL DEFAULT 0, exchanges INTEGER NOT NULL DEFAULT 0,
+            secrets INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS exchanges (
+            id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES sessions(run_id),
+            flow_id INTEGER NOT NULL, sequence INTEGER NOT NULL,
+            started_us INTEGER NOT NULL, request_end_us INTEGER, response_start_us INTEGER, ended_us INTEGER NOT NULL,
+            client_address TEXT NOT NULL, client_port INTEGER NOT NULL,
+            server_address TEXT NOT NULL, server_port INTEGER NOT NULL,
+            client_pid INTEGER, client_process TEXT NOT NULL, client_path TEXT NOT NULL, client_account TEXT NOT NULL,
+            server_pid INTEGER, server_process TEXT NOT NULL,
+            transport TEXT NOT NULL, scheme TEXT NOT NULL, version TEXT NOT NULL, method TEXT NOT NULL,
+            host TEXT NOT NULL, target TEXT NOT NULL, status INTEGER, reason TEXT NOT NULL,
+            request_headers TEXT NOT NULL, response_headers TEXT NOT NULL, request_body BLOB, response_body BLOB,
+            request_bytes INTEGER NOT NULL, response_bytes INTEGER NOT NULL, content_type TEXT NOT NULL,
+            state TEXT NOT NULL, note TEXT NOT NULL,
+            flow_started_us INTEGER NOT NULL DEFAULT 0, connection_client_port INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(run_id,flow_id,sequence)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS exchanges_time ON exchanges(started_us DESC,id DESC);
+        CREATE INDEX IF NOT EXISTS exchanges_ended ON exchanges(ended_us);
+    )SQL");
+    Sqlite::execute(database, ("PRAGMA application_id=" + std::to_string(HttpSpyApplicationId) + ";"
+        "PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion) + "; COMMIT;").c_str());
+    auto start = Sqlite::prepare(database,
+        "INSERT OR IGNORE INTO sessions(run_id,started_us,updated_us,source) VALUES(?,?,?,?)");
+    const auto started = nowUs();
+    Sqlite::execute(start, runId_, started, nowUs(), source.c_str());
+    upsert_ = Sqlite::prepare(database, R"SQL(
+        INSERT INTO exchanges (run_id,flow_id,sequence,started_us,request_end_us,response_start_us,ended_us,
+            client_address,client_port,server_address,server_port,client_pid,client_process,client_path,
+            client_account,server_pid,server_process,transport,scheme,version,method,host,target,status,reason,
+            request_headers,response_headers,request_body,response_body,request_bytes,response_bytes,content_type,
+            state,note,flow_started_us,connection_client_port)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(run_id,flow_id,sequence) DO UPDATE SET
+            started_us=excluded.started_us,request_end_us=excluded.request_end_us,
+            response_start_us=excluded.response_start_us,ended_us=excluded.ended_us,
+            client_pid=CASE WHEN @client_owner THEN excluded.client_pid ELSE exchanges.client_pid END,
+            client_process=CASE WHEN @client_owner THEN excluded.client_process
+                ELSE exchanges.client_process END,
+            client_path=CASE WHEN @client_owner THEN excluded.client_path ELSE exchanges.client_path END,
+            client_account=CASE WHEN @client_owner THEN excluded.client_account
+                ELSE exchanges.client_account END,
+            server_pid=CASE WHEN @server_owner THEN excluded.server_pid ELSE exchanges.server_pid END,
+            server_process=CASE WHEN @server_owner THEN excluded.server_process
+                ELSE exchanges.server_process END,
+            transport=excluded.transport,scheme=excluded.scheme,version=excluded.version,method=excluded.method,
+            host=excluded.host,target=excluded.target,status=excluded.status,reason=excluded.reason,
+            request_headers=excluded.request_headers,response_headers=excluded.response_headers,
+            request_body=excluded.request_body,response_body=excluded.response_body,
+            request_bytes=excluded.request_bytes,response_bytes=excluded.response_bytes,
+            content_type=excluded.content_type,state=excluded.state,note=excluded.note,
+            flow_started_us=excluded.flow_started_us,connection_client_port=excluded.connection_client_port
+    )SQL");
+    owners_ = Sqlite::prepare(database, R"SQL(
+        UPDATE exchanges SET
+            client_pid=CASE WHEN ?10 THEN ?4 ELSE client_pid END,
+            client_process=CASE WHEN ?10 THEN ?5 ELSE client_process END,
+            client_path=CASE WHEN ?10 THEN ?6 ELSE client_path END,
+            client_account=CASE WHEN ?10 THEN ?7 ELSE client_account END,
+            server_pid=CASE WHEN ?11 THEN ?8 ELSE server_pid END,
+            server_process=CASE WHEN ?11 THEN ?9 ELSE server_process END
+        WHERE run_id=?1 AND flow_id=?2 AND sequence=?3
+    )SQL");
+    session_ = Sqlite::prepare(database, R"SQL(
+        UPDATE sessions SET updated_us=?,tls_flows=?,decoded_flows=?,missing_secrets=?,unsupported=?,failed=?,
+            exchanges=?,secrets=? WHERE run_id=?
+    )SQL");
+    revision_ = Sqlite::prepare(database, "UPDATE store SET revision=revision+1 WHERE id=1");
+    if (administrative)
+        for (const auto suffix : {L"-wal", L"-shm"})
+        {
+            auto sidecar = absolute;
+            sidecar += suffix;
+            if (std::filesystem::exists(sidecar))
+                FileSecurity::assignAdministrativeOwner(sidecar);
+        }
+    nextMaintenance_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+}
+
+HttpSpyStore::~HttpSpyStore() = default;
+
+std::array<uint64_t, 7> HttpSpyStore::snapshot() const
+{
+    return statistics_ ? statistics_() : std::array<uint64_t, 7>{};
+}
+
+bool HttpSpyStore::due() const
+{
+    return std::chrono::steady_clock::now() >= nextStatistics_ && snapshot() != written_;
+}
+
+void HttpSpyStore::write(const HttpExchange& exchange)
+{
+    const auto account = exchange.clientOwner.account.empty() ? std::string{} :
+        exchange.clientOwner.accountDomain.empty() ? exchange.clientOwner.account :
+        exchange.clientOwner.accountDomain + "\\" + exchange.clientOwner.account;
+    auto* statement = Sqlite::bind(exchange.ownersOnly ? owners_ : upsert_, runId_, exchange.flowId, exchange.sequence);
+    int index = 4;
+    if (!exchange.ownersOnly)
+        index = Sqlite::bindAt(statement, index, exchange.startedUs,
+            Sqlite::when(exchange.requestEndUs != 0, exchange.requestEndUs),
+            Sqlite::when(exchange.responseStartUs != 0, exchange.responseStartUs),
+            exchange.endedUs ? exchange.endedUs : exchange.startedUs, exchange.client.text(), exchange.client.port,
+            exchange.server.text(), exchange.server.port);
+    index = Sqlite::bindAt(statement, index, Sqlite::when(exchange.clientOwner.pid != 0, exchange.clientOwner.pid),
+        exchange.clientOwner.name, exchange.clientOwner.path, account,
+        Sqlite::when(exchange.serverOwner.pid != 0, exchange.serverOwner.pid), exchange.serverOwner.name);
+    if (!exchange.ownersOnly)
+        index = Sqlite::bindAt(statement, index, exchange.transport, exchange.scheme, exchange.version, exchange.method,
+            exchange.host, exchange.target, Sqlite::when(exchange.status != 0, exchange.status), exchange.reason,
+            exchange.requestHeaders, exchange.responseHeaders,
+            Sqlite::when(exchange.requestBytes != 0, Bytes(exchange.requestBody)),
+            Sqlite::when(exchange.responseBytes != 0, Bytes(exchange.responseBody)),
+            static_cast<int64_t>(exchange.requestBytes), static_cast<int64_t>(exchange.responseBytes),
+            exchange.contentType, exchange.state, exchange.note, exchange.flowStartedUs,
+            exchange.connectionClientPort ? exchange.connectionClientPort : exchange.client.port);
+    Sqlite::bindAt(statement, index, exchange.clientOwner.pid || exchange.clientOwner.ambiguous,
+        exchange.serverOwner.pid || exchange.serverOwner.ambiguous);
+    Sqlite::stepDone(statement);
+}
+
+void HttpSpyStore::commit(std::vector<HttpExchange>& exchanges, bool final)
+{
+    // One transaction publishes messages and the counters that explain the connections left undecoded.
+    const auto counts = snapshot();
+    if (exchanges.empty() && counts == written_ && !final)
+        return;
+    Sqlite::execute(database_.get(), "BEGIN IMMEDIATE");
+    try
+    {
+        for (const auto& exchange : exchanges)
+            write(exchange);
+        auto* session = Sqlite::bind(session_, nowUs());
+        int index = 2;
+        for (const auto count : counts)
+            index = Sqlite::bindAt(session, index, static_cast<int64_t>(count));
+        Sqlite::bindAt(session, index, runId_);
+        Sqlite::stepDone(session);
+        Sqlite::execute(revision_);
+        Sqlite::execute(database_.get(), "COMMIT");
+    }
+    catch (...)
+    {
+        sqlite3_exec(database_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
+    constexpr auto StatisticsFlushInterval = std::chrono::seconds(2);
+    written_ = counts;
+    nextStatistics_ = std::chrono::steady_clock::now() + StatisticsFlushInterval;
+    exchanges.clear();
+}
+
+void HttpSpyStore::maintain(bool final)
+{
+    constexpr auto MaintenanceInterval = std::chrono::seconds(5);
+    constexpr int AgeDeleteBatchLimit = 512;
+    constexpr int SizeCleanupPasses = 8;
+    constexpr int SizeDeleteBatchLimit = 256;
+    constexpr int PassVacuumPages = 256;
+    constexpr int FinalVacuumPages = 128;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (!final && now < nextMaintenance_)
+        return;
+    nextMaintenance_ = now + MaintenanceInterval;
+
+    auto* database = database_.get();
+
+    // Publish retained messages and their revision together, deferring cleanup while another writer is active.
+    const auto begun = sqlite3_exec(database, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    if (begun == SQLITE_BUSY)
+        return;
+    if (begun != SQLITE_OK)
+        throw std::runtime_error(sqlite3_errmsg(database));
+    int64_t removed = 0;
+    try
+    {
+        // Age and size limits remove the oldest messages in bounded steps.
+        if (days_)
+        {
+            auto expired = Sqlite::prepare(database, ("DELETE FROM exchanges WHERE id IN "
+                "(SELECT id FROM exchanges WHERE ended_us<? ORDER BY ended_us LIMIT " +
+                std::to_string(AgeDeleteBatchLimit) + ")").c_str());
+            Sqlite::execute(expired, nowUs() - days_ * MicrosecondsPerDay);
+            removed += sqlite3_changes(database);
+        }
+        for (int pass = 0; bytes_ && pass < SizeCleanupPasses; ++pass)
+        {
+            const auto livePages = Sqlite::scalar(database, "PRAGMA page_count") -
+                Sqlite::scalar(database, "PRAGMA freelist_count");
+            const auto live = livePages * Sqlite::scalar(database, "PRAGMA page_size");
+            if (static_cast<uint64_t>(live) <= bytes_)
+                break;
+            Sqlite::execute(database, ("DELETE FROM exchanges WHERE id IN (SELECT id FROM exchanges ORDER BY id LIMIT " +
+                std::to_string(SizeDeleteBatchLimit) + ")").c_str());
+            const auto deleted = sqlite3_changes(database);
+            removed += deleted;
+            if (!deleted)
+                break;
+            Sqlite::execute(database, ("PRAGMA incremental_vacuum(" + std::to_string(PassVacuumPages) + ")").c_str());
+        }
+        if (removed)
+            Sqlite::execute(database, "UPDATE store SET revision=revision+1 WHERE id=1");
+        Sqlite::execute(database, "COMMIT");
+    }
+    catch (...)
+    {
+        sqlite3_exec(database, "ROLLBACK", nullptr, nullptr, nullptr);
+        throw;
+    }
+    if (removed)
+        Sqlite::execute(database, ("PRAGMA incremental_vacuum(" + std::to_string(FinalVacuumPages) + ")").c_str());
+    sqlite3_wal_checkpoint_v2(database, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+}
+}
