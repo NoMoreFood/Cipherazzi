@@ -32,7 +32,7 @@ msbuild .\Test\Native\Cipherazzi.Tests.vcxproj /restore /t:Rebuild /m /p:Configu
 
 This replaces the normal native outputs. Run `Build\Build.ps1 -Rebuild` before publishing regular binaries.
 
-The repository's [build prerequisites](../README.md#build) also apply to these checks.
+These checks use the same tools as the build. [Build requirements](../Build/README.md#requirements).
 
 ## Actual TLS exchanges and replay
 
@@ -165,4 +165,6 @@ Separate realistic enterprise workloads from stress cases beyond the supported p
 
 The separate `Cipherazzi-Test` repository contains the reference traffic and detection matrix scripts, including `Run-All-Tests.ps1`, `Verify-Detection.py`, and `Run-Reference-Matrix.py`. When using it alongside this checkout, point verification at the collector journal produced by that run. Its generated `CIPHERAZZI_DETECTION_REPORT.md` files are evidence for their original runs and should be preserved.
 
-Count detected probes and verified fields separately. A test can create a successful endpoint exchange while passive capture still lacks encrypted authentication, loopback visibility, or endpoint completion evidence. For extended live coverage, run [Verify-Network.py](Lab/Verify-Network.py) with `--extended --directory <run>`. The run directory must contain the capture journal for DTLS 1.3 and the IPv4 and IPv6 fragment probes, plus the DTLS 1.3 client's output. Record unavailable fields, failed probes, and capture losses alongside passing observations.
+Count detected probes and verified fields separately. A test can create a successful endpoint exchange while passive capture still lacks encrypted authentication, loopback visibility, or endpoint completion evidence. For extended live coverage, use `--extended --directory <run>`. Supply the capture journal for DTLS 1.3 and the IPv4 and IPv6 fragment probes, plus the DTLS 1.3 client's output. The IPv6 probe carries a fragmented DTLS 1.2 ClientHello. The DTLS 1.3 check combines visible hello evidence with a completion report. Record unavailable fields, failed probes, and capture losses alongside passing observations. [Verify-Network.py](Lab/Verify-Network.py).
+
+QUIC path fixtures check whether the Collector associates paths by their visible connection ID.

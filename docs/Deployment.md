@@ -2,13 +2,22 @@
 
 ## Choose an installation
 
-Use the MSI for enterprise installation with selected capture and output services. Capture options can be supplied through `COLLECTOROPTIONS`. A standalone collector service installation is also available. Both use the service name `Cipherazzi`; select one installation method for a machine.
+| What you want to do | What to install |
+| --- | --- |
+| Capture and investigate on the same computer | Keep **Collector** and **Viewer** selected in the MSI. |
+| Capture continuously on a server or managed PC | Install **Collector**. Add the optional relay or publisher if you need a shared database or event feed. |
+| Investigate captures made elsewhere | Install **Viewer** to open an existing journal or a shared database. |
+| Capture for one session or replay a packet capture | Use **Launch collector…** in the Viewer with the Collector available and the service stopped. |
 
-The MSI requires x64 Windows with OS build 14393 or later (Windows 10 version 1607, Windows Server 2016). For the managed applications, choose an edition within [.NET's supported Windows versions](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions). Live network capture also requires the [Packet Monitor streaming APIs](https://learn.microsoft.com/en-us/windows/win32/pktmon/packetmonitor/nf-packetmonitor-packetmonitorcreaterealtimestream). Where they are absent, the default capture selection continues with same-host traffic, process attribution, and endpoint sources, and the session's source says that network capture is unavailable; `--no-loopback` and `--source` still fail there. Verify live capture on every workstation and server OS image included in the rollout. The installer minimum alone does not establish capture availability on a particular build.
+The x64 MSI requires Windows 10 version 1607, Windows Server 2016, or later. Use a Windows edition supported by the bundled .NET runtime for the Viewer, Relay, and Publisher. [Microsoft's supported Windows versions](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions).
+
+Network-interface capture requires Windows Packet Monitor streaming. Where it is unavailable, the default capture still includes same-host traffic, local process ownership, and any enabled endpoint sources. Network-only capture and explicitly selected network components require Packet Monitor streaming. Verify the capture source in **Capture health** on each Windows image you plan to deploy. [Windows Packet Monitor streaming](https://learn.microsoft.com/en-us/windows/win32/pktmon/packetmonitor/nf-packetmonitor-packetmonitorcreaterealtimestream).
 
 ### MSI
 
-Build the package with `Build\Build.ps1 -Installer`, or obtain a built `Cipherazzi-win-x64.msi`. Run installation with administrative privileges. These examples run from the directory containing the MSI:
+Open `Cipherazzi-win-x64.msi`, choose the features you need, and finish setup with administrator approval. If you select **Collector**, its service starts automatically. With **Viewer** installed, open **Cipherazzi Viewer** from the Start menu and use **Connect** to browse to the default journal at `C:\ProgramData\Cipherazzi\capture.db`. [Get the installer from GitHub Releases](https://github.com/NoMoreFood/Cipherazzi/releases).
+
+For unattended installation, run one of these commands from an elevated PowerShell window in the directory containing the MSI. The first installs both Collector and Viewer.
 
 ```powershell
 msiexec.exe /i .\Cipherazzi-win-x64.msi /qn /norestart
@@ -16,9 +25,11 @@ msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Collector /qn /norestart
 msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Viewer /qn /norestart
 ```
 
-The first command installs Collector and Viewer. Collector includes the Java watcher, endpoint adapter, loopback capture package, and endpoint/publishing schemas. It also registers the `Cipherazzi` Windows Application event source. Viewer installs the desktop application, default configuration, and Start menu shortcut. The default application directory is `%ProgramFiles%\Cipherazzi`.
+The default application directory is `%ProgramFiles%\Cipherazzi`. The Collector runs as LocalSystem under the service name `Cipherazzi`, writes its log to `%ProgramData%\Cipherazzi\service.log`, and registers the `Cipherazzi` source in the Windows Application log. In Windows **Services**, start or stop **Cipherazzi Network Cryptography Monitor** as needed.
 
-The Collector feature installs an automatically started LocalSystem service with default capture options. Its journal is `%ProgramData%\Cipherazzi\capture.db`; its log is `%ProgramData%\Cipherazzi\service.log`. Optional raw classification and endpoint sources require explicit collector options and are disabled in this default installation. Set `COLLECTOROPTIONS` to the desired continuous capture options. Relay and Publisher are optional features; provision their configuration files before selecting them:
+Pass continuous capture settings in `COLLECTOROPTIONS` to enable optional sources or adjust retention. [Collector options](#collector-options).
+
+Prepare the Relay and Publisher configuration files before selecting their optional features. Pass absolute paths in `RELAYCONFIG` and `PUBLISHERCONFIG`.
 
 ```powershell
 msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Collector,Viewer `
@@ -27,16 +38,18 @@ msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Collector,Viewer,Relay,Publishe
     'RELAYCONFIG=C:\CipherazziConfig\relay.json' 'PUBLISHERCONFIG=C:\CipherazziConfig\publisher.json' /qn /norestart
 ```
 
-Use the supplied `relay.example.json` and `publisher.example.json` as starting points. The services run as LocalSystem by default and require access to their configuration, journal, and account-protected credentials. The relay and publisher write operational logs under `%ProgramData%\Cipherazzi`. Service recovery also applies when a worker returns an error. Existing journal directories and their immediate children must be owned by Administrators or SYSTEM and must not be reparse points.
+Start from the example configurations and set `source` to the local journal path, such as `C:\ProgramData\Cipherazzi\capture.db`. Relative paths resolve beside the configuration file. Both services run as LocalSystem by default, need access to their configuration and journal, and write operational logs under `%ProgramData%\Cipherazzi`. Provision any protected credentials for the account that will use them. [Relay example](../Source/Deployment/Relay.example.json), [Publisher example](../Source/Deployment/Publisher.example.json).
 
-An existing standalone service must be removed using its collector's `--uninstall` before installing the MSI Collector feature. Use Windows installed-app management or the MSI to remove an MSI installation. Uninstalling preserves journals and logs.
+If the journal directory already exists, setup requires Administrators or SYSTEM ownership of it and its immediate children. Setup rejects reparse points in those locations.
+
+If you installed the standalone Collector service, remove it with `--uninstall` before installing the MSI Collector feature. To remove an MSI installation, use Windows **Installed apps** or rerun the MSI and choose **Remove**. Uninstalling preserves journals and logs.
 
 ### Standalone service
 
 From an elevated console in a published application directory:
 
 ```powershell
-.\Cipherazzi.Collector.exe --install --replication-required
+.\Cipherazzi.Collector.exe --install
 sc.exe query Cipherazzi
 sc.exe stop Cipherazzi
 sc.exe start Cipherazzi
@@ -54,18 +67,24 @@ Journals and logs remain available after uninstallation. A collector executable 
 
 ## Interactive collection and replay
 
-These examples use published executables in the current directory and an existing writable journal directory:
+Use **Launch collector…** in the Viewer when you want to collect for one session or open a saved `.pcap` or `.pcapng` capture. Choose where to save the new journal and the Viewer opens it when collection starts. [Start or replay a capture in the Viewer](Viewer.md#start-or-replay-a-capture).
+
+For a one-minute capture from PowerShell, open an elevated console in the published application directory.
 
 ```powershell
-.\Cipherazzi.Collector.exe --db .\captures\capture.db
+New-Item -ItemType Directory -Path .\captures -Force | Out-Null
 .\Cipherazzi.Collector.exe --db .\captures\short.db --duration 60
-.\Cipherazzi.Collector.exe --list-sources
-.\Cipherazzi.Collector.exe --db .\captures\replay.db --replay .\capture.pcap --no-process
 ```
 
-Live collection requires an elevated console. Omit `--duration` for continuous collection; duration values must be positive. Press Ctrl+C to drain and stop. The interactive default journal is `cipherazzi.db` in the current directory.
+Leave out `--duration` to collect until you press Ctrl+C. Use `--list-sources` to see available capture sources. The interactive default journal is `cipherazzi.db` in the current directory. Open the journal in the Viewer while the Collector runs or after it exits.
 
-Replay accepts classic PCAP and PCAPNG directly with Ethernet, raw IP, raw IPv4, or raw IPv6 records. Classic PCAP supports microsecond and nanosecond timestamps. PCAPNG supports multiple sections and interfaces and uses each interface's timestamp resolution and offset. Simple Packet Blocks have no timestamp. Use `--no-process` for replay because captures lack historical process ownership. Use a new journal to keep separate experiments or replay evidence.
+To replay a saved capture, choose an existing packet capture and a new journal in a writable folder. Use `--no-process` because the file omits historical process ownership.
+
+```powershell
+.\Cipherazzi.Collector.exe --db .\replay.db --replay .\capture.pcap --no-process
+```
+
+Replay accepts classic PCAP and PCAPNG directly with Ethernet, raw IP, raw IPv4, or raw IPv6 records. Classic PCAP supports microsecond and nanosecond timestamps. PCAPNG supports multiple sections and interfaces and uses each interface's timestamp resolution and offset. Simple Packet Blocks have no timestamp.
 
 ## Collector options
 
@@ -99,7 +118,9 @@ Service installation supports continuous live capture options; replay, duration,
 
 ## HTTP Spy
 
-HTTP Spy records decoded messages in a separate local store. Enable it only when request and response contents are needed. For live interception of selected HTTPS traffic:
+Use HTTP Spy when you need request and response contents to troubleshoot an application. In **Launch collector…**, select **Decode web traffic (HTTP Spy)** and choose a journal. A **Key log** from a compatible application allows passive decoding. For live capture, **Launch target app with key log…** can start the application with the correct environment. Leaving **Key log** empty for live capture uses a local interception proxy with a temporary trusted root certificate. [View and export decoded messages](Viewer.md#export-and-decoded-messages).
+
+To limit live interception to a particular host or process, start the Collector from an elevated console.
 
 ```powershell
 .\Cipherazzi.Collector.exe --db .\captures\capture.db --httpspy `
@@ -134,9 +155,9 @@ These options require `--httpspy`. Host, process, and port filters apply only to
 
 ## Automatic local retention
 
-The collector periodically prunes eligible connection metadata, endpoint events, certificate links, and unreferenced certificates. Age cleanup uses activity timestamps and includes a five-minute quiet period. Connections must have ended or belong to a stopped capture session. Size pressure can prune eligible records younger than the age limit, oldest first. Age cleanup also waits until the containing capture session is old enough.
+The Collector cleans up old data automatically. The default age limit is 30 days and the default size target is 512 MiB of live journal pages. Cleanup can remove eligible connection metadata, endpoint events, certificate links, and unreferenced certificates. Connections must have ended or belong to a stopped capture session. Age cleanup uses activity timestamps, allows a five-minute quiet period, and waits for the capture session to age out. Under size pressure, the oldest eligible records go first, including records younger than the age limit.
 
-Retention protects active connections and records awaiting acknowledgement from every registered relay or event publishing destination. With `--replication-required`, records are also protected before a destination first registers. Without that option, ordinary retention can remove old records before a destination has ever been configured. Keep this distinction in mind when provisioning collectors ahead of central connectivity.
+Retention protects active connections and records awaiting acknowledgement from any registered relay or event publishing destination. If machines will start capturing before the destination is ready, use `--replication-required` to also protect records before the first destination registers.
 
 For example, a standalone service configured for upload protection and a larger local journal target can be installed with:
 
@@ -152,7 +173,7 @@ Setting both retention values to zero disables automatic pruning. This also requ
 
 ## Central metadata replication
 
-Create a destination database in SQL Server or PostgreSQL. The relay initializes the `cipherazzi` schema, tables, and indexes, so its initialization account needs the appropriate schema creation permissions. Use a separate read account for the viewer.
+Use the Relay to review metadata from several computers in a shared SQL Server or PostgreSQL database. Create the destination database and give the Relay account permission to initialize its `cipherazzi` schema, tables, and indexes. Use a separate read account for the Viewer.
 
 Provision an account-protected connection file with the relay. The command prompts for a connection string without echoing it. Use certificate-validated encrypted database connections; SQL Server also supports integrated authentication.
 

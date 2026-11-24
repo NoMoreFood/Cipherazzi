@@ -1,8 +1,10 @@
 # Syslog and Windows Event Log publishing
 
-`Cipherazzi.Publisher.exe` publishes committed local journal metadata to a syslog receiver, the Windows Application event log, or both. Publishing is optional and runs in a separate process. The collector continues collecting when a destination is unavailable. Select the optional MSI Publisher feature and supply `PUBLISHERCONFIG` to install a publishing service; prepare its destinations and configuration first.
+Use the Publisher to send capture events to your syslog receiver, the Windows Application log, or both. You can monitor capture health, review reported endpoint events, and send policy results to your existing tools. The Collector continues recording locally if a receiver goes offline.
 
-Use a local journal created by the collector. The publisher needs read/write access to the journal and its directory for durable cursors and SQLite sidecar files. The default service directory allows SYSTEM and Administrators to write; deploy publishing under an account with the required access. Prepare the receiver and choose the event kinds before enabling publishing across the fleet.
+Start with a local capture journal and choose the destination and event kinds you need. Run the Publisher under an account with read and write access to the journal and its directory so it can save delivery progress. The default service directory grants write access to SYSTEM and Administrators.
+
+On first use, the Publisher sends available history. Add `--start-now` when setting up a new destination if you want to send only new events. Test delivery to the chosen receiver before enabling the optional **Event publishing service** in the MSI. [Service setup](Deployment.md#msi).
 
 ## Syslog
 
@@ -13,7 +15,9 @@ From a published or installed application directory:
     --syslog tls://siem.example:6514
 ```
 
-Configure the receiver for [RFC 5424](https://www.rfc-editor.org/rfc/rfc5424) messages with [RFC 5425](https://www.rfc-editor.org/rfc/rfc5425) octet-counted framing. The application name is `Cipherazzi`; message IDs are `CONNECTION`, `ENDPOINT`, `HEALTH`, and optional `POLICY`. The message body is one JSON object. The default facility is `local0`; `--facility <0..23>` selects another facility.
+At the receiver, look for application name `Cipherazzi` with message IDs `CONNECTION`, `ENDPOINT`, `HEALTH`, or `POLICY`, depending on your event selection. The message body is one JSON object. The default facility is `local0`. Use `--facility <0..23>` to select another facility.
+
+Configure the receiver for syslog messages with octet-counted framing. [Syslog message format (RFC 5424)](https://www.rfc-editor.org/rfc/rfc5424), [TLS transport (RFC 5425)](https://www.rfc-editor.org/rfc/rfc5425).
 
 TLS requires a valid server certificate for the destination hostname and an accepted trust chain. The publisher enables TLS 1.2 and TLS 1.3 and uses online certificate revocation checks. For an enterprise CA, supply a PEM certificate bundle or DER certificate:
 
@@ -53,6 +57,8 @@ Run Windows publishing alone or alongside syslog:
 .\Cipherazzi.Publisher.exe --source "$env:ProgramData\Cipherazzi\capture.db" `
     --syslog tls://siem.example:6514 --windows-events
 ```
+
+Open **Event Viewer** → **Windows Logs** → **Application** and filter by the `Cipherazzi` source to confirm receipt. Use the event IDs to narrow the list.
 
 | Event ID | Metadata |
 | --- | --- |

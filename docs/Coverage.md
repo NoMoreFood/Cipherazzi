@@ -1,6 +1,16 @@
 # Capture coverage and limitations
 
-Cipherazzi records observable evidence and preserves unknowns. Capture depends on packets reaching a selected Packet Monitor component, supported framing, complete bounded reassembly, and the collector starting early enough to see the relevant exchange. A detected protocol or visible server selection does not establish successful authentication or tunnel completion.
+Start capture before the application opens a connection and make sure the chosen capture source can see its traffic. If a result is missing, check **Capture health** for losses or inspection limits. Encrypted fields may require an endpoint report. [Troubleshoot a quiet or incomplete capture](Viewer.md#check-a-quiet-or-incomplete-capture).
+
+## Interpret a connection
+
+| What you want to know | What to check |
+| --- | --- |
+| Which settings did the peers negotiate? | Client offers show what the client proposed. A visible server hello shows what the server selected. |
+| Did the handshake complete, and did the application trust the peer? | Look for a matching endpoint report with completion and peer verification. |
+| Which signature algorithms were used? | Review the certificate's signature algorithm and the handshake signature separately. A TLS 1.3 handshake signature usually requires endpoint telemetry. |
+| Did the connection use post-quantum cryptography? | Check key establishment and authentication separately. A hybrid key exchange can use classical authentication. |
+| Is unidentified traffic encrypted? | Treat **Possible encryption** as a clue. Compression and random data can also produce high-entropy samples. |
 
 ## Network evidence
 
@@ -29,6 +39,8 @@ Cipherazzi records observable evidence and preserves unknowns. Capture depends o
 | SMTP, IMAP, POP3, and FTP | Visible login and authentication-mechanism evidence, with TLS inspection after supported upgrades. | Credentials and application content are not retained; encrypted logins are unavailable from metadata capture. |
 | PostgreSQL and MySQL startup | Encryption requests and available responses, TLS transitions, visible authentication methods, and plaintext-password presence. | Startup inspection is bounded to 256 KiB per buffered message. Passwords, queries, and result data are not retained; reported authentication results are not independently verified. |
 | Unidentified TCP/UDP with `--classify-raw` | Statistics and a possible-encryption classification for high-entropy samples of at least 4096 bytes. | Compression and random data can produce the same signal. Cipher, mode, key size, and successful encryption cannot be inferred from entropy. |
+
+In the Viewer, a TDS or RDP exchange with visible TLS hellos is listed under its TLS version. Expand the connection details to see the TDS or RDP negotiation.
 
 IPv4 and IPv6 fragmentation is supported when a complete, consistent datagram fits the reassembly limits. Conflicting or overlapping IP fragments are rejected. Missing fragments, timed-out assemblies, or exhausted limits leave incomplete evidence. DTLS handshake-fragment retransmissions must be consistent.
 
@@ -60,23 +72,6 @@ The collector bounds flow tracking, inspection storage, queues, IP/DTLS assembli
 
 Packet Monitor streaming has a per-packet capture buffer limit of 9000 bytes in the collector. Oversized packet appearances, including some offload representations, can be dropped and counted as capture loss/truncation. Supported Packet Monitor offload representations are normalized during decoding; arbitrary oversized or unsupported framing is not guaranteed to be observable.
 
-Test capture capacity with database queries and replication running at their expected load. A rise in `capture_lost` with `queue_lost` at zero means packets were lost before reaching the collector queue. Moving competing work off the capture machine can help. Check both hello messages against the expected connections when validating a capture.
+Test capture capacity with database queries and replication running at their expected load. If **Capture losses** rises while **Packet queue losses** stays at zero, packets were lost before they reached the Collector's queue. Moving competing work off the capture computer can help. Check both hello messages against the expected connections when validating a capture.
 
 Inspect **Capture health** for losses, truncation, malformed input, unsupported capture layers, flow admission limits, reassembly limits, and process/endpoint source errors. Increasing inspection memory cannot recover packets already lost by Windows or enlarge the streaming packet-size limit. A TCP stream is searched for a TLS record, including one that follows STARTTLS, within the first mebibyte of each direction; a connection with no handshake in that span ends inspection without counting as a reassembly limit, while one that stops after a hello was seen is counted. Missing counters do not prove that uncaptured loopback or encrypted fields were observed.
-
-Use completion, peer verification, algorithm classification, and certificate evidence independently. In particular:
-
-- A client offer does not establish a server selection.
-- A server selection does not establish handshake completion.
-- A hybrid or post-quantum key exchange does not establish post-quantum authentication.
-- A certificate's signature algorithm does not establish the encrypted handshake signature algorithm.
-- A public certificate observed on the wire does not establish endpoint trust.
-- A high-entropy payload does not identify an encryption algorithm.
-
-## Verification boundaries
-
-Optional [syslog and Windows Event Log publishing](Publishing.md) exports selected committed snapshots and capture health. It retains the recorded evidence boundaries and can coalesce intermediate changes; enabling an output does not add capture or endpoint coverage.
-
-Live lab checks cover DTLS 1.0/1.2/1.3 and fragmented IPv4 and IPv6 datagrams. The extended IPv6 probe carries a fragmented DTLS 1.2 ClientHello. The DTLS 1.3 check combines cleartext hello observations with endpoint completion evidence. QUIC path fixtures exercise association by visible connection ID.
-
-Detection reports can include expectations that are unavailable from passive capture. Verify each expected field against its evidence source. A count of detected probes is not proof that every requested authentication or completion field was established. See [verification guidance](../Test/README.md) for running and interpreting checks.
