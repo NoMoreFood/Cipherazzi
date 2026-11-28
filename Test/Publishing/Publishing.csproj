@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
   </PropertyGroup>
+  <Import Project="../../Build/ManagedRuntime.props" />
   <ItemGroup>
     <ProjectReference Include="../../Source/Publisher/Cipherazzi.Publisher.csproj" />
   </ItemGroup>

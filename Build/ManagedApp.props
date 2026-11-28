@@ -1,0 +1,11 @@
+<Project>
+  <Import Project="ManagedRuntime.props" />
+  <!-- Keep the Windows publish settings local to the executable and out of library restores. -->
+  <PropertyGroup>
+    <ApplicationIcon>$(CipherazziRoot)Source/Assets/Cipherazzi.ico</ApplicationIcon>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishSelfContained>true</PublishSelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+</Project>

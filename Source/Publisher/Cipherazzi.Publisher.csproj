@@ -1,16 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <ApplicationIcon>../Assets/Cipherazzi.ico</ApplicationIcon>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <PublishSingleFile>true</PublishSingleFile>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
+  <Import Project="../../Build/ManagedApp.props" />
   <ItemGroup>
     <ProjectReference Include="../Data/Cipherazzi.Data.csproj" />
     <Compile Include="../Shared/Deployment.cs" Link="Deployment.cs" />
-    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.14" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="$(SqliteCoreVersion)" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="$(SqliteBundleVersion)" />
   </ItemGroup>
 </Project>

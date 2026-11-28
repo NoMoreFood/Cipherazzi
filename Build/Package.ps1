@@ -21,8 +21,7 @@ foreach ($cipherApplication in @('Viewer', 'Relay', 'Publisher'))
 {
     $cipherProject = Join-Path $cipherRoot "Source/$cipherApplication/Cipherazzi.$cipherApplication.csproj"
     $cipherPublish = Join-Path $cipherBuild "publish/$Configuration/$cipherApplication"
-    dotnet publish $cipherProject -c $Configuration -r win-x64 --self-contained true `
-        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+    dotnet publish $cipherProject -c $Configuration -p:RestoreLockedMode=true `
         -p:DebugType=None -p:DebugSymbols=false "-p:ProductVersion=$ProductVersion" -o $cipherPublish
     if ($LASTEXITCODE) { throw "$cipherApplication publishing failed." }
     Copy-Item -LiteralPath (Join-Path $cipherPublish "Cipherazzi.$cipherApplication.exe") -Destination $cipherStage
