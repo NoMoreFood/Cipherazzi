@@ -75,7 +75,7 @@ internal static class LayoutAudit
                             if (index == 4)
                             {
                                 // Scroll the actual workspace to prove cohorts and their properties remain usable.
-                                var readiness = controls.OfType<ReadinessView>().Single();
+                                var readiness = tabs.SelectedTab!.Controls.OfType<ReadinessView>().Single();
                                 var scrolling = Descendants(readiness).OfType<ScrollableControl>()
                                     .FirstOrDefault(control => control.AutoScroll) ?? readiness;
                                 var cohorts = Descendants(readiness).OfType<DataGridView>()

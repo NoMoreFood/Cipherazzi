@@ -48,7 +48,7 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
     const auto retained = flow.memory();
     const auto direction = packet.source == key.a ? 0 : 1;
     bool updated = false, invalid = false;
-    const bool valid = (*flow.streams)[direction].feed(packet.payload, [&](const Hello& hello)
+    const bool valid = (*flow.streams)[direction].feed(packet.payload, [&](Hello& hello)
     {
         if (hello.type == 1 || hello.type == 2)
         {
@@ -60,7 +60,7 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
             }
             observation.source = source;
             observation.destination = hello.client ? packet.destination : packet.source;
-            applyHello(observation, hello, timestampUs);
+            applyHello(observation, std::move(hello), timestampUs);
         }
         else if (hello.type == 3)
         {

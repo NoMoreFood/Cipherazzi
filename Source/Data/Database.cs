@@ -24,7 +24,10 @@ public sealed record PageCursor(long Time, long Id)
 }
 
 public sealed record Snapshot(List<ConnectionRow> Rows, bool HasMore, string Health, string Diagnostics,
-    (string Identity, long Revision) Stamp);
+    (string Identity, long Revision) Stamp)
+{
+    internal FindingPolicy? Policy { get; init; }
+}
 
 public sealed record CaptureHealth(string Health, string Diagnostics);
 
@@ -84,12 +87,12 @@ public static class Database
         => ReadIfChanged(source, query, cancellation, null, policy)!;
 
     public static Snapshot? ReadIfChanged(DatabaseSource source, Query query, CancellationToken cancellation,
-        (string Identity, long Revision)? knownStamp, FindingPolicy? policy = null)
+        (string Identity, long Revision)? knownStamp, FindingPolicy? policy = null, Snapshot? previousPage = null)
     {
         // Each background read is bounded, cancellable, and releases its connection promptly.
         using var connection = source.OpenValidated(cancellation);
         var stamp = ReadStamp(source, connection, null, cancellation);
-        if (stamp == knownStamp)
+        if (stamp == knownStamp && (previousPage is null || previousPage.Policy == policy))
             return null;
 
         using var command = connection.CreateCommand();
@@ -114,14 +117,35 @@ public static class Database
         if (query.PageSize is < MinimumPageSize or > MaximumPageSize)
             throw new ArgumentOutOfRangeException(nameof(query),
                 $"Page size must be between {MinimumPageSize} and {MaximumPageSize}.");
-        var rows = new List<ConnectionRow>(query.PageSize + 1);
+        // A live page can retain observations whose last write predates its revision.
+        var previous = previousPage is not null && previousPage.Stamp == knownStamp &&
+            previousPage.Stamp.Identity == stamp.Identity && previousPage.Stamp.Revision < stamp.Revision &&
+            previousPage.Policy == policy ? previousPage.Rows.ToDictionary(row => row.Id) : null;
+        var rows = new List<ConnectionRow>(query.PageSize);
+        var fields = new ObservationDetails.FieldIndex();
+        var findings = policy ?? new FindingPolicy();
+        var hasMore = false;
         using (var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
         {
+            var idColumn = reader.GetOrdinal("id");
+            var revisionColumn = reader.GetOrdinal("change_revision");
             while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
             {
                 cancellation.ThrowIfCancellationRequested();
-                string Text(string name) => reader.IsDBNull(reader.GetOrdinal(name)) ? "" : reader[name].ToString()!;
+                if (rows.Count == query.PageSize)
+                {
+                    hasMore = true;
+                    break;
+                }
+                string Text(string name) => reader[name].ToString()!;
                 long Number(string name) => Convert.ToInt64(reader[name]);
+                var id = reader.GetInt64(idColumn);
+                if (previous is not null && reader.GetInt64(revisionColumn) <= previousPage!.Stamp.Revision &&
+                    previous.TryGetValue(id, out var cached) && cached.Value("Computer") == Text("computer_name"))
+                {
+                    rows.Add(cached);
+                    continue;
+                }
                 var ipv6 = Number("ip_version") == 6;
                 string Address(string name) => (ipv6 ? "[" + Text(name + "_address") + "]" :
                     Text(name + "_address")) + ":" + Text(name + "_port");
@@ -135,8 +159,10 @@ public static class Database
                 }
                 var sourceOwner = Owner("source");
                 var destinationOwner = Owner("destination");
-                var process = string.Join(" / ", new[] { sourceOwner, destinationOwner }.Where(s => s.Length != 0));
-                var time = DateTimeOffset.FromUnixTimeMilliseconds(Number("first_us") / 1000).ToLocalTime();
+                var process = sourceOwner.Length == 0 ? destinationOwner : destinationOwner.Length == 0 ? sourceOwner :
+                    sourceOwner + " / " + destinationOwner;
+                var firstUs = Number("first_us");
+                var time = DateTimeOffset.FromUnixTimeMilliseconds(firstUs / 1000).ToLocalTime();
                 var tls = Text("tls_name");
                 var sni = Text("sni");
                 var ech = Number("ech_offered") != 0;
@@ -194,19 +220,16 @@ public static class Database
                     "possible_encryption" => "Possible encryption",
                     _ => Text("state")
                 };
-                var row = new ConnectionRow(Number("id"), Number("first_us"), time.ToString("HH:mm:ss.fff"),
+                var row = new ConnectionRow(id, firstUs, time.ToString("HH:mm:ss.fff"),
                     Address("source"), Address("destination"), Display(tls), Display(Text("cipher_name")),
                     sni.Length == 0 ? "—" : sni + (ech ? " [ECH]" : ""),
                     process.Length == 0 ? "Unattributed" : process, state);
-                rows.Add(ObservationDetails.Enrich(row, Text, policy));
+                rows.Add(ObservationDetails.Enrich(row, Text, findings, fields));
             }
         }
 
         var health = ReadHealth(source, connection, cancellation);
-        var hasMore = rows.Count > query.PageSize;
-        if (hasMore)
-            rows.RemoveAt(query.PageSize);
-        return new Snapshot(rows, hasMore, health.Health, health.Diagnostics, stamp);
+        return new Snapshot(rows, hasMore, health.Health, health.Diagnostics, stamp) { Policy = policy };
     }
 
     public static CaptureHealth ReadHealth(DatabaseSource source, CancellationToken cancellation)

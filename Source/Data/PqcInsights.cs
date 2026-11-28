@@ -355,7 +355,7 @@ internal static class ObservationSql
                 string.Join(" OR ", jsonFields.Select(field => Matches(field == "transport" ?
                     "COALESCE(evidence.transport,'TCP')" : "evidence." + field))) + ")" :
                 source.TextMatch(command, jsonFields.Select(field => field == "transport" ?
-                    $"COALESCE({source.JsonText(field)},'TCP')" : source.JsonText(field)).ToArray(),
+                    $"COALESCE({source.Evidence(field)},'TCP')" : source.Evidence(field)).ToArray(),
                     "@pattern", query.Search);
             filters.Add("(" + source.TextMatch(command, columns, "@pattern", query.Search) +
                 " OR " + jsonMatches + " OR " +
@@ -381,6 +381,7 @@ public static class PqcInsights
         ["public_key_oid", "signature_oid", "public_key_class", "certificate_signature_class"];
     public static readonly string[] Dimensions = ["Client application",
         "Server application", "Collector computer", "Server name"];
+    // The collector's crypto_profile column lists these fields in this order.
     internal static readonly string[] ProfileFields = ["transport",
         "selected_group_id", "group_class", "group_standardization",
         "classification_rule_version", "selected_psk_index", "handshake_signature", "client_handshake_signature",
@@ -389,11 +390,17 @@ public static class PqcInsights
         "success", "peer_verified", "handshake_signature_id",
         "authentication_class", "local_handshake_signature_id", "local_authentication_class", "certificate_facts"];
 
-    public static string CertificateFacts(DatabaseSource source, bool cached = false) =>
-        $"(SELECT {CertificateAggregate(source, cached, out var tables)} FROM {tables} " +
+    private enum CertificateLookup { Direct, Cached, Catalog }
+
+    public static string CertificateFacts(DatabaseSource source, bool cached = false) => CertificateFacts(source,
+        cached ? CertificateLookup.Cached : CertificateLookup.Direct, out _);
+
+    private static string CertificateFacts(DatabaseSource source, CertificateLookup lookup, out string catalog) =>
+        $"(SELECT {CertificateAggregate(source, lookup, out var tables, out catalog)} FROM {tables} " +
         "WHERE l.run_id=c.run_id AND l.flow_id=c.flow_id)";
 
-    private static string CertificateAggregate(DatabaseSource source, bool cached, out string tables)
+    private static string CertificateAggregate(DatabaseSource source, CertificateLookup lookup, out string tables,
+        out string catalog)
     {
         var fields = CertificateFields;
         var key = source.Provider == DatabaseProvider.SqlServer ? "[key]" : "key";
@@ -426,11 +433,21 @@ public static class PqcInsights
         var projection = string.Join(',', fields.Select((field, index) => values[index] + " AS " + field));
         tables = $"{source.Prefix}connection_certificates l JOIN " +
             $"{source.Prefix}certificates p ON p.sha256=l.sha256";
+        catalog = "";
         if (source.Provider == DatabaseProvider.Sqlite)
         {
-            if (cached)
+            var normalized = $"(SELECT CONCAT({string.Join(",'|',", values)}) FROM {entries})";
+            if (lookup == CertificateLookup.Catalog)
             {
-                var normalized = $"(SELECT CONCAT({string.Join(",'|',", values)}) FROM {entries})";
+                // Repeated presentations in a full-journal assessment share one decoded certificate.
+                catalog = $"certificate_algorithms AS MATERIALIZED (SELECT p.sha256,{normalized} AS facts " +
+                    "FROM certificates p WHERE EXISTS (SELECT 1 FROM connection_certificates l " +
+                    "WHERE l.sha256=p.sha256)),";
+                tables = "connection_certificates l JOIN certificate_algorithms p ON p.sha256=l.sha256";
+                value = "CONCAT(l.role,'|',p.facts)";
+            }
+            else if (lookup == CertificateLookup.Cached)
+            {
                 value = $"CONCAT(l.role,'|',CASE WHEN LENGTH(CAST(p.sha256 AS BLOB))={CryptoPolicy.Sha256HexLength} " +
                     "THEN COALESCE(cipherazzi_certificate_lookup(HEX(p.sha256))," +
                     $"cipherazzi_certificate_cache(HEX(p.sha256),{normalized})) ELSE {normalized} END)";
@@ -451,11 +468,9 @@ public static class PqcInsights
         };
     }
 
-    private static string CryptoProfile(DatabaseSource source)
+    private static string CryptoProfile()
     {
-        // Match the collector's expression index and discard fields unused by assessment.
-        var document = source.SafeJson("c.crypto_json");
-        var fields = string.Join(',', ProfileFields.Select(field => $"'$.{field}'"));
+        // The collector stores the profile fields as a column; keep only the endpoint report fields assessment reads.
         var endpoint = string.Join(',', EndpointFields.Select(field => $"'$.{field}'"));
         var reportsPath = "$[" + (ProfileFields.Length - 1) + "]";
         return $"(SELECT JSONB_SET(profile,'{reportsPath}',CASE WHEN " +
@@ -463,7 +478,7 @@ public static class PqcInsights
             $"JSONB_GROUP_ARRAY(JSONB_EXTRACT(report.value,{endpoint})) " +
             $"FROM JSONB_EACH(profile,'{reportsPath}') report " +
             $"WHERE JSON_TYPE(profile,'{reportsPath}')='array') ELSE JSONB_ARRAY(NULL) END) FROM " +
-            $"(SELECT JSONB_EXTRACT({document},{fields}) AS profile))";
+            "(SELECT c.crypto_profile AS profile))";
     }
 
     private static (string Profile, string Join) PostgresCryptoProfile()
@@ -578,61 +593,7 @@ public static class PqcInsights
             DatabaseSource.RemoteQueryTimeoutSeconds : DatabaseSource.RemoteLongTimeoutSeconds;
         var (databaseId, revision) = Database.ReadStamp(source, connection, transaction, cancellation);
 
-        // Reuse the journal's compact evidence projection while keeping other policy reads on their own plan.
-        var profileIndex = "";
-        if (source.Provider == DatabaseProvider.Sqlite && readTls)
-        {
-            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE type='index' AND name='connections_readiness' " +
-                "AND tbl_name='connections'";
-            if (command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult() is not null)
-                profileIndex = " INDEXED BY connections_readiness";
-        }
-
-        // TLS policies and certificate readiness apply to TLS and DTLS, including partial hellos.
         var scope = ObservationSql.Where(source, query, command, sinceUs, untilUs);
-        var where = scope +
-            $" AND c.tls_name NOT IN ({PolicyEvaluator.NonTlsProtocolNamesSql})";
-        var fields = new[] { "computer_name", "source_process",
-            "source_path", "destination_process", "destination_path",
-            "sni", "destination_address", "destination_port", "tls_version",
-                "group_name", "key_exchange", "authentication",
-            "crypto_profile", "certificate_facts", "ech_offered" };
-        // Aggregate complete remote scans in one pass and use indexed certificate lookups for scoped reads.
-        var local = source.Provider == DatabaseProvider.Sqlite;
-        var sqlServer = source.Provider == DatabaseProvider.SqlServer;
-        var materialized = local ? "MATERIALIZED " : "";
-        var selected = fields.Select(field => local && field == "crypto_profile" ? "JSON(crypto_profile)" : field);
-        var (cryptoProfile, cryptoJoin) = sqlServer ? ("", "") : local ?
-            (CryptoProfile(source), "") : PostgresCryptoProfile();
-        var aggregateChains = !local && scope == "1=1";
-        var certificateFacts = aggregateChains ? "chains.facts" : CertificateFacts(source, local);
-        var chains = "";
-        var chainJoin = "";
-        if (aggregateChains)
-        {
-            var aggregate = CertificateAggregate(source, false, out var tables);
-            chains = $"""
-                chains AS (SELECT l.run_id,l.flow_id,{aggregate} AS facts FROM {tables} GROUP BY l.run_id,l.flow_id),
-                """;
-            var join = sqlServer ? "LEFT HASH JOIN" : "LEFT JOIN";
-            chainJoin = $" {join} chains ON chains.run_id=c.run_id AND chains.flow_id=c.flow_id";
-        }
-        var from = ConnectionsWithSessions(source, profileIndex) + chainJoin + cryptoJoin;
-        const string observationColumns = "s.computer_name,c.source_process,c.source_path,c.destination_process," +
-            "c.destination_path,c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
-            "c.key_exchange,c.authentication";
-        var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered";
-        var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
-        var grouped = string.Join(',', fields);
-        command.CommandText = sqlServer ? SqlServerReadinessSql(sqlChains, from, where, projection, grouped) : $"""
-            WITH {chains} profiles AS {materialized}
-                (SELECT c.id,c.first_us,c.last_us,{projection},{cryptoProfile} AS crypto_profile
-                    FROM {from} WHERE {where})
-            SELECT MIN(id),MIN(first_us),{string.Join(',', selected)},COUNT(*),MAX(last_us)
-                FROM profiles GROUP BY {grouped}
-            """;
-        if (local)
-            command.CommandText += " ORDER BY MIN(id)";
 
         // Coalesce equivalent evidence and scope before evaluating policies and updating histograms.
         void Assess(Assessment profile)
@@ -739,8 +700,62 @@ public static class PqcInsights
         using var registration = cancellation.Register(command.Cancel);
         if (readTls)
         {
+            // TLS policies and certificate readiness apply to TLS and DTLS, including partial hellos.
+            var where = scope +
+                $" AND c.tls_name NOT IN ({PolicyEvaluator.NonTlsProtocolNamesSql})";
+            var fields = new[] { "computer_name", "source_process",
+                "source_path", "destination_process", "destination_path",
+                "sni", "destination_address", "destination_port", "tls_version",
+                "group_name", "key_exchange", "authentication",
+                "crypto_profile", "certificate_facts", "ech_offered" };
+
+            // Aggregate complete remote scans in one pass and use indexed certificate lookups for scoped reads.
+            var local = source.Provider == DatabaseProvider.Sqlite;
+            var sqlServer = source.Provider == DatabaseProvider.SqlServer;
+            // In SQLite a limit keeps the profiles a streamed co-routine: each row's subqueries run once and
+            // feed the grouping directly instead of filling a temporary table first.
+            var streamed = local ? " LIMIT -1" : "";
+            var selected = fields.Select(field => local && field == "crypto_profile" ? "JSON(crypto_profile)" : field);
+            var (cryptoProfile, cryptoJoin) = sqlServer ? ("", "") : local ?
+                (CryptoProfile(), "") : PostgresCryptoProfile();
+            var aggregateChains = !local && scope == "1=1";
+            var lookup = !local ? CertificateLookup.Direct :
+                scope == "1=1" ? CertificateLookup.Catalog : CertificateLookup.Cached;
+            string certificateFacts, chains;
+            var chainJoin = "";
+            if (aggregateChains)
+            {
+                certificateFacts = "chains.facts";
+                var aggregate = CertificateAggregate(source, CertificateLookup.Direct, out var tables, out _);
+                chains = $"""
+                    chains AS (SELECT l.run_id,l.flow_id,{aggregate} AS facts FROM {tables}
+                        GROUP BY l.run_id,l.flow_id),
+                    """;
+                var join = sqlServer ? "LEFT HASH JOIN" : "LEFT JOIN";
+                chainJoin = $" {join} chains ON chains.run_id=c.run_id AND chains.flow_id=c.flow_id";
+            }
+            else
+                certificateFacts = CertificateFacts(source, lookup, out chains);
+            var from = ConnectionsWithSessions(source) + chainJoin + cryptoJoin;
+            const string observationColumns = "s.computer_name,c.source_process,c.source_path,c.destination_process," +
+                "c.destination_path,c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
+                "c.key_exchange,c.authentication";
+            var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered";
+            var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
+            var grouped = string.Join(',', fields);
+            command.CommandText = sqlServer ? SqlServerReadinessSql(sqlChains, from, where, projection, grouped) : $"""
+                WITH {chains} profiles AS
+                    (SELECT c.id,c.first_us,c.last_us,{projection},{cryptoProfile} AS crypto_profile
+                        FROM {from} WHERE {where}{streamed})
+                SELECT MIN(id),MIN(first_us),{string.Join(',', selected)},COUNT(*),MAX(last_us)
+                    FROM profiles GROUP BY {grouped}
+                """;
+            if (local)
+                command.CommandText += " ORDER BY MIN(id)";
+
             // Cache native validation by fingerprint within this snapshot, retaining only bounded algorithm facts.
-            var sqlite = connection as Microsoft.Data.Sqlite.SqliteConnection;
+            var sqlite = lookup == CertificateLookup.Cached ?
+                connection as Microsoft.Data.Sqlite.SqliteConnection : null;
             try
             {
                 if (sqlite is not null)
@@ -837,11 +852,11 @@ public static class PqcInsights
         { PolicyObservations = policyObservations, FirstPolicyUs = firstPolicyUs };
     }
 
-    private static string ConnectionsWithSessions(DatabaseSource source, string profileIndex = "")
+    private static string ConnectionsWithSessions(DatabaseSource source)
     {
         // Read each connection once even when statistics underestimate the number of capture sessions.
         var join = source.Provider == DatabaseProvider.Sqlite ? "CROSS JOIN" : "JOIN";
-        return $"{source.Prefix}connections c{profileIndex} {join} {source.Prefix}capture_sessions s ON s.id=c.run_id";
+        return $"{source.Prefix}connections c {join} {source.Prefix}capture_sessions s ON s.id=c.run_id";
     }
 
     private static void RegisterCertificateCache(Microsoft.Data.Sqlite.SqliteConnection sqlite)

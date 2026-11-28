@@ -72,8 +72,8 @@ internal static class Program
                 UPDATE connections SET crypto_json=json_patch(crypto_json,@pqc),
                     group_name='X25519MLKEM768',key_exchange='X25519MLKEM768',tls_name='TLS 1.3',tls_version=772,
                     cipher_name='TLS_AES_256_GCM_SHA384'
-                WHERE id=(SELECT id FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 10)
-                """;
+                WHERE id=(SELECT id FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 10);
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.Parameters.AddWithValue("@pqc", PqcFixture);
             command.ExecuteNonQuery();
             command.CommandText = "SELECT id,sni FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 10";
@@ -225,8 +225,7 @@ internal static class Program
                         UPDATE connections SET crypto_json=json_set(crypto_json,'$.negotiation_stages_dropped',2,
                             '$.negotiation_history_truncated',json('true')),
                             change_revision=(SELECT revision FROM metadata) WHERE id=@id;
-                        COMMIT;
-                        """;
+                        """ + DatabaseSource.RebuildEvidenceColumns + "COMMIT;";
                     command.Parameters.AddWithValue("@id", fixtureId);
                     command.ExecuteNonQuery();
                 }

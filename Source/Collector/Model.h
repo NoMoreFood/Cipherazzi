@@ -46,7 +46,7 @@ inline constexpr size_t MaximumDnsNameLength = 253;
 
 // Shared SQLite journal format and timeout constants.
 inline constexpr int64_t CollectorApplicationId = 0x435A5A49;
-inline constexpr int CollectorSchemaVersion = 4;
+inline constexpr int CollectorSchemaVersion = 5;
 inline constexpr int64_t HttpSpyApplicationId = 0x48545050;
 inline constexpr int HttpSpySchemaVersion = 2;
 inline constexpr int SqliteBusyTimeoutMs = 2000;
@@ -343,6 +343,10 @@ std::string cipherName(uint32_t cipher);
 int cipherId(std::string_view name);
 std::string groupName(uint16_t group);
 std::string signatureName(uint16_t signature);
+
+// Append the same names to a list without building a temporary string for each.
+void appendGroupName(std::string& output, uint16_t group);
+void appendSignatureName(std::string& output, uint16_t signature);
 std::string utf8(std::wstring_view value);
 int64_t filetimeUs(uint64_t ticks);
 int64_t nowUs();

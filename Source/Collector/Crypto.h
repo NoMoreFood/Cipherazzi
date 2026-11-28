@@ -3,11 +3,29 @@
 #include "Model.h"
 #include <deque>
 #include <functional>
+#include <optional>
 #include <unordered_map>
 #include "Json.h"
 
 namespace Cipherazzi
 {
+// Evidence fields stored in their own journal columns so indexes and queries never parse the JSON document.
+// Text holds what an SQL json_extract of the document returns, with TCP for a document that names no transport;
+// the profile is a JSON array of ProfileFields.
+struct IndexedEvidence
+{
+    std::string profile, transport;
+    std::optional<std::string> groupClass, confirmation, httpHost;
+    bool httpHosts{};
+};
+
+// Readiness assessment reads these fields, in this order; the viewer decodes the same list.
+inline constexpr std::string_view ProfileFields[]{"transport", "selected_group_id", "group_class",
+    "group_standardization", "classification_rule_version", "selected_psk_index", "handshake_signature",
+    "client_handshake_signature", "negotiation_history_truncated", "evidence_source", "endpoint_confirmations"};
+
+IndexedEvidence indexEvidence(const Json& document);
+
 struct CryptoSummary
 {
     struct CertificateReference
@@ -17,6 +35,7 @@ struct CryptoSummary
         size_t position{};
     };
     std::string json, group, exchange, encryption, hash, authentication, psk, certificate;
+    IndexedEvidence indexed;
     std::vector<CertificateReference> certificates;
     int keyBits{};
 };

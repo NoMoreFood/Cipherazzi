@@ -139,7 +139,7 @@ private:
     bool inspectKerberos(const TransportPacket& packet, int64_t timestampUs);
     bool inspectLdap(const TransportPacket& packet, int64_t timestampUs);
     void sampleUdp(const TransportPacket& packet, int64_t timestampUs);
-    void emit(Observation& observation, std::string_view reason = {});
+    void emit(Observation& observation, std::string_view reason = {}, bool release = false);
     void retire(Flow& flow, std::string_view reason);
     void close(Flow& flow, std::string_view reason);
     void followHttp(Flow& flow, const TransportPacket& packet, int64_t timestampUs);

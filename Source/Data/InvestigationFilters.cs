@@ -163,15 +163,14 @@ internal static class InvestigationSql
         };
         var matches = $"EXISTS (SELECT 1 FROM {rows} WHERE {type}{predicate("h.value")})";
         return source.Provider == DatabaseProvider.Sqlite ?
-            "CASE WHEN json_type(c.crypto_json,'$.http_hosts') IS NOT NULL THEN " + matches + " ELSE 0 END" : matches;
+            "CASE WHEN c.http_hosts THEN " + matches + " ELSE 0 END" : matches;
     }
 
     internal static List<string> Conditions(DatabaseSource source, Query query, DbCommand command, bool endpoint)
     {
         query.Validate(endpoint ? InvestigationTarget.Endpoints : InvestigationTarget.Connections);
         var document = endpoint ? source.SafeJson("e.detail_json") : "c.crypto_json";
-        string Json(string path) => !endpoint && path == "http_host" ? source.JsonText(path) :
-            source.JsonValue(document, path);
+        string Json(string path) => endpoint ? source.JsonValue(document, path) : source.Evidence(path);
         var role = endpoint ? $"LOWER(COALESCE({Json("assessment.local_role")},{Json("role")},''))" : "";
         string Socket(string side, string field)
         {

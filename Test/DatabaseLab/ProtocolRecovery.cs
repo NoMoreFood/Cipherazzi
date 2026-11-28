@@ -166,7 +166,7 @@ internal static class ProtocolRecovery
                     sni=CASE WHEN id=(SELECT min(id) FROM connections) THEN 'damaged' ELSE 'healthy' END,
                     crypto_json=CASE WHEN id=(SELECT min(id) FROM connections) THEN @damaged ELSE @healthy END,
                     change_revision=(SELECT revision FROM metadata);
-                """;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.Parameters.AddWithValue("@protocol", protocol switch
             {
                 "SSH" => "SSH 2.0", "TLS" => "TLS 1.3", "DTLS" => "DTLS 1.2", _ => protocol
@@ -252,7 +252,7 @@ internal static class ProtocolRecovery
             UPDATE connections SET tls_name='TLS 1.3',sni='timestamp-damaged.test',ended_us=@last,
                 crypto_json=@json,change_revision=(SELECT revision FROM metadata)
                 WHERE id=(SELECT min(id) FROM connections);
-            """;
+            """ + DatabaseSource.RebuildEvidenceColumns;
         command.Parameters.AddWithValue("@last", long.MaxValue);
         command.Parameters.AddWithValue("@json", """
             {"protocol":"TLS","client_hello_us":-9223372036854775808,"server_hello_us":9223372036854775807,

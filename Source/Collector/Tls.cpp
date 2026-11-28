@@ -134,6 +134,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
         if (!cursor.vector16(value) || value.empty() || value.size() % 2 != 0 || value.size() > 4096)
             return false;
         stage.ciphers.reserve(value.size() / 2);
+        hello.ciphers.reserve(value.size() * 4);
         for (size_t i = 0; i < value.size(); i += 2)
         {
             stage.ciphers.push_back(be16(value, i));
@@ -164,6 +165,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
         return false;
     Cursor extensionCursor(extensions);
     auto& seen = stage.extensions;
+    (hello.client ? crypto.clientExtensions : crypto.serverExtensions).reserve(128);
     while (!extensionCursor.empty())
     {
         uint16_t type;
@@ -274,12 +276,14 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 type == 13 ? crypto.offeredSignatures : crypto.offeredCertificateSignatures;
             auto& ids = type == 10 ? stage.groups : type == 13 ? stage.signatures : stage.certificateSignatures;
             ids.reserve(values.size() / 2);
+            list.reserve(list.size() + values.size() * 12);
+            const auto append = type == 10 ? appendGroupName : appendSignatureName;
             for (size_t index = 0; index < values.size(); index += 2)
             {
                 ids.push_back(be16(values, index));
                 if (!list.empty())
                     list += ", ";
-                list += type == 10 ? groupName(be16(values, index)) : signatureName(be16(values, index));
+                append(list, be16(values, index));
             }
         }
         else if (type == 51)
@@ -300,7 +304,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 {
                     if (!crypto.offeredKeyShares.empty())
                         crypto.offeredKeyShares += ", ";
-                    crypto.offeredKeyShares += groupName(group);
+                    appendGroupName(crypto.offeredKeyShares, group);
                 }
                 else
                 {
@@ -434,6 +438,12 @@ bool parseKeyExchange(Bytes bytes, uint16_t version, uint32_t cipher, Observatio
 
 void applyHello(Observation& observation, const Hello& hello, int64_t timestampUs)
 {
+    auto copy = hello;
+    applyHello(observation, std::move(copy), timestampUs);
+}
+
+void applyHello(Observation& observation, Hello&& hello, int64_t timestampUs)
+{
     auto& crypto = observation.crypto;
     if (hello.dtlsVersion && (!hello.client || !observation.serverHello))
         observation.dtlsVersion = hello.dtlsVersion;
@@ -441,7 +451,7 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
     // Retain wire-order negotiation evidence with a strict per-flow allocation bound.
     if (crypto.stages.size() < 8)
     {
-        crypto.stages.push_back(hello.stage);
+        crypto.stages.push_back(std::move(hello.stage));
         crypto.stages.back().timestampUs = timestampUs;
     }
     else if (crypto.stagesDropped < UINT32_MAX)
@@ -449,20 +459,20 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
     if (hello.client)
     {
         observation.clientHello = true;
-        observation.sni = hello.sni;
-        observation.offeredVersions = hello.versions;
-        observation.offeredCiphers = hello.ciphers;
-        observation.offeredAlpn = hello.alpn;
+        observation.sni = std::move(hello.sni);
+        observation.offeredVersions = std::move(hello.versions);
+        observation.offeredCiphers = std::move(hello.ciphers);
+        observation.offeredAlpn = std::move(hello.alpn);
         observation.echOffered = hello.ech;
-        const auto& c = hello.crypto;
-        crypto.offeredGroups = c.offeredGroups;
-        crypto.srtpProfiles = c.srtpProfiles;
-        crypto.offeredSignatures = c.offeredSignatures;
-        crypto.offeredCertificateSignatures = c.offeredCertificateSignatures;
-        crypto.offeredKeyShares = c.offeredKeyShares;
-        crypto.clientExtensions = c.clientExtensions;
-        crypto.offeredPskModes = c.offeredPskModes;
-        crypto.clientSession = c.clientSession;
+        auto& c = hello.crypto;
+        crypto.offeredGroups = std::move(c.offeredGroups);
+        crypto.srtpProfiles = std::move(c.srtpProfiles);
+        crypto.offeredSignatures = std::move(c.offeredSignatures);
+        crypto.offeredCertificateSignatures = std::move(c.offeredCertificateSignatures);
+        crypto.offeredKeyShares = std::move(c.offeredKeyShares);
+        crypto.clientExtensions = std::move(c.clientExtensions);
+        crypto.offeredPskModes = std::move(c.offeredPskModes);
+        crypto.clientSession = std::move(c.clientSession);
         crypto.emsOffered = c.emsOffered;
         crypto.earlyDataOffered = std::max(crypto.earlyDataOffered, c.earlyDataOffered);
         crypto.ticketOffered = c.ticketOffered;
@@ -482,19 +492,19 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
         observation.serverHello = true;
         observation.version = hello.version;
         observation.cipher = hello.cipher;
-        observation.selectedAlpn = hello.version < 0x0304 ? hello.alpn : "";
-        const auto& c = hello.crypto;
+        observation.selectedAlpn = hello.version < 0x0304 ? std::move(hello.alpn) : std::string();
+        auto& c = hello.crypto;
         crypto.groupId = c.groupId;
-        crypto.group = c.group;
-        crypto.serverExtensions = c.serverExtensions;
+        crypto.group = std::move(c.group);
+        crypto.serverExtensions = std::move(c.serverExtensions);
         crypto.selectedSrtpProfile = hello.dtlsVersion && hello.version < 0x0304 ? c.selectedSrtpProfile : -1;
-        crypto.serverSession = c.serverSession;
+        crypto.serverSession = std::move(c.serverSession);
         crypto.compression = c.compression;
         crypto.emsSelected = c.emsSelected;
         crypto.secureRenegotiation = c.secureRenegotiation;
-        crypto.downgrade = c.downgrade;
+        crypto.downgrade = std::move(c.downgrade);
         crypto.selectedPsk = c.selectedPsk;
-        crypto.serverCiphers = c.serverCiphers;
+        crypto.serverCiphers = std::move(c.serverCiphers);
         crypto.sessionHit = c.sessionHit;
         crypto.serverHelloUs = timestampUs;
     }

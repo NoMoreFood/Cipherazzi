@@ -1,11 +1,13 @@
 #pragma once
 
+#include <charconv>
 #include <compare>
 #include <concepts>
 #include <cstdint>
 #include <iosfwd>
 #include <limits>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -37,6 +39,7 @@ public:
     template<class T> requires std::is_enum_v<T>
     Json(T value) : Json(std::to_underlying(value)) {}
     Json(std::string value) : value_(std::move(value)) {}
+    Json(Object value) : value_(std::move(value)) {}
     Json(std::string_view value) : value_(std::string(value)) {}
     Json(const char* value) : Json(value ? Json(std::string(value)) : Json()) {}
     Json(std::initializer_list<Json> values);
@@ -45,6 +48,8 @@ public:
     Json(const T& values) : value_(Array{})
     {
         auto& result = std::get<Array>(value_);
+        if constexpr (std::ranges::sized_range<const T>)
+            result.reserve(std::ranges::size(values));
         for (const auto& value : values)
             result.emplace_back(value);
     }
@@ -145,9 +150,73 @@ public:
     friend std::ostream& operator<<(std::ostream& output, const Json& value);
 
 private:
+    friend class JsonObjectWriter;
     using Storage = std::variant<std::monostate, bool, int64_t, uint64_t, double, std::string, Array, Object>;
     void write(std::string& output, bool replaceInvalidUtf8, size_t depth) const;
     bool numeric() const { return is_number_integer() || std::holds_alternative<double>(value_); }
     Storage value_;
+};
+
+// Serializes one JSON object without building a value tree. Members are written in key order, as Json objects are,
+// and a key set again keeps its last value. Keys are referenced, so they must outlive the writer.
+class JsonObjectWriter
+{
+public:
+    JsonObjectWriter(size_t members, size_t bytes, bool replaceInvalidUtf8 = false) :
+        replaceInvalidUtf8_(replaceInvalidUtf8)
+    {
+        members_.reserve(members);
+        values_.reserve(bytes);
+    }
+    void value(std::string_view key, const Json& value);
+    void text(std::string_view key, std::string_view value);
+    void raw(std::string_view key, std::string_view json);
+    template<std::ranges::input_range T> void numbers(std::string_view key, const T& values)
+    {
+        begin(key);
+        values_ += '[';
+        for (bool first = true; const auto value : values)
+        {
+            if (!first)
+                values_ += ',';
+            first = false;
+            char digits[24];
+            values_.append(digits, std::to_chars(digits, digits + sizeof(digits), value).ptr);
+        }
+        values_ += ']';
+        end();
+    }
+    template<std::ranges::input_range T> void texts(std::string_view key, const T& values)
+    {
+        begin(key);
+        values_ += '[';
+        for (bool first = true; const auto& value : values)
+        {
+            if (!first)
+                values_ += ',';
+            first = false;
+            quoted(value);
+        }
+        values_ += ']';
+        end();
+    }
+    bool contains(std::string_view key) const;
+
+    // The serialized value last set for a key.
+    std::optional<std::string_view> member(std::string_view key) const;
+    std::string dump() const;
+
+private:
+    struct Member
+    {
+        std::string_view key;
+        size_t offset{}, size{};
+    };
+    void begin(std::string_view key) { members_.push_back({key, values_.size()}); }
+    void end() { members_.back().size = values_.size() - members_.back().offset; }
+    void quoted(std::string_view value);
+    std::vector<Member> members_;
+    std::string values_;
+    bool replaceInvalidUtf8_;
 };
 }

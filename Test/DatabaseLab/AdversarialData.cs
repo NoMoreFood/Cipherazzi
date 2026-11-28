@@ -83,8 +83,8 @@ internal static class AdversarialData
             command.CommandText = """
                 UPDATE connections SET sni='',crypto_json=CASE WHEN id=(SELECT min(id) FROM connections)
                     THEN '{broken' ELSE '{"group_class":"Classical","transport":"UDP",
-                        "handshake_confirmation":"Not confirmed by endpoint","http_host":"valid.test"}' END
-                """;
+                        "handshake_confirmation":"Not confirmed by endpoint","http_host":"valid.test"}' END;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.ExecuteNonQuery();
         }
         foreach (var (dimension, observed) in new[] { ("Group classification", "Classical"),

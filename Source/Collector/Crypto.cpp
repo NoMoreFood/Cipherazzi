@@ -15,11 +15,28 @@ namespace Cipherazzi
 namespace CryptoDetail
 {
 template<size_t Size>
-std::string registryName(const std::pair<uint32_t, std::string_view> (&values)[Size], uint16_t id)
+std::string_view registeredName(const std::pair<uint32_t, std::string_view> (&values)[Size], uint16_t id)
 {
     const auto found = std::lower_bound(std::begin(values), std::end(values), id,
         [](const auto& entry, uint16_t value) { return entry.first < value; });
-    return found != std::end(values) && found->first == id ? std::string(found->second) : hex16(id);
+    return found != std::end(values) && found->first == id ? found->second : std::string_view{};
+}
+
+template<size_t Size>
+std::string registryName(const std::pair<uint32_t, std::string_view> (&values)[Size], uint16_t id)
+{
+    const auto name = registeredName(values, id);
+    return name.empty() ? hex16(id) : std::string(name);
+}
+
+template<size_t Size>
+void appendRegistryName(std::string& output, const std::pair<uint32_t, std::string_view> (&values)[Size],
+    uint16_t id)
+{
+    if (const auto name = registeredName(values, id); !name.empty())
+        output += name;
+    else
+        output += hex16(id);
 }
 }
 using namespace CryptoDetail;
@@ -58,6 +75,8 @@ int cipherId(std::string_view name)
 }
 std::string groupName(uint16_t id) { return registryName(GroupNames, id); }
 std::string signatureName(uint16_t id) { return registryName(SignatureNames, id); }
+void appendGroupName(std::string& output, uint16_t id) { appendRegistryName(output, GroupNames, id); }
+void appendSignatureName(std::string& output, uint16_t id) { appendRegistryName(output, SignatureNames, id); }
 
 size_t NegotiationStage::memory() const
 {
@@ -284,7 +303,54 @@ Json certificateMetadata(Bytes bytes)
 
 namespace CryptoDetail
 {
-void addNegotiationEvidence(Json& data, const Observation::Crypto& crypto)
+// Builds the indexed columns from a lookup that returns a member's serialized JSON value.
+template<class Member>
+IndexedEvidence indexEvidence(const Member& member)
+{
+    auto text = [&](std::string_view key) -> std::optional<std::string>
+    {
+        const auto found = member(key);
+        if (!found || *found == "null")
+            return std::nullopt;
+        const std::string_view value = *found;
+        if (value == "true" || value == "false")
+            return value == "true" ? "1" : "0";
+        if (value.front() != '"')
+            return std::string(value);
+        return value.find('\\') == std::string_view::npos ? std::string(value.substr(1, value.size() - 2)) :
+            Json::parse(value).string();
+    };
+    IndexedEvidence result;
+    result.transport = text("transport").value_or("TCP");
+    result.groupClass = text("group_class");
+    result.confirmation = text("handshake_confirmation");
+    result.httpHost = text("http_host");
+    result.httpHosts = member("http_hosts").has_value();
+    result.profile = "[";
+    for (const auto field : ProfileFields)
+    {
+        const auto value = member(field);
+        if (result.profile.size() > 1)
+            result.profile += ',';
+        result.profile += value ? std::string_view(*value) : "null";
+    }
+    result.profile += ']';
+    return result;
+}
+}
+
+IndexedEvidence indexEvidence(const Json& document)
+{
+    return CryptoDetail::indexEvidence([&document](std::string_view key) -> std::optional<std::string>
+    {
+        const auto* found = document.find(key);
+        return found ? std::optional(found->dump(true)) : std::nullopt;
+    });
+}
+
+namespace CryptoDetail
+{
+void addNegotiationEvidence(JsonObjectWriter& data, const Observation::Crypto& crypto)
 {
     // Classify assigned numeric identifiers; unknown values never inherit a class from their display names.
     struct PqGroup
@@ -309,66 +375,96 @@ void addNegotiationEvidence(Json& data, const Observation::Crypto& crypto)
         {0x6399, "X25519", "Kyber768Draft00", "Obsolete", "RFC 10024"},
         {0x639a, "secp256r1", "Kyber768Draft00", "Obsolete", "RFC 10024"}
     };
-    data["classification_rule_version"] = 1;
-    data["group_components"] = Json::array();
-    data["group_reference"] = "";
-    data["group_class"] = crypto.groupId < 0 ? "Not observed" : "Unknown";
-    data["group_standardization"] = crypto.groupId < 0 ? "Not observed" : "Unknown";
+    data.value("classification_rule_version", 1);
+    std::string_view groupClass = crypto.groupId < 0 ? "Not observed" : "Unknown";
+    std::string_view standardization = groupClass, reference;
+    std::string_view components[2];
+    size_t componentCount = 0;
+    std::string component;
     const auto id = crypto.groupId;
     const auto found = std::ranges::find(groups, id, &PqGroup::id);
     if (found != std::end(groups))
     {
-        data["group_class"] = *found->second ? "Hybrid post-quantum" : "Post-quantum";
-        data["group_standardization"] = found->standardization;
-        data["group_reference"] = found->reference;
-        data["group_components"].push_back(found->first);
+        groupClass = *found->second ? "Hybrid post-quantum" : "Post-quantum";
+        standardization = found->standardization;
+        reference = found->reference;
+        components[componentCount++] = found->first;
         if (*found->second)
-            data["group_components"].push_back(found->second);
+            components[componentCount++] = found->second;
     }
     else if ((id >= 1 && id <= 41) || (id >= 256 && id <= 260) || id == 65281 || id == 65282)
     {
-        data["group_class"] = "Classical";
-        data["group_standardization"] = id <= 8 || (id >= 15 && id <= 21) ? "Deprecated" : "Assigned";
-        data["group_reference"] = "IANA TLS Supported Groups";
-        data["group_components"].push_back(groupName(static_cast<uint16_t>(id)));
+        groupClass = "Classical";
+        standardization = id <= 8 || (id >= 15 && id <= 21) ? "Deprecated" : "Assigned";
+        reference = "IANA TLS Supported Groups";
+        component = groupName(static_cast<uint16_t>(id));
+        components[componentCount++] = component;
     }
     else if (id >= 0 && (id & 0x0f0f) == 0x0a0a && (id >> 8) == (id & 0xff))
     {
-        data["group_standardization"] = "GREASE";
-        data["group_reference"] = "RFC 8701";
+        standardization = "GREASE";
+        reference = "RFC 8701";
     }
     else if ((id >= 508 && id <= 511) || (id >= 65024 && id <= 65279))
-        data["group_standardization"] = "Private use";
+        standardization = "Private use";
     else if (id < 0 && crypto.dhBits >= 0)
     {
-        data["group_class"] = "Classical";
-        data["group_standardization"] = "Not applicable";
-        data["group_components"].push_back("Finite-field Diffie-Hellman");
+        groupClass = "Classical";
+        standardization = "Not applicable";
+        components[componentCount++] = "Finite-field Diffie-Hellman";
     }
+    data.texts("group_components", std::span(components, componentCount));
+    data.text("group_reference", reference);
+    data.text("group_class", groupClass);
+    data.text("group_standardization", standardization);
 
     // Persist bounded, ordered metadata without retaining key-share contents or session secrets.
-    data["negotiation_stages"] = Json::array();
-    data["negotiation_stages_dropped"] = crypto.stagesDropped;
-    data["negotiation_history_truncated"] = crypto.stagesDropped != 0;
+    std::string stages = "[";
+    size_t ordinal = 0;
     for (const auto& stage : crypto.stages)
     {
         auto numeric = [](int value) { return value < 0 ? Json(nullptr) : Json(value); };
-        Json entry{
-            {"type", stage.type == NegotiationStage::Type::ClientHello ? "ClientHello" :
-                stage.type == NegotiationStage::Type::HelloRetryRequest ? "HelloRetryRequest" : "ServerHello"},
-            {"ordinal", data["negotiation_stages"].size() + 1}, {"timestamp_us", stage.timestampUs},
-            {"handshake_bytes", stage.handshakeBytes}, {"legacy_version", stage.legacyVersion},
-            {"selected_version", numeric(stage.selectedVersion)}, {"cipher_id", numeric(stage.cipherId)},
-            {"selected_group_id", numeric(stage.selectedGroupId)}, {"ech_offered", stage.ech},
-            {"sni", stage.sni}, {"alpn", stage.alpn}, {"offered_version_ids", stage.versions},
-            {"cipher_ids", stage.ciphers}, {"group_ids", stage.groups}, {"signature_ids", stage.signatures},
-            {"certificate_signature_ids", stage.certificateSignatures}, {"extension_ids", stage.extensions},
-            {"key_shares", Json::array()}
-        };
+        JsonObjectWriter entry(18, 512, true);
+        entry.text("type", stage.type == NegotiationStage::Type::ClientHello ? "ClientHello" :
+            stage.type == NegotiationStage::Type::HelloRetryRequest ? "HelloRetryRequest" : "ServerHello");
+        entry.value("ordinal", ++ordinal);
+        entry.value("timestamp_us", stage.timestampUs);
+        entry.value("handshake_bytes", stage.handshakeBytes);
+        entry.value("legacy_version", stage.legacyVersion);
+        entry.value("selected_version", numeric(stage.selectedVersion));
+        entry.value("cipher_id", numeric(stage.cipherId));
+        entry.value("selected_group_id", numeric(stage.selectedGroupId));
+        entry.value("ech_offered", stage.ech);
+        entry.text("sni", stage.sni);
+        entry.text("alpn", stage.alpn);
+        entry.numbers("offered_version_ids", stage.versions);
+        entry.numbers("cipher_ids", stage.ciphers);
+        entry.numbers("group_ids", stage.groups);
+        entry.numbers("signature_ids", stage.signatures);
+        entry.numbers("certificate_signature_ids", stage.certificateSignatures);
+        entry.numbers("extension_ids", stage.extensions);
+
+        // Each share is a fixed two-member object, written in the same key order as the others.
+        std::string shares = "[";
         for (const auto& share : stage.keyShares)
-            entry["key_shares"].push_back({{"group_id", share.group}, {"bytes", share.bytes}});
-        data["negotiation_stages"].push_back(std::move(entry));
+        {
+            char digits[8];
+            shares += shares.size() > 1 ? ",{\"bytes\":" : "{\"bytes\":";
+            shares.append(digits, std::to_chars(digits, digits + sizeof(digits), share.bytes).ptr);
+            shares += ",\"group_id\":";
+            shares.append(digits, std::to_chars(digits, digits + sizeof(digits), share.group).ptr);
+            shares += '}';
+        }
+        shares += ']';
+        entry.raw("key_shares", shares);
+        if (stages.size() > 1)
+            stages += ',';
+        stages += entry.dump();
     }
+    stages += ']';
+    data.raw("negotiation_stages", stages);
+    data.value("negotiation_stages_dropped", crypto.stagesDropped);
+    data.value("negotiation_history_truncated", crypto.stagesDropped != 0);
 }
 }
 using namespace CryptoDetail;
@@ -393,58 +489,102 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     summary.group = c.group;
     auto numeric = [](int64_t value) { return value < 0 ? Json(nullptr) : Json(value); };
     auto presentTime = [](int64_t value) { return value ? Json(value) : Json(nullptr); };
-    Json data{{"protocol", observation.dtlsVersion ? "DTLS" : "TLS"},
-        {"transport",
-            observation.quic      ? "QUIC"
-                : observation.udp ? "UDP"
-                                  : "TCP"},
-        {"loopback", observation.loopback}, {"ownership_until_us", observation.ownershipUntilUs},
-        {"dtls_version", observation.dtlsVersion},
-        {"dtls_cookie_exchange", observation.dtlsCookie}, {"srtp_offered_profiles", c.srtpProfiles},
-        {"srtp_selected_profile",
-            c.selectedSrtpProfile >= 0 ? Json(c.selectedSrtpProfile) : Json(nullptr)},
-        {"srtp_evidence", "Protection profiles only; media use and authentication not established"},
-        {"dtls_visibility", observation.dtlsVersion ? "Cleartext epoch only; encrypted records unavailable" : ""},
-        {"quic_version", observation.quic ? Json(observation.quicVersion) : Json(nullptr)},
-        {"quic_original_dcid", observation.quicOriginalId}, {"quic_client_scid", observation.quicClientId},
-        {"quic_server_scid", observation.quicServerId}, {"quic_retry", observation.quicRetry},
-        {"quic_retry_scid", observation.quicRetryId}, {"quic_retry_us", presentTime(observation.quicRetryUs)},
-        {"quic_visibility", observation.quic ? "Initial hellos only; Handshake and application data encrypted" : ""},
-        {"evidence_source", "Packet"}, {"handshake_confirmation", "Not confirmed by endpoint"},
-        {"client_hello_visibility",
-            observation.echOffered ? "Outer ClientHello; inner offers unavailable"
-                : c.legacyHello    ? "SSL 2.0-format ClientHello; it cannot carry extensions"
-                                   : "Visible ClientHello"},
-        {"offered_groups", c.offeredGroups}, {"offered_key_shares", c.offeredKeyShares},
-        {"offered_signatures", c.offeredSignatures}, {"offered_certificate_signatures", c.offeredCertificateSignatures},
-        {"client_extensions", c.clientExtensions}, {"server_extensions", c.serverExtensions},
-        {"selected_group_id", numeric(c.groupId)}, {"selected_group", c.group},
-        {"dh_parameter_bits", numeric(c.dhBits)}, {"handshake_signature", c.signature},
-        {"client_handshake_signature", c.clientSignature}, {"offered_psk_modes", c.offeredPskModes},
-        {"psk_offers", numeric(c.pskOffers)}, {"selected_psk_index", numeric(c.selectedPsk)},
-        {"early_data_offered", numeric(c.earlyDataOffered)},
-        {"early_data_accepted", tls13 ? "Encrypted; unknown" : "Not applicable"},
-        {"ems_offered", numeric(c.emsOffered)}, {"ems_selected", numeric(c.emsSelected)},
-        {"secure_renegotiation", numeric(c.secureRenegotiation)}, {"session_ticket_offered", numeric(c.ticketOffered)},
-        {"compression_method", numeric(c.compression)}, {"downgrade_marker", c.downgrade},
-        {"certificate_requested", numeric(c.certificateRequested)},
-        {"client_certificate_presented", numeric(c.clientCertificatePresented)}, {"alert_code", numeric(c.alertCode)},
-        {"alert_level", numeric(c.alertLevel)}, {"alert_name", alertName(c.alertCode)}, {"alert_sender", c.alertSide},
-        {"alert_us", presentTime(c.alertUs)}, {"ssl2_error_code", numeric(c.ssl2ErrorCode)},
-        {"ssl2_error_name", ssl2ErrorName(c.ssl2ErrorCode)}, {"ssl2_error_sender", c.ssl2ErrorSide},
-        {"ssl2_error_us", presentTime(c.ssl2ErrorUs)}, {"client_hello_us", presentTime(c.clientHelloUs)},
-        {"server_hello_us", presentTime(c.serverHelloUs)}, {"retry_us", presentTime(c.retryUs)},
-        {"retry_group", c.retryGroupId < 0 ? "" : groupName(static_cast<uint16_t>(c.retryGroupId))},
-        {"server_certificates", Json::array()}, {"client_certificates", Json::array()}};
 
-    // CID matching associates visible paths without asserting encrypted path validation.
-    data["quic_paths"] = Json::array();
-    for (const auto& path : observation.quicPaths)
-        data["quic_paths"].push_back({{"source_address", path.source.text()}, {"source_port", path.source.port},
-            {"destination_address", path.destination.text()}, {"destination_port", path.destination.port},
-            {"first_us", path.firstUs}, {"last_us", path.lastUs}, {"packets", path.packets}});
-    data["quic_paths_dropped"] = observation.quicPathsDropped;
-    data["quic_path_evidence"] = observation.quic ? "Visible connection ID; path validation unverified" : "";
+    // Serialize directly in key order; building and then dumping a value tree dominated summary cost.
+    JsonObjectWriter data(128, 4096, true);
+    data.text("protocol", observation.dtlsVersion ? "DTLS" : "TLS");
+    data.text("transport", observation.quic ? "QUIC" : observation.udp ? "UDP" : "TCP");
+    data.value("loopback", observation.loopback);
+    data.value("ownership_until_us", observation.ownershipUntilUs);
+    data.text("evidence_source", "Packet");
+    data.text("handshake_confirmation", "Not confirmed by endpoint");
+    data.text("client_hello_visibility", observation.echOffered ? "Outer ClientHello; inner offers unavailable" :
+        c.legacyHello ? "SSL 2.0-format ClientHello; it cannot carry extensions" : "Visible ClientHello");
+    data.text("offered_groups", c.offeredGroups);
+    data.text("offered_key_shares", c.offeredKeyShares);
+    data.text("offered_signatures", c.offeredSignatures);
+    data.text("offered_certificate_signatures", c.offeredCertificateSignatures);
+    data.text("client_extensions", c.clientExtensions);
+    data.text("server_extensions", c.serverExtensions);
+    data.value("selected_group_id", numeric(c.groupId));
+    data.text("selected_group", c.group);
+    data.value("dh_parameter_bits", numeric(c.dhBits));
+    data.text("handshake_signature", c.signature);
+    data.text("client_handshake_signature", c.clientSignature);
+    data.text("offered_psk_modes", c.offeredPskModes);
+    data.value("psk_offers", numeric(c.pskOffers));
+    data.value("selected_psk_index", numeric(c.selectedPsk));
+    data.value("early_data_offered", numeric(c.earlyDataOffered));
+    data.text("early_data_accepted", tls13 ? "Encrypted; unknown" : "Not applicable");
+    data.value("ems_offered", numeric(c.emsOffered));
+    data.value("ems_selected", numeric(c.emsSelected));
+    data.value("secure_renegotiation", numeric(c.secureRenegotiation));
+    data.value("session_ticket_offered", numeric(c.ticketOffered));
+    data.value("compression_method", numeric(c.compression));
+    data.text("downgrade_marker", c.downgrade);
+    data.value("certificate_requested", numeric(c.certificateRequested));
+    data.value("client_certificate_presented", numeric(c.clientCertificatePresented));
+    data.value("alert_code", numeric(c.alertCode));
+    data.value("alert_level", numeric(c.alertLevel));
+    data.text("alert_name", alertName(c.alertCode));
+    data.text("alert_sender", c.alertSide);
+    data.value("alert_us", presentTime(c.alertUs));
+    data.value("client_hello_us", presentTime(c.clientHelloUs));
+    data.value("server_hello_us", presentTime(c.serverHelloUs));
+    data.value("retry_us", presentTime(c.retryUs));
+    data.text("retry_group", c.retryGroupId < 0 ? "" : groupName(static_cast<uint16_t>(c.retryGroupId)));
+
+    // Store transport-specific metadata with the observations to which it applies.
+    if (observation.dtlsVersion)
+    {
+        data.value("dtls_version", observation.dtlsVersion);
+        data.value("dtls_cookie_exchange", observation.dtlsCookie);
+        data.text("dtls_visibility", "Cleartext epoch only; encrypted records unavailable");
+    }
+    if (observation.dtlsVersion || !c.srtpProfiles.empty() || c.selectedSrtpProfile >= 0)
+    {
+        data.numbers("srtp_offered_profiles", c.srtpProfiles);
+        data.value("srtp_selected_profile", numeric(c.selectedSrtpProfile));
+        data.text("srtp_evidence", "Protection profiles only; media use and authentication not established");
+    }
+    if (c.ssl2ErrorCode >= 0)
+    {
+        data.value("ssl2_error_code", c.ssl2ErrorCode);
+        data.text("ssl2_error_name", ssl2ErrorName(c.ssl2ErrorCode));
+        data.text("ssl2_error_sender", c.ssl2ErrorSide);
+        data.value("ssl2_error_us", presentTime(c.ssl2ErrorUs));
+    }
+    if (observation.quic)
+    {
+        data.value("quic_version", observation.quicVersion);
+        data.text("quic_original_dcid", observation.quicOriginalId);
+        data.text("quic_client_scid", observation.quicClientId);
+        data.text("quic_server_scid", observation.quicServerId);
+        data.value("quic_retry", observation.quicRetry);
+        data.text("quic_retry_scid", observation.quicRetryId);
+        data.value("quic_retry_us", presentTime(observation.quicRetryUs));
+        data.text("quic_visibility", "Initial hellos only; Handshake and application data encrypted");
+
+        // CID matching associates visible paths without asserting encrypted path validation.
+        std::string paths = "[";
+        for (const auto& path : observation.quicPaths)
+        {
+            JsonObjectWriter entry(7, 160, true);
+            entry.text("source_address", path.source.text());
+            entry.value("source_port", path.source.port);
+            entry.text("destination_address", path.destination.text());
+            entry.value("destination_port", path.destination.port);
+            entry.value("first_us", path.firstUs);
+            entry.value("last_us", path.lastUs);
+            entry.value("packets", path.packets);
+            if (paths.size() > 1)
+                paths += ',';
+            paths += entry.dump();
+        }
+        data.raw("quic_paths", paths += ']');
+        data.value("quic_paths_dropped", observation.quicPathsDropped);
+        data.text("quic_path_evidence", "Visible connection ID; path validation unverified");
+    }
 
     // Separate symmetric encryption, record MAC, key derivation, and authentication.
     const bool ssl2 = observation.serverHello && observation.version == 0x0002;
@@ -461,7 +601,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
             summary.keyBits = kind->keyBits;
         }
         if (!c.sessionHit)
-            data["ssl2_server_ciphers"] = c.serverCiphers.empty() ? "None" : c.serverCiphers;
+            data.text("ssl2_server_ciphers", c.serverCiphers.empty() ? "None" : c.serverCiphers);
     }
     else if (const auto with = name.find("_WITH_"); with != std::string::npos)
     {
@@ -495,7 +635,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     for (const auto* mode : {"GCM", "CCM_8", "CCM", "CBC", "POLY1305"})
         if (name.contains(mode))
         {
-            data["encryption_mode"] = mode;
+            data.text("encryption_mode", mode);
             break;
         }
     for (const auto* hash : {"SHA512", "SHA384", "SHA256", "SHA", "MD5", "SM3"})
@@ -504,49 +644,50 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
             summary.hash = std::string(hash) == "SHA" ? "SHA1" : hash;
             break;
         }
-    data["record_mac"] = aead ? "AEAD" : summary.hash;
+    data.text("record_mac", aead ? "AEAD" : summary.hash);
     const bool knownPrf = summary.hash == "SHA384" || summary.hash == "SHA256" ||
         summary.hash == "SHA1" || summary.hash == "MD5" || name.contains("_CCM");
-    data["prf_hash"] = observation.serverHello && !tls13 && knownPrf ?
+    data.text("prf_hash", observation.serverHello && !tls13 && knownPrf ?
         (observation.version == 0x0303 ? (summary.hash == "SHA384" ? "SHA384" : "SHA256") :
-            "Legacy protocol PRF") : "";
-    data["hkdf_hash"] = tls13 ? summary.hash : "";
+            "Legacy protocol PRF") : "");
+    data.text("hkdf_hash", tls13 ? summary.hash : "");
     if (tls13)
     {
-        data["ems_selected"] = nullptr;
-        data["secure_renegotiation"] = nullptr;
+        data.value("ems_selected", nullptr);
+        data.value("secure_renegotiation", nullptr);
         summary.psk = c.selectedPsk >= 0 ? (c.groupId >= 0 ? "PSK + asymmetric" : "PSK only") :
             "PSK not selected";
         summary.exchange = c.groupId >= 0 ? (c.selectedPsk >= 0 ? "PSK + " : "") + c.group :
             c.selectedPsk >= 0 ? "PSK only" : "";
         summary.authentication = c.selectedPsk >= 0 ? "PSK selected" : "Encrypted; unknown";
         const auto encrypted = observation.dtlsVersion ? "Encrypted in DTLS 1.3" : "Encrypted in TLS 1.3";
-        data["certificate_visibility"] = encrypted;
-        data["handshake_signature_visibility"] = encrypted;
-        data["client_authentication"] = "Encrypted; unknown";
-        data["resumption"] = c.selectedPsk >= 0 ? "PSK selected; external PSK or resumption" : "PSK not selected";
+        data.text("certificate_visibility", encrypted);
+        data.text("handshake_signature_visibility", encrypted);
+        data.text("client_authentication", "Encrypted; unknown");
+        data.text("resumption", c.selectedPsk >= 0 ? "PSK selected; external PSK or resumption" : "PSK not selected");
     }
     else
     {
-        data["certificate_visibility"] = "Visible messages only; absent or missed certificates remain unknown";
-        data["client_authentication"] = c.clientCertificatePresented == 1 ? "Certificate presented; not confirmed" :
+        data.text("certificate_visibility", "Visible messages only; absent or missed certificates remain unknown");
+        data.text("client_authentication", c.clientCertificatePresented == 1 ? "Certificate presented; not confirmed" :
             c.clientCertificatePresented == 0 ? "Empty client certificate list" :
-            c.certificateRequested == 1 ? "Requested; presentation not observed" : "Not observed";
-        data["resumption"] = c.sessionHit ? "Server reported a session-ID hit; resumption selected" :
+            c.certificateRequested == 1 ? "Requested; presentation not observed" : "Not observed");
+        data.text("resumption", c.sessionHit ? "Server reported a session-ID hit; resumption selected" :
             !c.clientSession.empty() && c.clientSession == c.serverSession ?
-            "Server echoed session ID; resumption selected" : "Not established from visible session IDs";
+            "Server echoed session ID; resumption selected" : "Not established from visible session IDs");
     }
     addNegotiationEvidence(data, c);
-    data["key_exchange"] = summary.exchange;
-    data["authentication"] = summary.authentication;
-    data["encryption"] = summary.encryption;
-    data["symmetric_key_bits"] = summary.keyBits ? Json(summary.keyBits) : Json(nullptr);
-    data["psk_mode"] = summary.psk;
+    data.text("key_exchange", summary.exchange);
+    data.text("authentication", summary.authentication);
+    data.text("encryption", summary.encryption);
+    data.value("symmetric_key_bits", summary.keyBits ? Json(summary.keyBits) : Json(nullptr));
+    data.text("psk_mode", summary.psk);
 
     // Deduplicate certificate parsing and persistence; retained cache and chain lengths are bounded.
     for (const auto [chain, field] : {
         std::pair{&c.serverCertificates, "server_certificates"}, {&c.clientCertificates, "client_certificates"}})
     {
+        std::string fingerprints = "[";
         size_t position = 0;
         for (const auto& bytes : *chain)
         {
@@ -569,20 +710,25 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
                 certificateBytes_ += text.size();
                 certificates_.emplace(fingerprint, std::move(text));
             }
-            data[field].push_back(fingerprint);
+            // Hexadecimal fingerprints need no JSON escaping.
+            fingerprints += fingerprints.size() > 1 ? ",\"" : "\"";
+            fingerprints += fingerprint;
+            fingerprints += '"';
             summary.certificates.push_back({fingerprint, chain == &c.serverCertificates ? "server" : "client",
                 position++});
             if (chain == &c.serverCertificates && summary.certificate.empty())
                 summary.certificate = fingerprint;
         }
+        data.raw(field, fingerprints += ']');
     }
 
     // Keep public authentication evidence seen before a STARTTLS or HTTP tunnel upgrade with the TLS observation.
     if (observation.application)
         for (const auto& [fieldName, value] : observation.application->fields.items())
             if (!data.contains(fieldName))
-                data[fieldName] = value;
-    summary.json = data.dump(true);
+                data.value(fieldName, value);
+    summary.json = data.dump();
+    summary.indexed = CryptoDetail::indexEvidence([&data](std::string_view key) { return data.member(key); });
     return summary;
 }
 }

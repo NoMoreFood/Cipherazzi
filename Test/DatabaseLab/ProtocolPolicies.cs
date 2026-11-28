@@ -114,6 +114,9 @@ internal static class ProtocolPolicies
             command.Parameters.AddWithValue("@id", ids[index]);
             command.ExecuteNonQuery();
         }
+        command.Parameters.Clear();
+        command.CommandText = DatabaseSource.RebuildEvidenceColumns;
+        command.ExecuteNonQuery();
         var policies = new[]
         {
             new CryptoPolicy { Name = "SSH", Protocol = PolicyProtocol.Ssh,

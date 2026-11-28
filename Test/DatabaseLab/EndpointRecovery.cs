@@ -265,7 +265,7 @@ internal static class EndpointRecovery
                 UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
                 UPDATE connections SET crypto_json=@crypto,change_revision=(SELECT revision FROM metadata);
                 UPDATE endpoint_events SET detail_json=@detail,change_revision=(SELECT revision FROM metadata);
-                """;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.Parameters.AddWithValue("@crypto", crypto);
             command.Parameters.AddWithValue("@detail", template.ToJsonString());
             command.ExecuteNonQuery();
@@ -333,7 +333,7 @@ internal static class EndpointRecovery
                 UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
                 UPDATE connections SET crypto_json=@crypto,tls_name=@protocol,tls_version=@version,
                     change_revision=(SELECT revision FROM metadata);
-                """;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.Parameters.AddWithValue("@crypto", crypto);
             command.Parameters.AddWithValue("@protocol", protocol == "SSH" ? "SSH 2.0" : "TLS 1.3");
             command.Parameters.AddWithValue("@version", protocol == "SSH" ? DBNull.Value : (object)772);
@@ -406,7 +406,7 @@ internal static class EndpointRecovery
             UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
             UPDATE connections SET crypto_json=@crypto,tls_name=@protocol,tls_version=@version,
                 change_revision=(SELECT revision FROM metadata);
-            """;
+            """ + DatabaseSource.RebuildEvidenceColumns;
         command.Parameters.AddWithValue("@crypto", originalCrypto);
         command.Parameters.AddWithValue("@protocol", originalProtocol);
         command.Parameters.AddWithValue("@version", originalVersion is { } version ? version : DBNull.Value);
@@ -414,29 +414,24 @@ internal static class EndpointRecovery
         if (source.Provider != DatabaseProvider.Sqlite)
             while ((await Replication.SyncAsync(path, source, CancellationToken.None)).More) { }
 
-        // The collector's expression index must supply the profile without reparsing the complete document.
+        // The collector's profile column must supply readiness evidence without parsing the complete document.
         if (source.Provider == DatabaseProvider.Sqlite)
         {
             command.Parameters.Clear();
-            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE name='connections_readiness'";
-            if (command.ExecuteScalar() is not null)
-            {
-                var projection = (string)typeof(PqcInsights).GetMethod("CryptoProfile",
-                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
-                    .Invoke(null, [source])!;
-                command.CommandText = "EXPLAIN SELECT " + projection +
-                    " FROM connections c INDEXED BY connections_readiness";
-                var functions = new List<string>();
-                using (var reader = command.ExecuteReader())
-                    while (reader.Read())
-                        if (reader.GetString(1) is "Function" or "PureFunc" && !reader.IsDBNull(5))
-                            functions.Add(reader.GetString(5));
-                var cached = !functions.Contains("json_valid(1)", StringComparer.OrdinalIgnoreCase);
-                results.Add(new { name = "readiness-index", checks = new[]
-                    { new { operation = "cached-profile", passed = cached, functions } } });
-                if (!cached)
-                    ++failures;
-            }
+            var projection = (string)typeof(PqcInsights).GetMethod("CryptoProfile",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null, [])!;
+            command.CommandText = "EXPLAIN SELECT " + projection + " FROM connections c";
+            var functions = new List<string>();
+            using (var reader = command.ExecuteReader())
+                while (reader.Read())
+                    if (reader.GetString(1) is "Function" or "PureFunc" && !reader.IsDBNull(5))
+                        functions.Add(reader.GetString(5));
+            var stored = !functions.Contains("json_valid(1)", StringComparer.OrdinalIgnoreCase) &&
+                !projection.Contains("crypto_json", StringComparison.Ordinal);
+            results.Add(new { name = "readiness-profile", checks = new[]
+                { new { operation = "stored-profile", passed = stored, functions } } });
+            if (!stored)
+                ++failures;
         }
 
         // Damaged catalog metadata must not hide a certificate, its original bytes, or unrelated policy evidence.

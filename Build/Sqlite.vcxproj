@@ -29,6 +29,10 @@
   </ItemGroup>
   <PropertyGroup>
     <SqliteDefines>SQLITE_THREADSAFE=1;SQLITE_DQS=0;SQLITE_OMIT_LOAD_EXTENSION</SqliteDefines>
+    <!-- Recommended options for a fixed-SQL embedding: no allocation statistics mutex or unused legacy paths. -->
+    <SqliteDefines>$(SqliteDefines);SQLITE_DEFAULT_MEMSTATUS=0;SQLITE_LIKE_DOESNT_MATCH_BLOBS</SqliteDefines>
+    <SqliteDefines>$(SqliteDefines);SQLITE_MAX_EXPR_DEPTH=0;SQLITE_OMIT_DECLTYPE;SQLITE_OMIT_DEPRECATED</SqliteDefines>
+    <SqliteDefines>$(SqliteDefines);SQLITE_OMIT_SHARED_CACHE;SQLITE_USE_ALLOCA</SqliteDefines>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>

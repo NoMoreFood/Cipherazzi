@@ -69,14 +69,7 @@ internal sealed partial class MainForm : Form
         AccessibleName = "Workspace views",
         ShowToolTips = true
     };
-    private readonly AnalyticsView visualization;
-    private readonly AnalyticsView analytics;
-    private readonly EndpointView endpoints;
-    private readonly HttpSpyView httpSpy;
-    private readonly InvestigationView[] views;
-    private readonly ReadinessView readiness;
-    private readonly CertificatesView certificates;
-    private readonly PoliciesView policies;
+    private readonly List<InvestigationView> views = [];
     private CancellationTokenSource? detailCancellation;
     private string detailKey = "";
     private List<ObservationProperty> certificateProperties = [];
@@ -96,7 +89,7 @@ internal sealed partial class MainForm : Form
     private DatabaseSource? source;
     private FileSystemWatcher? journalWatcher;
     private readonly System.Windows.Forms.Timer journalDebounce = new() { Interval = JournalDebounceMilliseconds };
-    private (string Identity, long Revision)? stamp;
+    private Snapshot? connectionPage;
     private string journalIdentity = "";
     private DateTime healthRefreshed;
     private CancellationTokenSource? healthCancellation;
@@ -112,13 +105,6 @@ internal sealed partial class MainForm : Form
     public MainForm(DatabaseSource? initialSource, ViewerSettings settings, Func<MainForm, Task>? onReady = null)
     {
         this.settings = settings;
-        visualization = new(this.settings, visual: true);
-        analytics = new(this.settings, visual: false);
-        endpoints = new(this.settings);
-        readiness = new(this.settings);
-        certificates = new(this.settings);
-        policies = new(this.settings);
-        httpSpy = new(this.settings);
         live.Checked = this.settings.Live;
         timer.Interval = this.settings.PollMilliseconds;
         Text = "Cipherazzi — Network cryptography";
@@ -294,23 +280,31 @@ internal sealed partial class MainForm : Form
         details.AccessibleName = "Selected observation details";
         details.Clear("No observation selected.");
         split.Panel2.Controls.Add(details);
-        foreach (var (caption, hint, view) in new (string, string, Control)[]
+        // Create investigation controls on first selection, when their source and theme are known.
+        foreach (var (caption, hint, create) in new (string, string, Func<InvestigationView>?)[]
         {
-            ("Connections", "Browse captured connections and inspect their cryptographic evidence.", split),
-            ("Visualizations", "Explore charts of observed protocols and algorithms.", visualization),
-            ("Analytics", "Compare counts of observed protocols, algorithms, and applications.", analytics),
-            ("Endpoint telemetry", "Inspect cryptographic reports from applications and providers.", endpoints),
-            ("PQC readiness", "Assess post-quantum cryptography use and compare migration baselines.", readiness),
-            ("Certificates", "Inspect observed public certificates and their cryptographic properties.", certificates),
-            ("Policies", "Evaluate captured observations against the enabled cryptographic policies.", policies),
-            ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.", httpSpy)
+            ("Connections", "Browse captured connections and inspect their cryptographic evidence.", null),
+            ("Visualizations", "Explore charts of observed protocols and algorithms.",
+                () => new AnalyticsView(settings, visual: true)),
+            ("Analytics", "Compare counts of observed protocols, algorithms, and applications.",
+                () => new AnalyticsView(settings, visual: false)),
+            ("Endpoint telemetry", "Inspect cryptographic reports from applications and providers.",
+                () => new EndpointView(settings)),
+            ("PQC readiness", "Assess post-quantum cryptography use and compare migration baselines.",
+                () => new ReadinessView(settings)),
+            ("Certificates", "Inspect observed public certificates and their cryptographic properties.",
+                () => new CertificatesView(settings)),
+            ("Policies", "Evaluate captured observations against the enabled cryptographic policies.",
+                () => new PoliciesView(settings)),
+            ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.",
+                () => new HttpSpyView(settings))
         })
         {
-            var tab = new TabPage(caption) { ToolTipText = hint, AccessibleDescription = hint };
-            tab.Controls.Add(view);
+            var tab = new TabPage(caption) { ToolTipText = hint, AccessibleDescription = hint, Tag = create };
+            if (create is null)
+                tab.Controls.Add(split);
             tabs.TabPages.Add(tab);
         }
-        views = tabs.TabPages.Cast<TabPage>().SelectMany(tab => tab.Controls.OfType<InvestigationView>()).ToArray();
         root.Controls.Add(tabs, 0, 3);
         navigation = new TableLayoutPanel
         {
@@ -371,9 +365,9 @@ internal sealed partial class MainForm : Form
             ApplyColumns();
             ApplyTheme();
             ResetPages();
-            readiness.Reset();
-            certificates.Reset();
-            policies.Reset();
+            foreach (var view in views)
+                if (view is ReadinessView or CertificatesView or PoliciesView)
+                    view.Reset();
             await RefreshWorkspaceAsync(clear: true);
         };
         var columnMenu = new ContextMenuStrip();
@@ -411,6 +405,7 @@ internal sealed partial class MainForm : Form
                 loading = false;
                 refresh.Enabled = true;
             }
+            OpenSelectedView();
             PauseViews(ActiveView);
             navigation.Visible = source is not null && tabs.SelectedIndex == 0;
             protocol.Visible = protocolLabel.Visible = incomplete.Visible =
@@ -424,37 +419,6 @@ internal sealed partial class MainForm : Form
                 CertificatesView => "Subject, issuer, SAN, fingerprint, computer, or application",
                 _ => "SNI, address, process, cipher, or group"
             };
-            await RefreshWorkspaceAsync(clear: true);
-        };
-        foreach (var view in views)
-        {
-            view.RefreshRequested += async () => await RefreshActiveViewAsync(true);
-            view.ConnectRequested += OpenDatabase;
-            view.ClearFiltersRequested += ClearFilters;
-            view.FilterRequested += value => { tabs.SelectedIndex = 0; search.Text = value; };
-        }
-        httpSpy.ConnectionRequested += row =>
-        {
-            tabs.SelectedIndex = 0;
-            var query = new Query("", "", false, PageCursor.Newest)
-            {
-                FromUs = Math.Max(0, row.FlowStartedUs - HttpSpyCorrelationBeforeUs),
-                ToUs = row.StartedUs + HttpSpyCorrelationAfterUs,
-                Conditions =
-                [
-                    new(ObservationField.ClientAddress, FilterComparison.Equals, row.ClientAddress),
-                    new(ObservationField.ServerAddress, FilterComparison.Equals, row.ServerAddress),
-                    new(ObservationField.ServerPort, FilterComparison.Equals,
-                        row.ServerPort.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                    new(ObservationField.ClientPort, FilterComparison.Equals,
-                        row.ConnectionClientPort.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                ]
-            };
-            ApplyFilters(query, InvestigationTarget.Connections);
-        };
-        policies.PoliciesChanged += async () =>
-        {
-            readiness.Reset();
             await RefreshWorkspaceAsync(clear: true);
         };
         search.TextChanged += (_, _) => DebounceFilter();
@@ -821,7 +785,7 @@ internal sealed partial class MainForm : Form
         if (source is not { } selected || exportCancellation is not null)
             return null;
         var query = CurrentQuery().CopyScope();
-        if (kind == ReportKind.Policies)
+        if (kind == ReportKind.Policies && ActiveView is PoliciesView policies)
             query = policies.ExportQuery(query);
         var rules = settings.ScopedPolicies.Select(policy => policy.Clone()).ToArray();
         return await RunExportAsync(path, "matching evidence", "rows", false, (progress, token) =>
@@ -908,7 +872,53 @@ internal sealed partial class MainForm : Form
         finally { operations.Remove(operation); }
     }
 
-    private InvestigationView? ActiveView => tabs.SelectedTab?.Controls[0] as InvestigationView;
+    private InvestigationView? ActiveView => tabs.SelectedTab is { Controls.Count: > 0 } tab ?
+        tab.Controls[0] as InvestigationView : null;
+
+    private void OpenSelectedView()
+    {
+        if (tabs.SelectedTab is not { Tag: Func<InvestigationView> create } tab)
+            return;
+        var view = create();
+        view.RefreshRequested += async () => await RefreshActiveViewAsync(true);
+        view.ConnectRequested += OpenDatabase;
+        view.ClearFiltersRequested += ClearFilters;
+        view.FilterRequested += value => { tabs.SelectedIndex = 0; search.Text = value; };
+        if (view is HttpSpyView httpSpy)
+            httpSpy.ConnectionRequested += row =>
+            {
+                tabs.SelectedIndex = 0;
+                var query = new Query("", "", false, PageCursor.Newest)
+                {
+                    FromUs = Math.Max(0, row.FlowStartedUs - HttpSpyCorrelationBeforeUs),
+                    ToUs = row.StartedUs + HttpSpyCorrelationAfterUs,
+                    Conditions =
+                    [
+                        new(ObservationField.ClientAddress, FilterComparison.Equals, row.ClientAddress),
+                        new(ObservationField.ServerAddress, FilterComparison.Equals, row.ServerAddress),
+                        new(ObservationField.ServerPort, FilterComparison.Equals,
+                            row.ServerPort.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                        new(ObservationField.ClientPort, FilterComparison.Equals,
+                            row.ConnectionClientPort.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    ]
+                };
+                ApplyFilters(query, InvestigationTarget.Connections);
+            };
+        if (view is PoliciesView policies)
+            policies.PoliciesChanged += async () =>
+            {
+                views.OfType<ReadinessView>().FirstOrDefault()?.Reset();
+                await RefreshWorkspaceAsync(clear: true);
+            };
+        views.Add(view);
+        tab.Tag = null;
+
+        // Apply the tab's DPI and theme before laying out its child controls.
+        view.SuspendLayout();
+        tab.Controls.Add(view);
+        UiTheme.Apply(view);
+        view.ResumeLayout(true);
+    }
 
     private void PauseViews(InvestigationView? except = null)
     {
@@ -1022,7 +1032,7 @@ internal sealed partial class MainForm : Form
         detailCancellation?.Cancel();
         databaseLabel.Text = selected.DisplayName;
         hints.SetToolTip(databaseLabel, selected.DisplayName);
-        stamp = null;
+        connectionPage = null;
         journalIdentity = "";
         journalWatcher?.Dispose();
         journalWatcher = null;
@@ -1096,7 +1106,7 @@ internal sealed partial class MainForm : Form
         }
         if (clear)
         {
-            stamp = null;
+            connectionPage = null;
             rows = [];
             grid.RowCount = 0;
             grid.SetEmptyState("Loading connections…", "Reading observations from the connected database.");
@@ -1105,14 +1115,15 @@ internal sealed partial class MainForm : Form
         }
         var query = CurrentQuery();
         var selectedSource = source;
-        var knownStamp = streaming ? stamp : null;
+        var previousPage = streaming ? connectionPage : null;
         var checkHealth = DateTime.UtcNow - healthRefreshed >= UiTheme.HealthRefreshInterval;
         var policy = settings.Policy;
         try
         {
             var (snapshot, health) = await Task.Run(() =>
             {
-                var result = Database.ReadIfChanged(selectedSource, query, token, knownStamp, policy);
+                var result = Database.ReadIfChanged(selectedSource, query, token, previousPage?.Stamp, policy,
+                    previousPage);
                 var health = result is not null ? new CaptureHealth(result.Health, result.Diagnostics) :
                     checkHealth ? Database.ReadHealth(selectedSource, token) : null;
                 return (result, health);
@@ -1141,28 +1152,31 @@ internal sealed partial class MainForm : Form
                 }
             }
 
-            // Apply a bounded window in place so selection and the reader's scroll position survive new arrivals.
-            var hadSelection = SelectedRow is not null;
-            var position = grid.FindPosition(rows, snapshot.Rows, row => row.Id);
-            var horizontalOffset = grid.HorizontalScrollingOffset;
-            applying = true;
-            rows = snapshot.Rows;
-            grid.RowCount = rows.Count;
-            grid.SetEmptyState("No matching connections",
-                "Clear filters or include partial exchanges to broaden the view.",
-                "Clear filters", ClearFilters);
-            if (position.Selected >= 0)
-                grid.CurrentCell = grid.Rows[position.Selected].Cells[grid.CurrentCell?.ColumnIndex ??
-                    grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index];
-            else if (hadSelection)
-                grid.CurrentCell = null;
-            if (rows.Count != 0)
-                grid.FirstDisplayedScrollingRowIndex = Math.Max(0, position.FirstVisible);
-            grid.HorizontalScrollingOffset = horizontalOffset;
-            grid.Invalidate();
-            applying = false;
-            ShowSelection();
-            stamp = snapshot.Stamp;
+            if (previousPage is null || !ReferenceEquals(previousPage.Rows, rows) || !UpdateLiveRows(snapshot.Rows))
+            {
+                // Apply a bounded window in place so selection and the reader's scroll position survive new arrivals.
+                var hadSelection = SelectedRow is not null;
+                var position = grid.FindPosition(rows, snapshot.Rows, row => row.Id);
+                var horizontalOffset = grid.HorizontalScrollingOffset;
+                applying = true;
+                rows = snapshot.Rows;
+                grid.RowCount = rows.Count;
+                grid.SetEmptyState("No matching connections",
+                    "Clear filters or include partial exchanges to broaden the view.",
+                    "Clear filters", ClearFilters);
+                if (position.Selected >= 0)
+                    grid.CurrentCell = grid.Rows[position.Selected].Cells[grid.CurrentCell?.ColumnIndex ??
+                        grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index];
+                else if (hadSelection)
+                    grid.CurrentCell = null;
+                if (rows.Count != 0)
+                    grid.FirstDisplayedScrollingRowIndex = Math.Max(0, position.FirstVisible);
+                grid.HorizontalScrollingOffset = horizontalOffset;
+                grid.Invalidate();
+                applying = false;
+                ShowSelection();
+            }
+            connectionPage = snapshot;
             journalIdentity = snapshot.Stamp.Identity;
             next.Enabled = snapshot.HasMore;
             previous.Enabled = pages.Page > 0;
@@ -1173,7 +1187,7 @@ internal sealed partial class MainForm : Form
         {
             if (current != generation || IsDisposed)
                 return;
-            stamp = null;
+            connectionPage = null;
             status.ForeColor = UiTheme.Error;
             status.Text = streaming ? "Database query failed · retrying…" : "Database query failed. Refresh to retry.";
             diagnostics = error.Message;
@@ -1194,6 +1208,31 @@ internal sealed partial class MainForm : Form
                 refresh.Enabled = true;
             }
         }
+    }
+
+    private bool UpdateLiveRows(List<ConnectionRow> updated)
+    {
+        // Rows that stayed in the same positions keep their selection, scrolling, and inspector.
+        if (rows.Count != updated.Count)
+            return false;
+        for (var index = 0; index < rows.Count; ++index)
+            if (rows[index].Id != updated[index].Id)
+                return false;
+
+        var previous = rows;
+        rows = updated;
+        var first = grid.FirstDisplayedScrollingRowIndex;
+        if (first >= 0)
+        {
+            var end = Math.Min(rows.Count, first + grid.DisplayedRowCount(includePartialRow: true));
+            for (var index = first; index < end; ++index)
+                if (!ReferenceEquals(previous[index], rows[index]))
+                    grid.InvalidateRow(index);
+        }
+        if (grid.CurrentRow is { Index: >= 0 } selected &&
+            !ReferenceEquals(previous[selected.Index], rows[selected.Index]))
+            ShowSelection();
+        return true;
     }
 
     private async void ShowSelection() => await TrackAsync(LoadSelectionAsync());

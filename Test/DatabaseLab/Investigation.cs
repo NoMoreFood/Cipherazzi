@@ -114,7 +114,8 @@ internal static class Investigation
             // Exercise ASCII and Unicode folding in both broad searches and literal field filters.
             foreach (var text in new[] { "SEARCHCHECK-ascii_%[y]'\\-aAaAaB", "SEARCHCHECK-Kelvin-Δ-𐐀",
                 "SEARCHCHECK-accent-É", "SEARCHCHECK-width-Ａ", "SEARCHCHECK-tail ", "SEARCHCHECK-sigma-Σ",
-                "SEARCHCHECK-hungarian-\U00010CB0", "SEARCHCHECK-dotted-İ", "SEARCHCHECK-ligature-Ĳ" })
+                "SEARCHCHECK-hungarian-\U00010CB0", "SEARCHCHECK-dotted-İ", "SEARCHCHECK-ligature-Ĳ",
+                "SEARCHCHECK-glob-K*?[]tail" })
             {
                 command.Parameters.Clear();
                 command.CommandText = "UPDATE connections SET sni=@text WHERE id=(SELECT min(id) FROM connections " +
@@ -160,7 +161,7 @@ internal static class Investigation
                     crypto_json=json_set(crypto_json,'$.http_hosts',json('["valid-neighbor.test"]'),
                         '$.http_hosts ',json('["padded-neighbor.test"]'))
                 WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
-                """;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.ExecuteNonQuery();
             File.WriteAllText(Path.Combine(output, "bounds.json"),
                 JsonSerializer.Serialize(new { first, last, total }));
@@ -264,7 +265,7 @@ internal static class Investigation
             "Prefix filters preserve Unicode folding, control characters, and literal wildcard punctuation");
         foreach (var text in new[] { "searchcheck-ASCII_%[y]'\\-", "searchcheck-kelvin-δ-𐐨",
             "searchcheck-accent-é", "searchcheck-width-ａ", "searchcheck-hungarian-\U00010CF0",
-            "searchcheck-dotted-İ", "searchcheck-ligature-ĳ",
+            "searchcheck-dotted-İ", "searchcheck-ligature-ĳ", "searchcheck-glob-k*?[]",
             searchHost.ToLowerInvariant() })
             Check(Database.Read(database, query with { Search = text }, CancellationToken.None).Rows.Count == 1,
                 "Broad searches preserve literal punctuation and invariant folding: " + text);
@@ -274,6 +275,9 @@ internal static class Investigation
             (FilterComparison.StartsWith, "SEARCHCHECK-k", 1),
             (FilterComparison.Contains, "aaaab", 1),
             (FilterComparison.Contains, "aaaaac", 0),
+            (FilterComparison.Contains, "k*?[]tail", 1),
+            (FilterComparison.Contains, "k*[]tail", 0),
+            (FilterComparison.Contains, "k*?[]missing", 0),
             (FilterComparison.Contains, "_%[", 2),
             (FilterComparison.StartsWith, "=", 1),
             (FilterComparison.Contains, "\\", 1),

@@ -62,6 +62,9 @@ internal sealed class ResultGrid : DataGridView
             return;
 
         // Keep compact rows readable when Windows text size or monitor DPI changes.
+        void SizeHeader(DataGridViewColumn column, float spacing) =>
+            column.MinimumWidth = TextRenderer.MeasureText(column.HeaderText, grid.Font).Width +
+                (int)((column.SortMode == DataGridViewColumnSortMode.Automatic ? 28 : 12) * spacing);
         void UpdateMetrics()
         {
             var spacing = Math.Max(1, grid.DeviceDpi / UiTheme.DefaultDpiF);
@@ -70,15 +73,14 @@ internal sealed class ResultGrid : DataGridView
             foreach (DataGridViewRow row in grid.Rows)
                 row.Height = grid.RowTemplate.Height;
             foreach (DataGridViewColumn column in grid.Columns)
-                column.MinimumWidth = TextRenderer.MeasureText(column.HeaderText, grid.Font).Width +
-                    (int)((column.SortMode == DataGridViewColumnSortMode.Automatic ? 28 : 12) * spacing);
+                SizeHeader(column, spacing);
         }
         grid.FontChanged += (_, _) => UpdateMetrics();
         grid.DpiChangedAfterParent += (_, _) => UpdateMetrics();
         grid.ColumnAdded += (_, e) =>
         {
             e.Column.Width = e.Column.Width * grid.DeviceDpi / UiTheme.DefaultDpi;
-            UpdateMetrics();
+            SizeHeader(e.Column, Math.Max(1, grid.DeviceDpi / UiTheme.DefaultDpiF));
         };
         UpdateMetrics();
     }

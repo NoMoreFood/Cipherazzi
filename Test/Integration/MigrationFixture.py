@@ -5,6 +5,12 @@ import sqlite3
 import time
 from pathlib import Path
 
+# The collector's crypto_profile column lists these evidence fields in this order.
+PROFILE_FIELDS = ["transport", "selected_group_id", "group_class", "group_standardization",
+                  "classification_rule_version", "selected_psk_index", "handshake_signature",
+                  "client_handshake_signature", "negotiation_history_truncated", "evidence_source",
+                  "endpoint_confirmations"]
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -132,6 +138,20 @@ def main():
         connection.executemany(f"INSERT INTO connections ({','.join(columns)}) VALUES ({','.join('?' for
             _ in columns)})", rows)
         connection.executemany("INSERT INTO connection_certificates VALUES (?,?,?,?,?,?)", links)
+    # Rebuild the collector's indexed evidence columns from each edited document.
+    paths = ",".join(f"'$.{field}'" for field in PROFILE_FIELDS)
+    connection.execute(f"""
+        UPDATE connections SET
+            crypto_profile=CASE WHEN json_valid(crypto_json) THEN CASE WHEN json_type(crypto_json)='object' THEN
+                json_extract(crypto_json,{paths}) END END,
+            transport=COALESCE(json_extract(crypto_json,'$.transport'),'TCP'),
+            group_class=json_extract(crypto_json,'$.group_class'),
+            handshake_confirmation=json_extract(crypto_json,'$.handshake_confirmation'),
+            http_host=json_extract(crypto_json,'$.http_host'),
+            http_hosts=json_type(crypto_json,'$.http_hosts') IS NOT NULL,
+            ownership_until_us=CASE WHEN json_type(crypto_json,'$.ownership_until_us')='integer' THEN
+                json_extract(crypto_json,'$.ownership_until_us') END,
+            loopback=COALESCE(CAST(json_extract(crypto_json,'$.loopback') AS VARCHAR(5)),'') IN ('true','1')""")
     connection.execute("UPDATE certificates SET change_revision=1")
     connection.execute("UPDATE metadata SET database_id=lower(hex(randomblob(16))),revision=?1,observation_revision=?1",
         ((args.count + 255) // 256,))

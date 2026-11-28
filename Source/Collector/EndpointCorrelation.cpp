@@ -2,6 +2,7 @@
 #include <sqlite3.h>
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace Cipherazzi
 {
@@ -46,12 +47,21 @@ EndpointCorrelation::EndpointCorrelation(JournalWriter& journal) : journal_(jour
             first_us>=?6 AND first_us<=?7 AND last_us>=?8 AND
             source_address=?2 AND source_port=?3 AND destination_address=?4 AND destination_port=?5
         LIMIT 32)SQL");
-    updateConnectionCrypto_ = Sqlite::prepare(database, "UPDATE connections SET crypto_json=?,"
-        "change_revision=(SELECT revision FROM metadata) WHERE run_id=? AND flow_id=? AND crypto_json<>?");
+    // Evidence and its indexed columns change together.
+    constexpr auto update = "UPDATE connections SET crypto_json=?1,crypto_profile=?2,transport=?3,group_class=?4,"
+        "handshake_confirmation=?5,http_host=?6,http_hosts=?7,change_revision=(SELECT revision FROM metadata) "
+        "WHERE run_id=?8 AND flow_id=?9";
+    updateConnectionCrypto_ = Sqlite::prepare(database, (std::string(update) + " AND crypto_json<>?1").c_str());
     readConnectionCrypto_ = Sqlite::prepare(database,
         "SELECT crypto_json FROM connections WHERE run_id=? AND flow_id=?");
-    updateConnectionCryptoUnconditional_ = Sqlite::prepare(database, "UPDATE connections SET crypto_json=?,"
-        "change_revision=(SELECT revision FROM metadata) WHERE run_id=? AND flow_id=?");
+    updateConnectionCryptoUnconditional_ = Sqlite::prepare(database, update);
+}
+
+void EndpointCorrelation::writeCrypto(const Sqlite::Statement& statement, const Json& crypto, int64_t flow)
+{
+    const auto indexed = indexEvidence(crypto);
+    Sqlite::execute(statement, crypto.dump(), indexed.profile, indexed.transport, indexed.groupClass,
+        indexed.confirmation, indexed.httpHost, indexed.httpHosts, journal_.runId_, flow);
 }
 
 namespace EndpointCorrelationDetail
@@ -203,8 +213,18 @@ void EndpointCorrelation::writeDetail(const EndpointEvent& event)
     Sqlite::execute(writeDetail_, event.detail.c_str(), event.id.c_str(), journal_.runId_);
 }
 
-void EndpointCorrelation::resolve(bool final, const std::unordered_set<FlowKey, FlowHash>& dirty)
+void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
 {
+    if (pending_.empty())
+        return;
+
+    // Recheck pending reports when their sockets change, or unconditionally at shutdown.
+    std::unordered_set<FlowKey, FlowHash> dirty;
+    if (!final)
+        for (const auto* observations : {&batch.observations, &batch.owners})
+            for (const auto& observation : *observations)
+                if (!observation.lifecycleOnly)
+                    dirty.insert(FlowKey::make(observation.source, observation.destination));
     for (auto it = pending_.begin(); it != pending_.end();)
     {
         auto& event = it->event;
@@ -344,8 +364,7 @@ void EndpointCorrelation::resolve(bool final, const std::unordered_set<FlowKey, 
             if (flow)
             {
                 crypto["handshake_confirmation"] = confirmationSummary(confirmations, report.raw);
-                const auto json = crypto.dump();
-                Sqlite::execute(updateConnectionCrypto_, json, journal_.runId_, flow, json);
+                writeCrypto(updateConnectionCrypto_, crypto, flow);
                 detail["matched_flow_id"] = flow;
                 detail["matched_run_id"] = journal_.runId_;
             }
@@ -363,7 +382,7 @@ void EndpointCorrelation::resolve(bool final, const std::unordered_set<FlowKey, 
                     return value.value("event_id", "") == event.id;
                 });
                 previous["handshake_confirmation"] = confirmationSummary(confirmations, report.raw);
-                Sqlite::execute(updateConnectionCryptoUnconditional_, previous.dump(), journal_.runId_, it->linkedFlow);
+                writeCrypto(updateConnectionCryptoUnconditional_, previous, it->linkedFlow);
             }
         }
         if (matches != 1 || !flow)

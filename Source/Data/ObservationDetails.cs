@@ -29,25 +29,73 @@ public static class ObservationDetails
         ("HttpNtlm", "http_ntlm_auth_observed", "HTTP NTLM authentication sent in clear"),
         ("HttpNegotiate", "http_negotiate_auth_observed", "HTTP Negotiate authentication sent in clear"),
     ];
+    private static readonly (string Column, string Finding)[] CleartextLogins =
+    [
+        ("SmtpLogin", "SMTP login sent in clear"), ("ImapLogin", "IMAP login sent in clear"),
+        ("Pop3Login", "POP3 login sent in clear"), ("FtpLogin", "FTP login sent in clear")
+    ];
 
-    public static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy? policy = null)
+    internal sealed class FieldIndex
+    {
+        private readonly Dictionary<string, JsonElement> fields = new(StringComparer.Ordinal);
+        private readonly List<string> names = [];
+        private readonly Dictionary<string, string> previousText = new(StringComparer.Ordinal);
+
+        public JsonElement this[string name] => fields.GetValueOrDefault(name);
+
+        public string Text(string name)
+        {
+            var value = this[name];
+            if (value.ValueKind != JsonValueKind.String)
+                return Value(value);
+            if (previousText.TryGetValue(name, out var previous) && value.ValueEquals(previous))
+                return previous;
+            return previousText[name] = value.GetString()!;
+        }
+
+        public void Read(JsonElement root)
+        {
+            // Consecutive observations commonly have the same keys in the same order.
+            fields.Clear();
+            var index = 0;
+            foreach (var field in root.EnumerateObject())
+            {
+                if (index == names.Count)
+                    names.Add(field.Name);
+                else if (!field.NameEquals(names[index]))
+                    names[index] = field.Name;
+                fields[names[index++]] = field.Value;
+            }
+            names.RemoveRange(index, names.Count - index);
+        }
+    }
+
+    public static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy? policy = null) =>
+        Enrich(row, text, policy ?? new FindingPolicy(), new FieldIndex());
+
+    internal static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy policy,
+        FieldIndex fields)
     {
         var encoded = text("crypto_json");
         using var document = JsonDocument.Parse(encoded);
         var crypto = document.RootElement;
 
         // Index the shared document once for the row's many optional display fields.
-        var fields = new Dictionary<string, JsonElement>(crypto.GetPropertyCount(), StringComparer.Ordinal);
-        foreach (var field in crypto.EnumerateObject())
-            fields[field.Name] = field.Value;
-        string Json(string name) => Value(fields.GetValueOrDefault(name));
+        fields.Read(crypto);
+        string Json(string name) => fields.Text(name);
         var protocol = Json("protocol") is { Length: > 0 } observedProtocol ? observedProtocol : "TLS";
         string Flag(string name) => Json(name) switch { "1" => "Observed", "0" => "Not present", _ => "Not observed" };
         var tls13 = row.Tls is "TLS 1.3" or "DTLS 1.3";
-        var endpointEvidence = crypto.TryGetProperty("endpoint_confirmations", out var confirmations) &&
-            confirmations.ValueKind == JsonValueKind.Array ? confirmations.EnumerateArray().ToArray() : [];
-        string EndpointValues(string field) => string.Join(", ", endpointEvidence
-            .Select(value => Value(value, field)).Where(value => value.Length > 0).Distinct());
+        var confirmations = fields["endpoint_confirmations"];
+        var endpointEvidence = confirmations.ValueKind == JsonValueKind.Array ?
+            confirmations.EnumerateArray().ToArray() : [];
+        string EndpointValues(string field) => endpointEvidence.Length switch
+        {
+            0 => "",
+            1 => Value(endpointEvidence[0], field),
+            _ => string.Join(", ", endpointEvidence.Select(value => Value(value, field))
+                .Where(value => value.Length > 0).Distinct())
+        };
         var values = new Dictionary<string, string>(160)
         {
             ["Protocol"] = protocol,
@@ -204,8 +252,8 @@ public static class ObservationDetails
             out var microseconds) ? (microseconds / 1000).ToString("N3", CultureInfo.CurrentCulture) + " ms" : "";
 
         // Findings for other protocols assess what was selected or used; offered algorithms are not included.
-        string Component(string name, string component) => crypto.TryGetProperty(name, out var parent) &&
-            parent.ValueKind == JsonValueKind.Object ? Value(parent, component) : "";
+        string Component(string name, string component) => fields[name] is { ValueKind: JsonValueKind.Object } parent ?
+            Value(parent, component) : "";
 
         // Reading a property name allocates it, so rows without Kerberos evidence skip the enumeration.
         values["KerberosEncryption"] = !encoded.Contains("\"krb_", StringComparison.Ordinal) ? "" :
@@ -237,17 +285,25 @@ public static class ObservationDetails
         values["Pop3Login"] = Json("pop3_plaintext_password_observed") == "True" ||
             Json("pop3_auth_plain_observed") == "True" ? "Observed" : "";
         values["FtpLogin"] = Json("ftp_plaintext_password_observed") == "True" ? "Observed" : "";
-        values["Findings"] = string.Join("; ", Findings(values, policy ?? new FindingPolicy()));
-        var certificates = new[] { "server_certificates", "client_certificates" }
-            .Where(name => crypto.TryGetProperty(name, out _))
-            .SelectMany(name => crypto.GetProperty(name).EnumerateArray()
-                .Select((value, index) => $"{(name.StartsWith("server") ? "Server" : "Client")} {index + 1}|{value}"))
-            .ToArray();
-        var endpointCertificates = endpointEvidence.SelectMany(evidence => new[]
-            { "server_certificates", "client_certificates" }.Where(name => evidence.TryGetProperty(name, out _))
-            .SelectMany(name => evidence.GetProperty(name).EnumerateArray().Select((hash, index) =>
-                $"Endpoint {(name.StartsWith("server") ? "server" : "client")} {index + 1}|{hash}")));
-        certificates = certificates.Concat(endpointCertificates).Distinct().ToArray();
+        values["Findings"] = string.Join("; ", Findings(values, policy));
+
+        // Keep certificate presentation order and allocate references only for observed chains.
+        List<string>? certificates = null;
+        void AddChain(JsonElement evidence, string field, string role)
+        {
+            if (!evidence.TryGetProperty(field, out var chain))
+                return;
+            var position = 0;
+            foreach (var hash in chain.EnumerateArray())
+                (certificates ??= []).Add($"{role} {++position}|{hash}");
+        }
+        AddChain(crypto, "server_certificates", "Server");
+        AddChain(crypto, "client_certificates", "Client");
+        foreach (var evidence in endpointEvidence)
+        {
+            AddChain(evidence, "server_certificates", "Endpoint server");
+            AddChain(evidence, "client_certificates", "Endpoint client");
+        }
 
         // Retain only display text until the inspector is opened, releasing the decoder and its lookup.
         static Func<List<ObservationProperty>> Inspector(Dictionary<string, string> values, string encoded) =>
@@ -256,7 +312,7 @@ public static class ObservationDetails
         {
             Values = values,
             PropertyFactory = Inspector(values, encoded),
-            Certificates = certificates
+            Certificates = certificates?.Distinct().ToArray() ?? []
         };
     }
 
@@ -752,8 +808,9 @@ public static class ObservationDetails
             yield return "Plaintext fatal alert observed";
 
         // These conditions are fixed: each reflects a deprecated mechanism or the absence of encryption.
-        if (values.GetValueOrDefault("KerberosEncryption", "").Split(", ").Any(type =>
-            type.StartsWith("rc4", StringComparison.Ordinal) || type.StartsWith("des", StringComparison.Ordinal)))
+        if (values.GetValueOrDefault("KerberosEncryption") is { Length: > 0 } kerberos &&
+            kerberos.Split(", ").Any(type => type.StartsWith("rc4", StringComparison.Ordinal) ||
+                type.StartsWith("des", StringComparison.Ordinal)))
             yield return "Legacy Kerberos encryption observed";
         if (values.GetValueOrDefault("NtlmResponse", "").StartsWith("NTLMv1", StringComparison.Ordinal))
             yield return "NTLMv1 response observed";
@@ -778,9 +835,9 @@ public static class ObservationDetails
         foreach (var auth in CleartextAuth)
             if (values.GetValueOrDefault(auth.Column) == "Observed")
                 yield return auth.Finding;
-        foreach (var protocol in new[] { "Smtp", "Imap", "Pop3", "Ftp" })
-            if (values.GetValueOrDefault(protocol + "Login") == "Observed")
-                yield return protocol.ToUpperInvariant() + " login sent in clear";
+        foreach (var login in CleartextLogins)
+            if (values.GetValueOrDefault(login.Column) == "Observed")
+                yield return login.Finding;
     }
 }
 

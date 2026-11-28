@@ -59,6 +59,8 @@ internal sealed class ReadinessView : JournalView
 
     public ReadinessView(ViewerSettings settings) : base(settings)
     {
+        // Lay out the nested evidence and coverage tables once their initial content is ready.
+        SuspendLayout();
         window = WindowChoice();
         dimension.Items.AddRange(PqcInsights.Dimensions);
         dimension.SelectedIndex = 0;
@@ -80,6 +82,7 @@ internal sealed class ReadinessView : JournalView
             ColumnCount = 1,
             RowCount = 4
         };
+        root.SuspendLayout();
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
         root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.AutoSize));
@@ -209,6 +212,8 @@ internal sealed class ReadinessView : JournalView
                 Filter(row.ServerName);
         };
         ClearResult();
+        root.ResumeLayout(false);
+        ResumeLayout(true);
     }
 
     protected override void OnVisibleChanged(EventArgs e)

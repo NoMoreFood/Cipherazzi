@@ -233,10 +233,10 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
                 if (!vpnStreams)
                     vpnStreams = std::make_unique<std::array<OpenVpnStream, 2>>();
                 updated = true;
-                return (*vpnStreams)[frameDirection].feed(*parsed, [&](const Hello& hello)
+                return (*vpnStreams)[frameDirection].feed(*parsed, [&](Hello& hello)
                 {
                     if ((hello.type == 1 || hello.type == 2) && hello.client == client)
-                        applyHello(observation, hello, timestampUs);
+                        applyHello(observation, std::move(hello), timestampUs);
                     for (auto& vpnStream : *vpnStreams)
                         vpnStream.selectVersion(observation.version);
                 });
@@ -244,7 +244,7 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
             invalid |= !applyApplication(frameDirection, framed, timestampUs, updated);
             if (framed.kind != FramedMessage::Kind::Tls && framed.kind != FramedMessage::Kind::Tds)
                 return true;
-            return tls[frameDirection].feed(framed.payload, [&](const Hello& hello)
+            return tls[frameDirection].feed(framed.payload, [&](Hello& hello)
             {
                 if (hello.type != 1 && hello.type != 2)
                 {
@@ -271,7 +271,8 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
                 observation.destination = destination;
                 observation.protocol = Observation::Protocol::Tls;
 
-                applyHello(observation, hello, timestampUs);
+                // Only the scalar role and version are read after the evidence moves.
+                applyHello(observation, std::move(hello), timestampUs);
                 for (auto& directionStream : tls)
                 {
                     directionStream.expectTls();

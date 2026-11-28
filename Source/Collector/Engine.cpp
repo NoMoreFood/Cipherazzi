@@ -71,7 +71,7 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
     }
 }
 
-void Engine::emit(Observation& observation, std::string_view reason)
+void Engine::emit(Observation& observation, std::string_view reason, bool release)
 {
     if (observation.vpn)
     {
@@ -163,7 +163,12 @@ void Engine::emit(Observation& observation, std::string_view reason)
     }
     if (!reason.empty())
         observation.detail = reason;
-    sink_(observation);
+
+    // A caller that discards its observation releases it to storage instead of copying its evidence.
+    if (release)
+        sink_(std::move(observation));
+    else
+        sink_(observation);
     ++counters_.observations;
 }
 
@@ -176,7 +181,7 @@ void Engine::retire(Flow& flow, std::string_view reason)
     const auto retained = flow.inspection->memory();
     flow.observed = flow.observed || inspection.observation.recognized() || inspection.observation.retrySeen ||
         inspection.observation.raw.possibleEncryption;
-    emit(flow.inspection->observation, reason);
+    emit(inspection.observation, reason, true);
     buffered_ -= retained;
     flow.inspection.reset();
 }
@@ -466,7 +471,7 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
         else
         {
             bool updated = false, invalid = false;
-            const bool valid = flow->inspection->feed(*header, client, [&](const Hello& hello)
+            const bool valid = flow->inspection->feed(*header, client, [&](Hello& hello)
             {
                 if ((hello.type != 1 && hello.type != 2) || hello.client != client ||
                     (!hello.client && hello.version != 0x0304))
@@ -474,9 +479,9 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
                     invalid = true;
                     return;
                 }
-                applyHello(o, hello, timestampUs);
                 if (flow->http)
                     flow->http->hello(hello);
+                applyHello(o, std::move(hello), timestampUs);
                 updated = true;
             });
             if (!valid || invalid)
@@ -855,11 +860,11 @@ bool Engine::inspectVpn(const TransportPacket& packet, int64_t timestampUs)
     {
         if (!flow.vpnStreams)
             flow.vpnStreams = std::make_unique<std::array<OpenVpnStream, 2>>();
-        if (!(*flow.vpnStreams)[direction].feed(*parsed, [&](const Hello& hello)
+        if (!(*flow.vpnStreams)[direction].feed(*parsed, [&](Hello& hello)
         {
             if (hello.client != (direction == 0))
                 return;
-            applyHello(observation, hello, timestampUs);
+            applyHello(observation, std::move(hello), timestampUs);
             for (auto& stream : *flow.vpnStreams)
                 stream.selectVersion(observation.version);
         }))

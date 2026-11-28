@@ -57,20 +57,14 @@ public static class Insights
         var jsonDimension = field.StartsWith("json:", StringComparison.Ordinal);
         if (jsonDimension)
         {
+            // A local journal's transport column already names TCP for documents without a transport.
             var key = field[5..];
-            field = source.JsonText(key);
-            if (key == "transport")
+            field = source.Evidence(key);
+            if (key == "transport" && source.Provider != DatabaseProvider.Sqlite)
                 field = $"COALESCE({field},'TCP')";
-            if (source.Provider == DatabaseProvider.Sqlite)
-                field = $"CASE WHEN json_valid(c.crypto_json) THEN {field} END";
         }
         if (dimension == "Server name")
-        {
-            var host = source.JsonText("http_host");
-            if (source.Provider == DatabaseProvider.Sqlite)
-                host = $"CASE WHEN json_valid(c.crypto_json) THEN {host} END";
-            field = $"COALESCE(NULLIF(sni,''),{host},'')";
-        }
+            field = $"COALESCE(NULLIF(sni,''),{source.Evidence("http_host")},'')";
         using var owned = Database.OpenOwned(source, connection, cancellation);
         connection ??= owned!;
         using var transaction = source.BeginRead(connection, cancellation);
@@ -95,7 +89,12 @@ public static class Insights
         {
             // Reuse one narrow scope so every chart does not scan and decode the full journal independently.
             var scopeTable = source.Provider == DatabaseProvider.SqlServer ? "#analysis_scope" : "temp.analysis_scope";
-            var columns = $"first_us,tls_version,tls_name,group_name,alert,hello_latency_us,{field} AS dimension";
+            var columns = "first_us,tls_version,tls_name,group_name,alert,hello_latency_us";
+            if (field is not ("tls_name" or "group_name"))
+            {
+                columns += $",{field} AS dimension";
+                field = "dimension";
+            }
             if (source.Provider == DatabaseProvider.SqlServer)
             {
                 // Keep the temporary table in session scope rather than a parameterized command's inner batch.
@@ -111,7 +110,6 @@ public static class Insights
                 scope.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
             table = scopeTable;
             where = "1=1";
-            field = "dimension";
             filters.Parameters.Clear();
         }
         using var summary = Command($"""
@@ -161,7 +159,12 @@ public static class Insights
         }
         var protocols = Group("tls_name");
         var groups = Group("group_name");
-        var breakdown = Group(field);
+        var breakdown = field switch
+        {
+            "tls_name" => [.. protocols],
+            "group_name" => [.. groups],
+            _ => Group(field)
+        };
         var bucket = Math.Max(DatabaseSource.MicrosecondsPerSecond, (last - first) / TimelineBuckets + 1);
         using var timelineCommand = Command($"""
             SELECT (first_us/@bucket)*@bucket AS bucket,{count}

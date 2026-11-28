@@ -90,7 +90,9 @@ public static class CertificateInventory
                     LEFT JOIN key_counts k ON k.spki=p.spki
                 WHERE {where} ORDER BY p.sha256 {source.Limit(pageSize + 1)}),
             uses AS
-            (SELECT u.* FROM certificate_uses u JOIN candidates p ON p.sha256=u.sha256),
+            (SELECT u.sha256,u.run_id,u.flow_id,u.event_id,u.computer_name,u.first_us,u.last_us,
+                u.client_application,u.server_application,u.endpoint_application
+                FROM certificate_uses u JOIN candidates p ON p.sha256=u.sha256),
             observations AS
             (SELECT sha256,run_id,flow_id,event_id,computer_name,MIN(first_us) AS first_us,MAX(last_us) AS last_us
                 FROM uses GROUP BY sha256,run_id,flow_id,event_id,computer_name),
@@ -98,10 +100,11 @@ public static class CertificateInventory
             (SELECT sha256,COUNT(*) AS observations,COUNT(DISTINCT computer_name) AS computers,
                 MIN(first_us) AS first_us,MAX(last_us) AS last_us FROM observations GROUP BY sha256),
             applications AS
-            (SELECT sha256,COUNT(DISTINCT NULLIF(application,'')) AS total FROM
-                (SELECT sha256,client_application AS application FROM uses
-                    UNION ALL SELECT sha256,server_application AS application FROM uses
-                    UNION ALL SELECT sha256,endpoint_application AS application FROM uses) names GROUP BY sha256)
+            (SELECT sha256,COUNT(*) AS total FROM
+                (SELECT sha256,client_application AS application FROM uses WHERE client_application<>''
+                    UNION SELECT sha256,server_application FROM uses WHERE server_application<>''
+                    UNION SELECT sha256,endpoint_application FROM uses WHERE endpoint_application<>'') names
+                GROUP BY sha256)
             SELECT p.sha256,p.metadata_json,p.key_reuse,u.observations,u.computers,a.total,u.first_us,u.last_us
                 FROM candidates p LEFT JOIN usage u ON u.sha256=p.sha256
                 LEFT JOIN applications a ON a.sha256=p.sha256 ORDER BY p.sha256

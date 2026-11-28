@@ -171,6 +171,9 @@ const std::string& Storage::runId() const { return journal_->runId(); }
 
 void Storage::enqueue(Observation observation, bool waitForCapacity)
 {
+    // Measure retained evidence once, outside the queue lock.
+    const auto bytes = observation.memory();
+    bool wake = false;
     {
         std::unique_lock lock(mutex_);
         if (waitForCapacity)
@@ -192,34 +195,41 @@ void Storage::enqueue(Observation observation, bool waitForCapacity)
         // Collapse successive hello updates while preserving queue order.
         if (const auto found = pending_.find(observation.flowId); found != pending_.end())
         {
+            auto& queued = *found->second;
             if (observation.lifecycleOnly)
             {
-                const auto previous = found->second->memory();
-                found->second->endedUs = observation.endedUs;
-                found->second->closeReason = observation.closeReason;
-                queueBytes_ = queueBytes_ - previous + found->second->memory();
+                const auto previous = queued.observation.closeReason.capacity();
+                queued.observation.endedUs = observation.endedUs;
+                queued.observation.closeReason = std::move(observation.closeReason);
+                const auto current = queued.observation.closeReason.capacity();
+                queued.bytes = queued.bytes - previous + current;
+                queueBytes_ = queueBytes_ - previous + current;
                 return;
             }
-            const auto previous = found->second->memory();
-            if (queueBytes_ - previous + observation.memory() > StorageQueueMaxBytes)
+            if (queueBytes_ - queued.bytes + bytes > StorageQueueMaxBytes)
             {
                 ++counters_.storageLost;
                 return;
             }
-            queueBytes_ = queueBytes_ - previous + observation.memory();
-            *found->second = std::move(observation);
+            queueBytes_ = queueBytes_ - queued.bytes + bytes;
+            queued.observation = std::move(observation);
+            queued.bytes = bytes;
             return;
         }
-        if (queue_.size() >= StorageQueueLimit || queueBytes_ + observation.memory() > StorageQueueMaxBytes)
+        if (queue_.size() >= StorageQueueLimit || queueBytes_ + bytes > StorageQueueMaxBytes)
         {
             ++counters_.storageLost;
             return;
         }
-        queueBytes_ += observation.memory();
-        queue_.push_back(std::move(observation));
-        pending_.emplace(queue_.back().flowId, &queue_.back());
+        queueBytes_ += bytes;
+        auto& queued = queue_.emplace_back(std::move(observation), bytes);
+        pending_.emplace(queued.observation.flowId, &queued);
+
+        // The worker waits only for a first observation and then for a full batch.
+        wake = queue_.size() == 1 || queue_.size() == ObservationBatchLimit;
     }
-    changed_.notify_all();
+    if (wake)
+        changed_.notify_all();
 }
 
 void Storage::enqueue(EndpointEvent event, bool waitForCapacity, std::stop_token cancellation)
@@ -332,11 +342,14 @@ JournalBatch Storage::take(bool& drained, std::vector<HttpExchange>& exchanges, 
             });
 
         // Transfer bounded batches and release their capacity before enrichment or database access.
+        batch.observations.reserve(std::min(queue_.size(), ObservationBatchLimit));
+        batch.events.reserve(std::min(events_.size(), EventBatchLimit));
         while (batch.observations.size() < ObservationBatchLimit && !queue_.empty())
         {
-            pending_.erase(queue_.front().flowId);
-            queueBytes_ -= queue_.front().memory();
-            batch.observations.push_back(std::move(queue_.front()));
+            auto& queued = queue_.front();
+            pending_.erase(queued.observation.flowId);
+            queueBytes_ -= queued.bytes;
+            batch.observations.push_back(std::move(queued.observation));
             queue_.pop_front();
         }
         while (batch.events.size() < EventBatchLimit && !events_.empty())

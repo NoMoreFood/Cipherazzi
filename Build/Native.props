@@ -50,6 +50,20 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <!-- Release binaries inline across translation units and libraries and drop unreferenced code. -->
+    <ClCompile Condition="'$(Configuration)' == 'Release' And '$(EnableASAN)' != 'true'">
+      <WholeProgramOptimization>true</WholeProgramOptimization>
+    </ClCompile>
+    <Lib Condition="'$(Configuration)' == 'Release' And '$(EnableASAN)' != 'true'">
+      <LinkTimeCodeGeneration>true</LinkTimeCodeGeneration>
+    </Lib>
+    <Link Condition="'$(Configuration)' == 'Release' And '$(EnableASAN)' != 'true'">
+      <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+    </Link>
+    <Link Condition="'$(Configuration)' == 'Release'">
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+    </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ResourceIncludes);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>$(ResourceDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>

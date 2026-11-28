@@ -32,7 +32,9 @@ struct Hello
 // the cipher it chose, and the other cleartext record types.
 inline constexpr uint8_t Ssl2Error = 251, ClientMasterKey = 252, AlertRecord = 254;
 
+// Applies a hello to an observation; the rvalue form moves the hello's evidence instead of copying it.
 void applyHello(Observation& observation, const Hello& hello, int64_t timestampUs);
+void applyHello(Observation& observation, Hello&& hello, int64_t timestampUs);
 
 // Applies a cleartext message that follows the hellos: an alert or, when the caller says
 // TLS 1.2 or earlier leaves them visible, a certificate, key exchange, or certificate request. Returns false
@@ -45,7 +47,8 @@ bool parseKeyExchange(Bytes bytes, uint16_t version, uint32_t cipher, Observatio
 class TlsStream
 {
 public:
-    using Sink = std::function<void(const Hello&)>;
+    // Each message is passed once and then discarded, so a receiver may move its evidence out.
+    using Sink = std::function<void(Hello&)>;
     bool feed(Bytes bytes, const Sink& sink);
     bool feedHandshake(Bytes bytes, const Sink& sink);
     size_t memory() const;

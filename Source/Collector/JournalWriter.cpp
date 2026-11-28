@@ -88,6 +88,10 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     if (opened != SQLITE_OK)
         throw std::runtime_error(database ? sqlite3_errmsg(database) : "Could not open database");
     sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
+
+    // Each observation write opens a cursor per index and builds records; keep them out of the process heap.
+    constexpr int LookasideSlotBytes = 1200, LookasideSlots = 1024;
+    sqlite3_db_config(database, SQLITE_DBCONFIG_LOOKASIDE, nullptr, LookasideSlotBytes, LookasideSlots);
     const auto applicationId = Sqlite::scalar(database, "PRAGMA application_id");
     const auto schemaVersion = Sqlite::scalar(database, "PRAGMA user_version");
     if (applicationId != 0 && applicationId != CollectorApplicationId)
@@ -112,8 +116,10 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     Sqlite::execute(database, ("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
         "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-" + std::to_string(JournalCacheSizeKilobytes) +
         "; PRAGMA wal_autocheckpoint=" + std::to_string(JournalWalAutoCheckpointPages) + ";").c_str());
+    Sqlite::execute(database, "BEGIN IMMEDIATE");
+
+    // Indexed evidence fields have their own columns, so no index, upsert, or query parses crypto_json.
     Sqlite::execute(database, R"SQL(
-        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS metadata (
             id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL,
             schema_version INTEGER NOT NULL, revision INTEGER NOT NULL, observation_revision INTEGER NOT NULL DEFAULT 0
@@ -148,7 +154,9 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             destination_process_started_us INTEGER, destination_evidence TEXT NOT NULL,
             destination_account TEXT NOT NULL, destination_account_domain TEXT NOT NULL,
             destination_account_sid TEXT NOT NULL,
-            crypto_json TEXT NOT NULL DEFAULT '{}', group_name TEXT NOT NULL DEFAULT '',
+            crypto_json TEXT NOT NULL DEFAULT '{}', crypto_profile TEXT, transport TEXT, group_class TEXT,
+            handshake_confirmation TEXT, http_host TEXT, http_hosts INTEGER NOT NULL DEFAULT 0,
+            ownership_until_us INTEGER, loopback INTEGER NOT NULL DEFAULT 0, group_name TEXT NOT NULL DEFAULT '',
             key_exchange TEXT NOT NULL DEFAULT '', encryption TEXT NOT NULL DEFAULT '', key_bits INTEGER,
             hash_name TEXT NOT NULL DEFAULT '', authentication TEXT NOT NULL DEFAULT '',
             psk_mode TEXT NOT NULL DEFAULT '',
@@ -157,7 +165,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             change_revision INTEGER NOT NULL DEFAULT 0,
             UNIQUE(run_id, flow_id)
         ) STRICT;
-        CREATE INDEX IF NOT EXISTS connections_time ON connections(first_us DESC, id DESC);
         CREATE INDEX IF NOT EXISTS connections_sni ON connections(sni);
         CREATE INDEX IF NOT EXISTS connections_changes ON connections(change_revision);
         CREATE INDEX IF NOT EXISTS sessions_changes ON capture_sessions(change_revision);
@@ -165,26 +172,17 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         CREATE INDEX IF NOT EXISTS connections_run_time ON connections(run_id,first_us);
         CREATE INDEX IF NOT EXISTS connections_analytics ON connections
             (run_id,first_us,tls_version,tls_name,group_name,alert,hello_latency_us,
-                source_process,destination_process,
-                CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.group_class') END,
-                CASE WHEN json_valid(crypto_json) THEN coalesce(json_extract(crypto_json,'$.transport'),'TCP') END,
-                CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.handshake_confirmation') END,
-                coalesce(nullif(sni,''),
-                    CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.http_host') END,''));
-        CREATE INDEX IF NOT EXISTS connections_readiness ON connections
-            (first_us DESC,id DESC,jsonb_extract(
-                CASE WHEN json_valid(crypto_json) THEN CASE WHEN json_type(crypto_json)='object'
-                    THEN crypto_json END END,
-                '$.transport','$.selected_group_id','$.group_class','$.group_standardization',
-                '$.classification_rule_version','$.selected_psk_index','$.handshake_signature',
-                '$.client_handshake_signature','$.negotiation_history_truncated','$.evidence_source',
-                '$.endpoint_confirmations'));
+                source_process,destination_process,group_class,transport,handshake_confirmation,
+                coalesce(nullif(sni,''),http_host,''));
+        CREATE INDEX IF NOT EXISTS connections_time ON connections(first_us DESC,id DESC);
         CREATE INDEX IF NOT EXISTS connections_tuple_time ON connections
             (run_id,source_address,source_port,destination_address,destination_port,first_us);
         CREATE INDEX IF NOT EXISTS connections_owner_tuple ON connections
             (run_id,source_address,source_port,destination_address,destination_port,last_us,id);
-        CREATE INDEX IF NOT EXISTS connections_owner_source ON connections(run_id,source_pid,last_us,id);
-        CREATE INDEX IF NOT EXISTS connections_owner_destination ON connections(run_id,destination_pid,last_us,id);
+        CREATE INDEX IF NOT EXISTS connections_owner_source ON connections(run_id,source_pid,last_us,id)
+            WHERE source_pid IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS connections_owner_destination ON connections(run_id,destination_pid,last_us,id)
+            WHERE destination_pid IS NOT NULL;
         CREATE TABLE IF NOT EXISTS certificates (
             sha256 TEXT PRIMARY KEY, metadata_json TEXT NOT NULL, der BLOB NOT NULL,
             change_revision INTEGER NOT NULL
@@ -240,10 +238,11 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             source_account,source_account_domain,source_account_sid,
             destination_pid,destination_process,destination_path,destination_process_started_us,destination_evidence,
             destination_account,destination_account_domain,destination_account_sid,
-            crypto_json,group_name,key_exchange,encryption,key_bits,hash_name,authentication,psk_mode,
+            crypto_json,crypto_profile,transport,group_class,handshake_confirmation,http_host,http_hosts,
+            ownership_until_us,loopback,group_name,key_exchange,encryption,key_bits,hash_name,authentication,psk_mode,
             certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-            ?,?,?,?,?,?,
+            ?,?,?,?,?,?,?,?,?,?,?,?,?,?,
             (SELECT revision FROM metadata))
         ON CONFLICT(run_id,flow_id) DO UPDATE SET
             last_us=excluded.last_us,tls_version=excluded.tls_version,tls_name=excluded.tls_name,
@@ -251,11 +250,18 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             offered_versions=excluded.offered_versions,offered_ciphers=excluded.offered_ciphers,
             offered_alpn=excluded.offered_alpn,selected_alpn=excluded.selected_alpn,state=excluded.state,
             detail=excluded.detail,ech_offered=excluded.ech_offered,retry_seen=excluded.retry_seen,
-            crypto_json=CASE WHEN json_type(connections.crypto_json,'$.endpoint_confirmations')='array'
+            crypto_json=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
                 THEN json_set(excluded.crypto_json,'$.endpoint_confirmations',
                     json_extract(connections.crypto_json,'$.endpoint_confirmations'),
-                    '$.handshake_confirmation',json_extract(connections.crypto_json,'$.handshake_confirmation'))
+                    '$.handshake_confirmation',connections.handshake_confirmation)
                 ELSE excluded.crypto_json END,
+            crypto_profile=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
+                THEN json_set(excluded.crypto_profile,'$[10]',json_extract(connections.crypto_profile,'$[10]'))
+                ELSE excluded.crypto_profile END,
+            handshake_confirmation=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
+                THEN connections.handshake_confirmation ELSE excluded.handshake_confirmation END,
+            transport=excluded.transport,group_class=excluded.group_class,http_host=excluded.http_host,
+            http_hosts=excluded.http_hosts,ownership_until_us=excluded.ownership_until_us,loopback=excluded.loopback,
             group_name=excluded.group_name,key_exchange=excluded.key_exchange,encryption=excluded.encryption,
             key_bits=excluded.key_bits,hash_name=excluded.hash_name,authentication=excluded.authentication,
             psk_mode=excluded.psk_mode,certificate_sha256=excluded.certificate_sha256,
@@ -300,9 +306,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             destination_account_domain=CASE WHEN ?21 THEN ?15 ELSE destination_account_domain END,
             destination_account_sid=CASE WHEN ?21 THEN ?16 ELSE destination_account_sid END,
             change_revision=(SELECT revision FROM metadata)
-        WHERE run_id=?17 AND flow_id=?18 AND last_us<=?19 AND
-            COALESCE(CASE WHEN json_valid(crypto_json) THEN
-                json_extract(crypto_json,'$.ownership_until_us') END,0)<=?22 AND (
+        WHERE run_id=?17 AND flow_id=?18 AND last_us<=?19 AND COALESCE(ownership_until_us,0)<=?22 AND (
             (?20 AND (source_pid,source_process,source_path,source_process_started_us,
                 source_evidence,source_account,source_account_domain,source_account_sid)
                 IS NOT (?1,?2,?3,?4,?5,?6,?7,?8)) OR
@@ -321,13 +325,10 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     {
         const std::string time = index == 4 ? "first_us" : "last_us";
         const std::string eligible = index < 4 ?
-            "last_us>=?9 AND (last_us>=?2 OR (json_valid(crypto_json) AND "
-                "json_extract(crypto_json,'$.ownership_until_us')>=?2))" : time + ">=?2";
+            "last_us>=?9 AND (last_us>=?2 OR ownership_until_us>=?2)" : time + ">=?2";
         const auto sql = "SELECT id,flow_id,first_us,last_us,ip_version,source_address,source_port,"
             "destination_address,destination_port,source_pid,source_process_started_us,"
-            "destination_pid,destination_process_started_us,"
-            "CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.transport') END,"
-            "CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.ownership_until_us') END "
+            "destination_pid,destination_process_started_us,transport,ownership_until_us "
             "FROM connections WHERE run_id=?1 AND " + eligible + " AND "
             "(" + time + ",id)>(?3,?4) AND tls_name<>'IPsec' AND " +
             ownerPredicates[index] + " ORDER BY " + time + ",id LIMIT " + std::to_string(OwnerQueryBatchLimit);
@@ -382,20 +383,28 @@ void JournalWriter::write(const Observation& o)
     const auto cipher = o.protocol == Observation::Protocol::Ssh ?
         (o.ssh->selected[2] == o.ssh->selected[3] ? o.ssh->selected[2] : "Directional ciphers; see SSH evidence") :
         tls && o.cipherSelected() ? cipherName(o.cipher) : "";
+    // The observation, its summary, and these locals outlive the step, so their text is bound without copies.
+    using Text = Sqlite::Unchanged;
+    const auto source = o.source.text(), destination = o.destination.text(), alert = alertName(o.crypto.alertCode);
     auto* statement = Sqlite::bind(insert_);
-    int index = Sqlite::bindAt(statement, 1, runId_, o.flowId, o.firstUs, o.lastUs, o.source.text(), o.source.port,
-        o.destination.text(), o.destination.port, o.source.family, Sqlite::when(tls && o.serverHello, o.version),
-        protocol, Sqlite::when(tls && o.cipherSelected(), o.cipher), cipher, o.sni, o.offeredVersions, o.offeredCiphers,
-        o.offeredAlpn, o.selectedAlpn, o.state, o.detail, o.echOffered, o.retrySeen);
+    int index = Sqlite::bindAt(statement, 1, Text{runId_}, o.flowId, o.firstUs, o.lastUs, Text{source},
+        o.source.port, Text{destination}, o.destination.port, o.source.family,
+        Sqlite::when(tls && o.serverHello, o.version), Text{protocol}, Sqlite::when(tls && o.cipherSelected(),
+            o.cipher), Text{cipher}, Text{o.sni}, Text{o.offeredVersions}, Text{o.offeredCiphers},
+        Text{o.offeredAlpn}, Text{o.selectedAlpn}, Text{o.state}, Text{o.detail}, o.echOffered, o.retrySeen);
     for (const auto* owner : {&o.sourceOwner, &o.destinationOwner})
-        index = Sqlite::bindAt(statement, index, Sqlite::when(owner->pid != 0, owner->pid), owner->name, owner->path,
-            Sqlite::when(owner->startedUs != 0, owner->startedUs), owner->evidence, owner->account,
-            owner->accountDomain, owner->accountSid);
-    Sqlite::bindAt(statement, index, crypto.json, crypto.group, crypto.exchange, crypto.encryption,
-        Sqlite::when(crypto.keyBits != 0, crypto.keyBits), crypto.hash, crypto.authentication, crypto.psk,
-        crypto.certificate, Sqlite::when(o.crypto.clientHelloUs > 0 && o.crypto.serverHelloUs >= o.crypto.clientHelloUs,
-            o.crypto.serverHelloUs - o.crypto.clientHelloUs), alertName(o.crypto.alertCode),
-        Sqlite::when(o.endedUs != 0, o.endedUs), o.closeReason);
+        index = Sqlite::bindAt(statement, index, Sqlite::when(owner->pid != 0, owner->pid), Text{owner->name},
+            Text{owner->path}, Sqlite::when(owner->startedUs != 0, owner->startedUs), Text{owner->evidence},
+            Text{owner->account}, Text{owner->accountDomain}, Text{owner->accountSid});
+    const auto& indexed = crypto.indexed;
+    Sqlite::bindAt(statement, index, Text{crypto.json}, Text{indexed.profile}, indexed.transport,
+        indexed.groupClass, indexed.confirmation, indexed.httpHost, indexed.httpHosts, o.ownershipUntilUs,
+        o.loopback, Text{crypto.group}, Text{crypto.exchange}, Text{crypto.encryption},
+        Sqlite::when(crypto.keyBits != 0, crypto.keyBits), Text{crypto.hash},
+        Text{crypto.authentication}, Text{crypto.psk}, Text{crypto.certificate},
+        Sqlite::when(o.crypto.clientHelloUs > 0 && o.crypto.serverHelloUs >= o.crypto.clientHelloUs,
+            o.crypto.serverHelloUs - o.crypto.clientHelloUs), Text{alert},
+        Sqlite::when(o.endedUs != 0, o.endedUs), Text{o.closeReason});
     Sqlite::stepDone(statement);
 
     // Apply ownership as a complete identity so a correction cannot retain another process's name or account.
@@ -593,12 +602,7 @@ void JournalWriter::commit(JournalBatch& batch, std::string_view status, bool fi
         Sqlite::execute(clearOwners_, runId_);
     for (auto& event : batch.events)
         endpoints_->write(event);
-    std::unordered_set<FlowKey, FlowHash> dirty;
-    for (const auto* observations : {&batch.observations, &batch.owners})
-        for (const auto& observation : *observations)
-            if (!observation.lifecycleOnly)
-                dirty.insert(FlowKey::make(observation.source, observation.destination));
-    endpoints_->resolve(final, dirty);
+    endpoints_->resolve(final, batch);
     if (sqlite3_total_changes64(database_.get()) != changes)
         Sqlite::execute(database_.get(), "UPDATE metadata SET observation_revision=revision WHERE id=1");
     heartbeat(status, final);

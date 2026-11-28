@@ -1,5 +1,6 @@
 #include "Telemetry.h"
 #include "TestSupport.h"
+#include "Crypto.h"
 #include "Json.h"
 #include <filesystem>
 #include <fstream>
@@ -179,6 +180,22 @@ void endpointIntegration(const std::filesystem::path& output)
         Telemetry::normalizeProvider(diagnostic, observation.sourceOwner);
         storage.enqueue(diagnostic, true);
         storage.finish();
+
+        // Indexed evidence columns hold what the stored document reports, including after correlation updates.
+        std::string paths;
+        for (const auto field : ProfileFields)
+            paths += (paths.empty() ? "'$." : ",'$.") + std::string(field) + "'";
+        require(scalar(reader.get(), ("SELECT count(*) FROM connections WHERE "
+            "json(crypto_profile) IS NOT json(json_extract(crypto_json," + paths + ")) OR "
+            "transport IS NOT COALESCE(json_extract(crypto_json,'$.transport'),'TCP') OR "
+            "group_class IS NOT json_extract(crypto_json,'$.group_class') OR "
+            "handshake_confirmation IS NOT json_extract(crypto_json,'$.handshake_confirmation') OR "
+            "http_host IS NOT json_extract(crypto_json,'$.http_host') OR "
+            "http_hosts IS NOT (json_type(crypto_json,'$.http_hosts') IS NOT NULL) OR "
+            "ownership_until_us IS NOT json_extract(crypto_json,'$.ownership_until_us') OR "
+            "loopback IS NOT (json_extract(crypto_json,'$.loopback')=1)").c_str()) == 0 &&
+            scalar(reader.get(), "SELECT count(*) FROM connections WHERE json_array_length(crypto_profile,'$[10]')>0"),
+            "Indexed evidence columns differ from the stored evidence document");
         require(scalar(reader.get(), "SELECT count(*) FROM endpoint_events WHERE "
             "json_extract(detail_json,'$.assessment') IS NOT NULL") == 11,
             "Normalized endpoint evidence or its independent assessment was lost");
