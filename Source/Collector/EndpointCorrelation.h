@@ -2,7 +2,6 @@
 
 #include "JournalWriter.h"
 #include <deque>
-#include <unordered_set>
 
 namespace Cipherazzi
 {
@@ -12,7 +11,7 @@ class EndpointCorrelation
 public:
     explicit EndpointCorrelation(JournalWriter& journal);
     void write(EndpointEvent& event);
-    void resolve(bool final, const std::unordered_set<FlowKey, FlowHash>& dirty);
+    void resolve(bool final, const JournalBatch& batch);
 
 private:
     struct Pending
@@ -23,6 +22,7 @@ private:
         bool checked{};
     };
     void writeDetail(const EndpointEvent& event);
+    void writeCrypto(const Sqlite::Statement& statement, const Json& crypto, int64_t flow);
     JournalWriter& journal_;
     Sqlite::Statement telemetry_, readCertMetadata_, linkCert_, linkEndpointCert_, writeDetail_, writeCorrelation_;
     Sqlite::Statement candidatesPartial_, candidatesRaw_, candidatesDefault_;

@@ -622,6 +622,7 @@ CryptoSummary summarizeProtocol(const Observation& observation)
         data["record_mac"] = ssh.selected[4] == ssh.selected[5] ? ssh.selected[4] : "";
     }
     summary.json = data.dump(true);
+    summary.indexed = indexEvidence(data);
     return summary;
 }
 

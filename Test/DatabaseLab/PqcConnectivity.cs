@@ -113,8 +113,7 @@ internal static class PqcConnectivity
             UPDATE metadata SET revision=revision+1;
             UPDATE connections SET crypto_json=@evidence,change_revision=(SELECT revision FROM metadata)
                 WHERE run_id=@run AND flow_id=@flow;
-            COMMIT;
-            """;
+            """ + DatabaseSource.RebuildEvidenceColumns + "COMMIT;";
         var split = key.LastIndexOf(':');
         command.Parameters.AddWithValue("@run", key[..split]);
         command.Parameters.AddWithValue("@flow", long.Parse(key[(split + 1)..]));

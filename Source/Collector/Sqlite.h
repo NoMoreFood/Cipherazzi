@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace Cipherazzi::Sqlite
@@ -46,6 +47,21 @@ inline int bindValue(sqlite3_stmt* statement, int index, std::string_view value)
 inline int bindValue(sqlite3_stmt* statement, int index, std::span<const uint8_t> value)
 {
     return sqlite3_bind_blob64(statement, index, value.data(), value.size(), SQLITE_TRANSIENT);
+}
+
+// Text that stays unchanged until the statement has been stepped, so SQLite reads it in place without a copy.
+struct Unchanged
+{
+    const std::string& value;
+};
+
+inline int bindValue(sqlite3_stmt* statement, int index, Unchanged text)
+{
+    // Binding by terminator marks the value terminated, so SQL functions reading it need no terminated copy.
+    const auto& value = text.value;
+    return value.find('\0') == std::string::npos ?
+        sqlite3_bind_text(statement, index, value.c_str(), -1, SQLITE_STATIC) :
+        sqlite3_bind_text64(statement, index, value.data(), value.size(), SQLITE_STATIC, SQLITE_UTF8);
 }
 
 template<class T>

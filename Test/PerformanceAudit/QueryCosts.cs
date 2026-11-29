@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using System.Text.Json;
 using Cipherazzi.Data;
 
@@ -8,10 +7,6 @@ internal static class QueryCosts
     public static void Run(string path, string output)
     {
         var source = DatabaseSource.Sqlite(path);
-        string Sql(string name) => (string)typeof(PqcInsights).GetMethod(name,
-            BindingFlags.NonPublic | BindingFlags.Static)!
-            .Invoke(null, [source])!;
-        var profile = Sql("CryptoProfile");
         var certificate = PqcInsights.CertificateFacts(source);
         using var connection = source.CreateConnection();
         connection.Open();
@@ -19,8 +14,8 @@ internal static class QueryCosts
         foreach (var (name, expression) in new[]
         {
             ("plain_scan", "c.sni"), ("single_json_field", "json_extract(c.crypto_json,'$.group_class')"),
-            ("certificate_facts", certificate), ("normalized_profile", profile),
-            ("binary_profile", profile.Replace("JSON_EXTRACT", "JSONB_EXTRACT"))
+            ("certificate_facts", certificate), ("stored_profile", "c.crypto_profile"),
+            ("normalized_profile", PqcInsights.SqliteCryptoProfile())
         })
         {
             using var command = connection.CreateCommand();

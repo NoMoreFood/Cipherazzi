@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <istream>
+#include <numeric>
 #include <ostream>
 
 namespace Cipherazzi
@@ -267,6 +268,7 @@ void quote(std::string& output, std::string_view text, bool replaceInvalidUtf8)
 {
     constexpr char digits[] = "0123456789abcdef";
     output += '"';
+    size_t start = 0;
     for (size_t index = 0; index < text.size();)
     {
         const auto ch = static_cast<unsigned char>(text[index]);
@@ -275,17 +277,25 @@ void quote(std::string& output, std::string_view text, bool replaceInvalidUtf8)
             const auto width = utf8Width(text, index);
             if (width)
             {
-                output.append(text.substr(index, width));
                 index += width;
                 continue;
             }
             if (!replaceInvalidUtf8)
                 throw std::runtime_error("Invalid UTF-8 in JSON string");
+            output.append(text.substr(start, index - start));
             output += "\xef\xbf\xbd";
+            start = ++index;
+            continue;
+        }
+        if (ch >= 0x20 && ch != '"' && ch != '\\')
+        {
             ++index;
             continue;
         }
-        ++index;
+
+        // Append each run of plain text in one copy, escaping only the characters that require it.
+        output.append(text.substr(start, index - start));
+        start = ++index;
         switch (ch)
         {
         case '"': output += "\\\""; break;
@@ -296,15 +306,12 @@ void quote(std::string& output, std::string_view text, bool replaceInvalidUtf8)
         case '\r': output += "\\r"; break;
         case '\t': output += "\\t"; break;
         default:
-            if (ch < 0x20)
-            {
-                output += "\\u00";
-                output += digits[ch >> 4];
-                output += digits[ch & 15];
-            }
-            else output += static_cast<char>(ch);
+            output += "\\u00";
+            output += digits[ch >> 4];
+            output += digits[ch & 15];
         }
     }
+    output.append(text.substr(start));
     output += '"';
 }
 
@@ -429,48 +436,16 @@ Json& Json::operator[](std::string_view key)
     return object.emplace_hint(found, std::string(key), Json{})->second;
 }
 
-Json* Json::find(std::string_view key)
-{
-    if (!is_object()) return nullptr;
-    auto& object = std::get<Object>(value_);
-    const auto found = object.find(key);
-    return found == object.end() ? nullptr : &found->second;
-}
-
-const Json* Json::find(std::string_view key) const
-{
-    if (!is_object()) return nullptr;
-    const auto& object = std::get<Object>(value_);
-    const auto found = object.find(key);
-    return found == object.end() ? nullptr : &found->second;
-}
-
-Json& Json::at(std::string_view key)
-{
-    const auto found = find(key);
-    if (!found) throw std::runtime_error("Missing JSON field: " + std::string(key));
-    return *found;
-}
-
-const Json& Json::at(std::string_view key) const
-{
-    const auto found = find(key);
-    if (!found) throw std::runtime_error("Missing JSON field: " + std::string(key));
-    return *found;
-}
-
 void Json::erase(std::string_view key)
 {
-    auto& object = items();
-    const auto found = object.find(key);
-    if (found != object.end()) object.erase(found);
+    items().erase(key);
 }
 
 void Json::update(const Json& value)
 {
     auto& object = items();
     for (const auto& [key, child] : value.items())
-        object[key] = child;
+        object.insert_or_assign(key, child);
 }
 
 void Json::push_back(Json value)
@@ -500,7 +475,7 @@ size_t Json::memory() const
 
 void Json::write(std::string& output, bool replaceInvalidUtf8, size_t depth) const
 {
-    if (depth > 64)
+    if (depth > DefaultMaximumDepth)
         throw std::runtime_error("JSON nesting exceeds the limit");
     std::visit([&](const auto& value)
     {
@@ -584,5 +559,74 @@ bool operator==(const Json& left, const Json& right)
 std::ostream& operator<<(std::ostream& output, const Json& value)
 {
     return output << value.dump();
+}
+
+void JsonObjectWriter::value(std::string_view key, const Json& value)
+{
+    begin(key);
+    value.write(values_, replaceInvalidUtf8_, 1);
+    end();
+}
+
+void JsonObjectWriter::text(std::string_view key, std::string_view value)
+{
+    begin(key);
+    quoted(value);
+    end();
+}
+
+void JsonObjectWriter::raw(std::string_view key, std::string_view json)
+{
+    begin(key);
+    values_ += json;
+    end();
+}
+
+void JsonObjectWriter::quoted(std::string_view value)
+{
+    JsonDetail::quote(values_, value, replaceInvalidUtf8_);
+}
+
+bool JsonObjectWriter::contains(std::string_view key) const
+{
+    return std::ranges::any_of(members_, [key](const Member& member) { return member.key == key; });
+}
+
+std::optional<std::string_view> JsonObjectWriter::member(std::string_view key) const
+{
+    const auto found = std::ranges::find(members_ | std::views::reverse, key, &Member::key);
+    if (found == (members_ | std::views::reverse).end())
+        return std::nullopt;
+    return std::string_view(values_).substr(found->offset, found->size);
+}
+
+std::string JsonObjectWriter::dump() const
+{
+    // Order by key, then by assignment so the last value set for a repeated key is the one written.
+    std::vector<size_t> order(members_.size());
+    std::iota(order.begin(), order.end(), size_t{});
+    std::ranges::sort(order, [this](size_t left, size_t right)
+    {
+        return std::pair{members_[left].key, left} < std::pair{members_[right].key, right};
+    });
+    size_t bytes = 2;
+    for (const auto& member : members_)
+        bytes += member.key.size() + member.size + 4;
+    std::string result;
+    result.reserve(bytes);
+    result += '{';
+    for (size_t index = 0; index < order.size(); ++index)
+    {
+        const auto& member = members_[order[index]];
+        if (index + 1 < order.size() && members_[order[index + 1]].key == member.key)
+            continue;
+        if (result.size() > 1)
+            result += ',';
+        JsonDetail::quote(result, member.key, replaceInvalidUtf8_);
+        result += ':';
+        result.append(values_, member.offset, member.size);
+    }
+    result += '}';
+    return result;
 }
 }

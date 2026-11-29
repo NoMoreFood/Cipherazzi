@@ -1,7 +1,5 @@
 using System.Data;
 using System.Data.Common;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
@@ -15,7 +13,7 @@ public enum DatabaseProvider { Sqlite, SqlServer, PostgreSql }
 public sealed record DatabaseSource
 {
     public const long CollectorApplicationId = 0x435A5A49;
-    public const long CollectorSchemaVersion = 4;
+    public const long CollectorSchemaVersion = 5;
     public const int SqliteProgressStep = 1000;
     public const int SqliteTimeoutSeconds = 2;
     public const int RemoteShortTimeoutSeconds = 5;
@@ -30,8 +28,6 @@ public sealed record DatabaseSource
     public const long MaximumTimeUs = 253402300799999999L;
     public const long MicrosecondsPerMillisecond = 1000L;
     public const long MicrosecondsPerSecond = 1000000L;
-
-    private const int MaximumTextMatchExpressions = 4;
 
     private readonly string? localConnection;
     private static readonly Lazy<Dictionary<Rune, string>> caseVariants = new(() =>
@@ -113,6 +109,33 @@ public sealed record DatabaseSource
     internal string JsonText(string key) => JsonValue(key == "http_host" ?
         JsonWithProperty("c.crypto_json", key) : "c.crypto_json", key);
 
+    // A local journal stores these evidence fields in their own columns as well as in the document.
+    internal string Evidence(string key) => Provider == DatabaseProvider.Sqlite &&
+        key is "transport" or "group_class" or "handshake_confirmation" or "http_host" or "loopback" ?
+        "c." + key : JsonText(key);
+
+    // Rebuilds a local journal's evidence columns from crypto_json, as the collector writes them, for rows that
+    // were edited outside the collector.
+    public static readonly string RebuildEvidenceColumns = $"""
+        UPDATE connections SET
+            crypto_profile=CASE WHEN json_valid(crypto_json) THEN CASE WHEN json_type(crypto_json)='object' THEN
+                json_extract(crypto_json,{string.Join(',', PqcInsights.ProfileFields.Select(field => $"'$.{field}'"))})
+                END END,
+            transport=CASE WHEN json_valid(crypto_json) THEN COALESCE(json_extract(crypto_json,'$.transport'),'TCP')
+                END,
+            group_class=CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.group_class') END,
+            handshake_confirmation=CASE WHEN json_valid(crypto_json) THEN
+                json_extract(crypto_json,'$.handshake_confirmation') END,
+            http_host=CASE WHEN json_valid(crypto_json) THEN json_extract(crypto_json,'$.http_host') END,
+            http_hosts=CASE WHEN json_valid(crypto_json) THEN json_type(crypto_json,'$.http_hosts') IS NOT NULL
+                ELSE 0 END,
+            ownership_until_us=CASE WHEN json_valid(crypto_json) THEN
+                CASE WHEN json_type(crypto_json,'$.ownership_until_us')='integer' THEN
+                    json_extract(crypto_json,'$.ownership_until_us') END END,
+            loopback=CASE WHEN json_valid(crypto_json) THEN
+                COALESCE(CAST(json_extract(crypto_json,'$.loopback') AS VARCHAR(5)),'') IN ('true','1') ELSE 0 END;
+        """;
+
     internal string TextEquals(DbCommand command, string expression, string parameter, string literal) =>
         Provider == DatabaseProvider.Sqlite ? $"cipherazzi_lower({expression})=cipherazzi_lower({parameter})" :
             ServerMatch(command, [expression], parameter, literal, false, true);
@@ -125,85 +148,43 @@ public sealed record DatabaseSource
     {
         if (Provider != DatabaseProvider.Sqlite)
             return ServerMatch(command, expressions, parameter, literal, prefix, false);
-        var sqlite = (SqliteConnection)command.Connection!;
 
-        // Bound callback arguments and skip groups whose fields are all shorter than the search text.
-        if (expressions.Count > MaximumTextMatchExpressions)
-            return "(" + string.Join(" OR ", expressions.Chunk(MaximumTextMatchExpressions).Select(fields =>
-                TextMatch(command, fields, parameter, literal, prefix))) + ")";
-
-        // Fold the bound UTF-8 literal once instead of returning normalized SQL text for every field.
-        var text = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(literal)).ToLowerInvariant();
-        var ascii = Ascii.IsValid(text);
-        var pattern = Encoding.UTF8.GetBytes(text);
-        var function = "cipherazzi_match_" + parameter.TrimStart('@');
-        var status = SQLitePCL.raw.sqlite3_create_function(sqlite.Handle, function, expressions.Count,
-            SQLitePCL.raw.SQLITE_UTF8 | SQLitePCL.raw.SQLITE_DETERMINISTIC, null, (context, _, values) =>
+        // SQLite text patterns stop at NUL. A literal containing it cannot match a searchable field.
+        if (literal.Contains('\0'))
+            return "0";
+        var text = literal.ToLowerInvariant();
+        if (literal.Length > Query.MaximumSearchLength)
         {
-            // Inspect SQLite's UTF-8 buffer directly; only Unicode folding needs a managed string.
-            var observed = false;
-            foreach (var field in values)
+            // Free-form certificate searches can exceed SQLite's pattern limit.
+            var needle = parameter + "_needle";
+            if (!command.Parameters.Contains(needle))
+                AddParameter(command, needle, text);
+            var test = prefix ? "=1" : ">0";
+            return "(" + string.Join(" OR ", expressions.Select(field =>
+                $"instr(cipherazzi_lower(substr({field},1,length({field}))),{needle}){test}")) + ")";
+        }
+        if (Ascii.IsValid(text) && text.EnumerateRunes().All(value =>
+            !caseVariants.Value.TryGetValue(value, out var alternatives) || Ascii.IsValid(alternatives)))
+            return "(" + string.Join(" OR ", expressions.Select(field =>
+                $"{field} LIKE {parameter} ESCAPE '\\'")) + ")";
+
+        // Match invariant case alternatives inside SQLite so a journal scan stays in native code.
+        var bound = parameter + "_glob";
+        if (!command.Parameters.Contains(bound))
+        {
+            var pattern = new StringBuilder(prefix ? "" : "*");
+            foreach (var value in text.EnumerateRunes())
             {
-                if (SQLitePCL.raw.sqlite3_value_type(field) == SQLitePCL.raw.SQLITE_NULL)
-                    continue;
-                observed = true;
-                var utf8 = SQLitePCL.raw.sqlite3_value_text(field);
-                var value = MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in utf8.GetPinnableReference()),
-                    SQLitePCL.raw.sqlite3_value_bytes(field));
-                var nul = value.IndexOf((byte)0);
-                if (nul >= 0)
-                    value = value[..nul];
-                if (ascii && value.Length < pattern.Length)
-                    continue;
-                var match = false;
-                if (ascii && Ascii.IsValid(value))
-                {
-                    if (pattern.Length == 0)
-                        match = true;
-                    else if (prefix)
-                        match = value.Length >= pattern.Length &&
-                            Ascii.EqualsIgnoreCase(value[..pattern.Length], pattern);
-                    else
-                    {
-                        var first = pattern[0];
-                        var upper = first is >= (byte)'a' and <= (byte)'z' ? (byte)(first - 32) : first;
-                        while (value.Length >= pattern.Length)
-                        {
-                            var index = value[..(value.Length - pattern.Length + 1)].IndexOfAny(first, upper);
-                            if (index < 0)
-                                break;
-                            value = value[index..];
-                            if (Ascii.EqualsIgnoreCase(value[..pattern.Length], pattern))
-                            {
-                                match = true;
-                                break;
-                            }
-                            value = value[1..];
-                        }
-                    }
-                }
+                if (caseVariants.Value.TryGetValue(value, out var alternatives))
+                    pattern.Append('[').Append(value.ToString()).Append(alternatives).Append(']');
+                else if (value.Value is '*' or '?' or '[')
+                    pattern.Append('[').Append((char)value.Value).Append(']');
                 else
-                {
-                    var folded = Encoding.UTF8.GetString(value).ToLowerInvariant();
-                    match = prefix ? folded.StartsWith(text, StringComparison.Ordinal) :
-                        folded.Contains(text, StringComparison.Ordinal);
-                }
-                if (match)
-                {
-                    SQLitePCL.raw.sqlite3_result_int(context, 1);
-                    return;
-                }
+                    pattern.Append(value.ToString());
             }
-            if (observed)
-                SQLitePCL.raw.sqlite3_result_int(context, 0);
-            else
-                SQLitePCL.raw.sqlite3_result_null(context);
-        });
-        if (status != SQLitePCL.raw.SQLITE_OK)
-            throw new SqliteException("Unable to prepare text matching.", status);
-        var minimum = text.EnumerateRunes().Count();
-        return "CASE WHEN " + string.Join(" OR ", expressions.Select(expression =>
-            $"length({expression})>={minimum}")) + $" THEN {function}({string.Join(',', expressions)}) ELSE 0 END";
+            AddParameter(command, bound, pattern.Append('*').ToString());
+        }
+        return "(" + string.Join(" OR ", expressions.Select(expression => $"{expression} GLOB {bound}")) + ")";
     }
 
     private string ServerMatch(DbCommand command, IReadOnlyList<string> expressions, string parameter,

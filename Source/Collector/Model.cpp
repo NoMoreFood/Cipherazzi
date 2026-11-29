@@ -4,8 +4,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <algorithm>
+#include <bit>
 #include <chrono>
-#include <cstdio>
 
 namespace Cipherazzi
 {
@@ -113,26 +113,21 @@ std::optional<size_t> placeFragment(std::vector<uint8_t>& bytes, std::vector<uin
     return added;
 }
 
-std::string hex16(uint16_t value)
+// Formats "0x" and at least the given number of uppercase digits; identifiers are listed for every hello.
+static std::string prefixedHex(uint32_t value, int minimum)
 {
-    char buffer[7]{};
-    sprintf_s(buffer, "0x%04X", value);
-    return buffer;
+    constexpr char symbols[] = "0123456789ABCDEF";
+    const int digits = std::max(minimum, (std::bit_width(value) + 3) / 4);
+    std::string result(static_cast<size_t>(digits) + 2, '0');
+    result[1] = 'x';
+    for (int index = digits + 1; index >= 2; --index, value >>= 4)
+        result[index] = symbols[value & 15];
+    return result;
 }
 
-std::string hex24(uint32_t value)
-{
-    char buffer[9]{};
-    sprintf_s(buffer, "0x%06X", value);
-    return buffer;
-}
-
-std::string hex32(uint32_t value)
-{
-    char buffer[11]{};
-    sprintf_s(buffer, "0x%08X", value);
-    return buffer;
-}
+std::string hex16(uint16_t value) { return prefixedHex(value, 4); }
+std::string hex24(uint32_t value) { return prefixedHex(value, 6); }
+std::string hex32(uint32_t value) { return prefixedHex(value, 8); }
 
 std::string hex(Bytes bytes)
 {

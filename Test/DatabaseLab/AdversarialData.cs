@@ -36,6 +36,8 @@ internal static class AdversarialData
                 command.Parameters.AddWithValue("@last", last);
                 command.ExecuteNonQuery();
             }
+            // Measure timeline construction after opening and validating the journal on the test volume.
+            var connection = source.OpenValidated(CancellationToken.None);
             var watch = Stopwatch.StartNew();
             using var cancellation = new CancellationTokenSource();
             var rejected = false;
@@ -45,9 +47,10 @@ internal static class AdversarialData
                 // Corrupted timestamp ranges must not expand into an unbounded in-memory timeline.
                 var snapshot = await Task.Run(() =>
                 {
+                    using var journal = connection;
                     cancellation.CancelAfter(TimeSpan.FromMilliseconds(200));
                     return Insights.ReadAnalytics(source, new Query("", "", false, PageCursor.Newest),
-                        0, "Protocol", 20, cancellation.Token);
+                        0, "Protocol", 20, cancellation.Token, journal);
                 }).WaitAsync(TimeSpan.FromMilliseconds(750));
                 if (first != 0 || snapshot.Total != 2 || snapshot.Timeline.Count > 62 ||
                     snapshot.Timeline.Sum(point => point.Count) != 2)
@@ -75,6 +78,13 @@ internal static class AdversarialData
             if (!passed)
                 throw new InvalidOperationException("Analytics failed its corrupt-timestamp deadline. " + failure);
         }
+        using (var borrowed = source.OpenValidated(CancellationToken.None))
+        {
+            var query = new Query("", "", false, PageCursor.Newest);
+            foreach (var dimension in new[] { "Protocol", "Group classification" })
+                if (Insights.ReadAnalytics(source, query, 0, dimension, 20, default, borrowed).Total != 2)
+                    throw new InvalidOperationException("Analytics changed data on a reused connection.");
+        }
         // Damaged metadata retains its observation count without supplying inferred cryptographic evidence.
         using (var writer = new SqliteConnection($"Data Source={path};Pooling=False"))
         {
@@ -83,8 +93,8 @@ internal static class AdversarialData
             command.CommandText = """
                 UPDATE connections SET sni='',crypto_json=CASE WHEN id=(SELECT min(id) FROM connections)
                     THEN '{broken' ELSE '{"group_class":"Classical","transport":"UDP",
-                        "handshake_confirmation":"Not confirmed by endpoint","http_host":"valid.test"}' END
-                """;
+                        "handshake_confirmation":"Not confirmed by endpoint","http_host":"valid.test"}' END;
+                """ + DatabaseSource.RebuildEvidenceColumns;
             command.ExecuteNonQuery();
         }
         foreach (var (dimension, observed) in new[] { ("Group classification", "Classical"),
