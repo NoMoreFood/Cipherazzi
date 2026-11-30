@@ -200,6 +200,11 @@ int64_t filetimeUs(uint64_t ticks)
         static_cast<int64_t>((ticks - FileTimeEpochOffsetTicks) / TicksPerMicrosecond) : 0;
 }
 
+int64_t filetimeUs(const FILETIME& value)
+{
+    return filetimeUs((static_cast<uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime);
+}
+
 int64_t nowUs()
 {
     return std::chrono::duration_cast<std::chrono::microseconds>(

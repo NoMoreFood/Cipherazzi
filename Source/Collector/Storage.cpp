@@ -373,7 +373,15 @@ void Storage::work(Enricher enricher, bool refineProcesses, OwnerChanges ownerCh
                 ownerChanges ? EventBatchLimit : ObservationBatchLimit);
             if (ownerChanges)
             {
-                auto changes = ownerChanges();
+                auto applyChanges = [&](std::span<const OwnerChange> changes)
+                {
+                    const auto first = batch.owners.size();
+                    const bool complete = journal_->ownershipChanges(changes, batch);
+                    for (auto index = first; index < batch.owners.size(); ++index)
+                        enrichment.refine(batch.owners[index]);
+                    return complete;
+                };
+                const auto changes = ownerChanges();
                 if (!changes.empty())
                 {
                     // Refresh this batch too, so consuming a notification cannot leave its new observations stale.
@@ -383,20 +391,13 @@ void Storage::work(Enricher enricher, bool refineProcesses, OwnerChanges ownerCh
                     for (auto& observation : batch.owners)
                         enrichment.refine(observation);
                 }
-                const auto first = batch.owners.size();
-                final = journal_->ownershipChanges(std::move(changes), batch) && final;
-                for (auto index = first; index < batch.owners.size(); ++index)
-                    enrichment.refine(batch.owners[index]);
+                final = applyChanges(changes) && final;
                 if (final)
                 {
                     // Process verification can discover another lifetime while refining the final batch.
-                    auto discovered = ownerChanges();
-                    if (!discovered.empty())
+                    if (const auto discovered = ownerChanges(); !discovered.empty())
                     {
-                        const auto next = batch.owners.size();
-                        journal_->ownershipChanges(std::move(discovered), batch);
-                        for (auto index = next; index < batch.owners.size(); ++index)
-                            enrichment.refine(batch.owners[index]);
+                        applyChanges(discovered);
                         final = false;
                     }
                 }

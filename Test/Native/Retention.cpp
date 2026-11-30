@@ -34,7 +34,7 @@ void retentionOwner(const std::filesystem::path& path)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     reader.reset();
-    { std::ofstream ready(path.wstring() + L".ready"); ready << storage.runId(); }
+    { std::ofstream ready(std::filesystem::path(path.wstring() + L".ready")); ready << storage.runId(); }
     for (;;)
         std::this_thread::sleep_for(std::chrono::seconds(1));
 }
@@ -224,6 +224,75 @@ void observationRevisionCoverage()
     std::filesystem::remove(path);
 }
 
+// An endpoint read must not pin the WAL snapshot across commits by other journal writers.
+void endpointWriterCoverage()
+{
+    const auto path = std::filesystem::temp_directory_path() /
+        ("cipherazzi-endpoint-writers-" + std::to_string(nowUs()) + ".db");
+    {
+        Counters counters;
+        JournalWriter writer(path, counters, "test", "test", {});
+        JournalWriter other(path, counters, "concurrent", "test", {.days=0, .bytes=1});
+        const auto reader = openDb(path);
+        const auto at = nowUs() - MicrosecondsPerDay;
+        Observation flow;
+        flow.firstUs = flow.lastUs = flow.endedUs = at;
+        flow.source = {{10,0,0,1}, 45000, 4};
+        flow.destination = {{10,0,0,2}, 443, 4};
+        flow.clientHello = flow.serverHello = true;
+        flow.version = 772;
+        flow.cipher = 4865;
+
+        // Rows owned by other processes must not consume the candidate limit.
+        JournalBatch batch, empty;
+        for (uint32_t id = 1; id <= 40; ++id)
+        {
+            flow.flowId = id;
+            flow.sourceOwner = {id, at - 10000};
+            batch.observations.push_back(flow);
+        }
+        auto report = std::make_shared<EndpointReport>();
+        report->partial = report->success = report->client = true;
+        report->remote = flow.destination;
+        report->processStartedUs = flow.sourceOwner.startedUs;
+        report->startedUs = at;
+        const auto cert = std::make_shared<Buffer>(Buffer{1, 2, 3});
+        report->serverCertificates.push_back(cert);
+        EndpointEvent event;
+        event.id = "endpoint-writer";
+        event.timestampUs = at;
+        event.pid = flow.sourceOwner.pid;
+        event.report = report;
+        event.detail = Json{{"server_certificates", Json::array({sha256(*cert)})}}.dump();
+        batch.events.push_back(event);
+        writer.commit(batch, "running", false, {});
+        require(scalar(reader.get(), "SELECT json_extract(detail_json,'$.matched_flow_id') FROM endpoint_events") == 40,
+            "Unrelated owners crowded out a unique process lifetime");
+
+        // A requested stop bounds this test even if the busy retry path regresses.
+        std::stop_source stop;
+        stop.request_stop();
+        other.commit(empty, "running", false, {});
+        flow.flowId = 41;
+        batch.events.clear();
+        batch.observations = {flow};
+        writer.commit(batch, "running", false, stop.get_token());
+        require(scalar(reader.get(), "SELECT count(*) FROM endpoint_events WHERE "
+            "json_extract(detail_json,'$.matched_flow_id') IS NULL") == 1,
+            "A late second match did not retract the previous endpoint association");
+        other.maintain(true);
+        require(scalar(reader.get(), "SELECT count(*) FROM certificates") == 0,
+            "Test maintenance did not evict the old certificate");
+        flow.flowId = 42;
+        flow.crypto.serverCertificates.push_back(cert);
+        batch.observations = {flow};
+        writer.commit(batch, "stopped", true, stop.get_token());
+        require(scalar(reader.get(), "SELECT count(*) FROM connection_certificates JOIN certificates USING(sha256)")
+            == 1, "A cached certificate was not restored after concurrent retention");
+    }
+    std::filesystem::remove(path);
+}
+
 void httpStoreRecoveryCoverage()
 {
     const auto directory = std::filesystem::temp_directory_path() /
@@ -306,6 +375,7 @@ void httpStoreRecoveryCoverage()
 void retentionCoverage()
 {
     httpStoreRecoveryCoverage();
+    endpointWriterCoverage();
     observationRevisionCoverage();
     const auto directory = std::filesystem::temp_directory_path() /
         ("cipherazzi-retention-" + std::to_string(nowUs()));

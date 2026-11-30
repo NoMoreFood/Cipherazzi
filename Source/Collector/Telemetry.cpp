@@ -55,7 +55,7 @@ int64_t javaTimestamp(const std::string& value)
     FILETIME encoded{};
     if (!SystemTimeToFileTime(&time, &encoded))
         throw std::runtime_error("Invalid JFR timestamp");
-    int64_t result = filetimeUs((static_cast<uint64_t>(encoded.dwHighDateTime) << 32) | encoded.dwLowDateTime);
+    int64_t result = filetimeUs(encoded);
     size_t at = 19;
     if (value[at] == '.')
     {
@@ -324,7 +324,7 @@ size_t Telemetry::importEndpoint(const std::filesystem::path& file, Storage& sto
             "operation_started_us", "timestamp_us", "local", "remote", "role", "transport", "success",
             "algorithm", "mode", "key_bits"};
         for (const auto& item : document.items())
-            if (std::ranges::find(fields, item.first) == fields.end())
+            if (!std::ranges::contains(fields, item.first))
                 throw std::runtime_error("Raw endpoint reports accept public operation fields only");
         report->algorithm = document.at("algorithm").get<std::string>();
         report->mode = document.at("mode").get<std::string>();

@@ -8,6 +8,7 @@
 #include <deque>
 #include <memory>
 #include <stop_token>
+#include <unordered_set>
 
 namespace Cipherazzi
 {
@@ -32,7 +33,7 @@ public:
     ~JournalWriter();
     void commit(JournalBatch& batch, std::string_view status, bool final, std::stop_token draining);
     void maintain(bool final = false);
-    bool ownershipChanges(std::vector<OwnerChange> changes, JournalBatch& batch);
+    bool ownershipChanges(std::span<const OwnerChange> changes, JournalBatch& batch);
     bool heartbeatDue() const { return std::chrono::steady_clock::now() >= heartbeatDeadline_; }
     void rollback() noexcept;
     void close() { sessionLifetime_.reset(); }
@@ -49,6 +50,8 @@ private:
     Sqlite::Database database_;
     Sqlite::Statement insert_, session_, owners_, certificates_, certificateLinks_, lifecycle_;
     Sqlite::Statement ownerQueries_[5], clearOwners_;
+    static constexpr size_t OwnerBatchLimit = 256;
+    static constexpr size_t OwnerQueryVisitLimit = 256;
     struct OwnershipQuery
     {
         OwnerChange change;
@@ -57,6 +60,7 @@ private:
     std::deque<OwnershipQuery> ownershipQueries_;
     int64_t maximumOwnershipDelayUs_{};
     CryptoCatalog catalog_;
+    std::unordered_set<std::string> batchCertificates_;
     std::unique_ptr<Retention> retention_;
     Counters& counters_;
     std::string runId_;

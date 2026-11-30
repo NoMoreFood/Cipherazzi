@@ -6,6 +6,8 @@
 
 namespace Cipherazzi
 {
+static constexpr size_t CandidateLimit = 32;
+
 EndpointCorrelation::EndpointCorrelation(JournalWriter& journal) : journal_(journal)
 {
     auto* database = journal.database_.get();
@@ -20,33 +22,37 @@ EndpointCorrelation::EndpointCorrelation(JournalWriter& journal) : journal_(jour
     writeCorrelation_ = Sqlite::prepare(database, "UPDATE endpoint_events SET "
         "detail_json=json_set(detail_json,'$.correlation',?1),change_revision=(SELECT revision FROM metadata) "
         "WHERE id=?2 AND run_id=?3 AND json_extract(detail_json,'$.correlation') IS NOT ?1 RETURNING detail_json");
-    candidatesPartial_ = Sqlite::prepare(database, R"SQL(
-        SELECT flow_id,tls_version,cipher_id,crypto_json,
-            source_pid,source_process_started_us,destination_pid,destination_process_started_us,
-            source_address,source_port
-        FROM connections WHERE run_id=?1 AND
-            first_us>=?6 AND first_us<=?7 AND last_us>=?8 AND
-            length(?12)>0 AND
+
+    // Candidate queries share their column order and the cutoff for ambiguous matches.
+    auto candidates = [&](const std::string& predicate)
+    {
+        const auto query = R"SQL(
+            SELECT flow_id,tls_version,cipher_id,crypto_json,
+                source_pid,source_process_started_us,destination_pid,destination_process_started_us,
+                source_address,source_port
+            FROM connections WHERE run_id=?1 AND
+                first_us>=?6 AND first_us<=?7 AND last_us>=?8 AND )SQL" + predicate +
+            " LIMIT " + std::to_string(CandidateLimit);
+        return Sqlite::prepare(database, query.c_str());
+    };
+    candidatesPartial_ = candidates(R"SQL(
+            length(?12)>0 AND ?10>0 AND id IN (
+                SELECT id FROM connections INDEXED BY connections_owner_source
+                WHERE run_id=?1 AND source_pid=?9 AND last_us>=?8
+                    AND source_process_started_us BETWEEN ?10-1000 AND ?10+1000
+                UNION
+                SELECT id FROM connections INDEXED BY connections_owner_destination
+                WHERE run_id=?1 AND destination_pid=?9 AND last_us>=?8
+                    AND destination_process_started_us BETWEEN ?10-1000 AND ?10+1000
+            ) AND
             (((?11=0 OR destination_port=?11) AND (destination_address=?12 OR sni=?12 COLLATE NOCASE)) OR
-            ((?11=0 OR source_port=?11) AND (source_address=?12 OR sni=?12 COLLATE NOCASE)))
-        LIMIT 32)SQL");
-    candidatesRaw_ = Sqlite::prepare(database, R"SQL(
-        SELECT flow_id,tls_version,cipher_id,crypto_json,
-            source_pid,source_process_started_us,destination_pid,destination_process_started_us,
-            source_address,source_port
-        FROM connections WHERE run_id=?1 AND
-            first_us>=?6 AND first_us<=?7 AND last_us>=?8 AND
+            ((?11=0 OR source_port=?11) AND (source_address=?12 OR sni=?12 COLLATE NOCASE))))SQL");
+    candidatesRaw_ = candidates(R"SQL(
             ((source_address=?2 AND source_port=?3 AND destination_address=?4 AND destination_port=?5) OR
-                (source_address=?4 AND source_port=?5 AND destination_address=?2 AND destination_port=?3))
-        LIMIT 32)SQL");
-    candidatesDefault_ = Sqlite::prepare(database, R"SQL(
-        SELECT flow_id,tls_version,cipher_id,crypto_json,
-            source_pid,source_process_started_us,destination_pid,destination_process_started_us,
-            source_address,source_port
-        FROM connections WHERE run_id=?1 AND
-            first_us>=?6 AND first_us<=?7 AND last_us>=?8 AND
-            source_address=?2 AND source_port=?3 AND destination_address=?4 AND destination_port=?5
-        LIMIT 32)SQL");
+                (source_address=?4 AND source_port=?5 AND destination_address=?2 AND destination_port=?3)))SQL");
+    candidatesDefault_ = candidates(R"SQL(
+            source_address=?2 AND source_port=?3 AND destination_address=?4 AND destination_port=?5)SQL");
+
     // Evidence and its indexed columns change together.
     constexpr auto update = "UPDATE connections SET crypto_json=?1,crypto_profile=?2,transport=?3,group_class=?4,"
         "handshake_confirmation=?5,http_host=?6,http_hosts=?7,change_revision=(SELECT revision FROM metadata) "
@@ -145,10 +151,10 @@ void EndpointCorrelation::write(EndpointEvent& event)
             std::string facts;
             for (const auto& reference : summary.certificates)
             {
-                auto* read = Sqlite::bind(readCertMetadata_, reference.sha256);
-                if (sqlite3_step(read) != SQLITE_ROW)
+                const auto encoded = Sqlite::readText(readCertMetadata_, reference.sha256);
+                if (!encoded)
                     continue;
-                const auto metadata = Json::parse(Sqlite::text(read, 0));
+                const auto metadata = Json::parse(*encoded);
                 facts += (facts.empty() ? "" : ",") + reference.role;
                 for (const auto* field : {"public_key_oid", "signature_oid", "public_key_class",
                     "certificate_signature_class"})
@@ -220,17 +226,29 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
 
     // Recheck pending reports when their sockets change, or unconditionally at shutdown.
     std::unordered_set<FlowKey, FlowHash> dirty;
-    if (!final)
+    std::unordered_set<uint16_t> ports;
+    const bool hasPartial = !final && std::ranges::any_of(pending_,
+        [](const auto& item) { return item.event.report->partial; });
+    if (!final && !batch.clearOwners)
         for (const auto* observations : {&batch.observations, &batch.owners})
             for (const auto& observation : *observations)
                 if (!observation.lifecycleOnly)
+                {
                     dirty.insert(FlowKey::make(observation.source, observation.destination));
+                    if (hasPartial)
+                    {
+                        ports.insert(observation.source.port);
+                        ports.insert(observation.destination.port);
+                    }
+                }
     for (auto it = pending_.begin(); it != pending_.end();)
     {
         auto& event = it->event;
         const auto& report = *event.report;
         const bool expired = final || std::chrono::steady_clock::now() >= it->deadline;
-        if (it->checked && !expired && (report.partial ? dirty.empty() :
+        // Owners may be revoked even when the new PID is unknown. Filter only on stable socket fields.
+        if (it->checked && !expired && !batch.clearOwners && (report.partial ?
+            (report.remote.port ? !ports.contains(report.remote.port) : dirty.empty()) :
             !dirty.contains(FlowKey::make(report.local, report.remote))))
         {
             ++it;
@@ -247,7 +265,7 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
         {
             const auto peer = std::ranges::any_of(report.remote.address, [](uint8_t value) { return value != 0; }) ?
                 report.remote.text() : report.peerName;
-            Sqlite::bindAt(candidates, 11, report.remote.port, peer.c_str());
+            Sqlite::bindAt(candidates, 9, event.pid, report.processStartedUs, report.remote.port, peer.c_str());
         }
         else
             Sqlite::bindAt(candidates, 2, source.text(), source.port, destination.text(), destination.port);
@@ -260,8 +278,7 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
         while (Sqlite::next(candidates))
         {
             ++rows;
-            auto data = Json::parse(Sqlite::text(candidates, 3));
-            const bool localSource = report.local.text() ==
+            const bool localSource = report.raw && report.local.text() ==
                 Sqlite::text(candidates, 8) &&
                 report.local.port == sqlite3_column_int(candidates, 9);
             bool client = report.client;
@@ -283,15 +300,17 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             const auto processStart = sqlite3_column_int64(candidates, pidColumn + 1);
             if (sqlite3_column_int64(candidates, pidColumn) != event.pid || !processStart ||
                 std::abs(processStart - report.processStartedUs) > 1000 ||
-                data.value("transport", "TCP") !=
+                (report.version && sqlite3_column_int(candidates, 1) != report.version) ||
+                (report.cipher && sqlite3_column_int(candidates, 2) != report.cipher))
+                continue;
+            auto data = Json::parse(Sqlite::text(candidates, 3));
+            if (data.value("transport", "TCP") !=
                     (report.quic         ? "QUIC"
                             : report.udp ? "UDP"
                                          : "TCP") ||
                 (report.raw ? data.value("protocol", "TLS") != "Unknown"
                             : data.value("protocol", "TLS") != (report.udp ? "DTLS" : "TLS")) ||
                 (report.quic && data.value("quic_original_dcid", "") != report.quicId) ||
-                (report.version && sqlite3_column_int(candidates, 1) != report.version) ||
-                (report.cipher && sqlite3_column_int(candidates, 2) != report.cipher) ||
                 (report.group >= 0 &&
                     (!data.contains("selected_group_id") || data["selected_group_id"] != report.group)))
                 continue;
@@ -300,7 +319,7 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             flow = sqlite3_column_int64(candidates, 0);
             crypto = std::move(data);
         }
-        if (rows >= 32)
+        if (rows >= CandidateLimit)
             matches = 2;
         const std::string status = matches == 1 ? (report.partial ?
             "Unique provider, process lifetime, peer, timing, and parameters; socket not reported" : report.raw ?
@@ -309,20 +328,14 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             matches > 1 ? "Ambiguous matching connections; no association asserted" :
             expired ? "Unmatched socket, process lifetime, timing, or parameters" :
             "Awaiting exact socket and process-lifetime match";
-        if (!matches && !it->linkedFlow)
+        auto setDetail = [&](const auto& value)
         {
-            // Unassociated reports only change status; preserve their assessment without rebuilding its JSON.
-            auto* update = Sqlite::bind(writeCorrelation_, status, event.id.c_str(), journal_.runId_);
-            int result = sqlite3_step(update);
-            if (result == SQLITE_ROW)
-            {
-                const auto previousBytes = event.memory();
-                event.detail = Sqlite::text(update, 0);
-                bytes_ = bytes_ - previousBytes + event.memory();
-                result = sqlite3_step(update);
-            }
-            if (result != SQLITE_DONE)
-                throw std::runtime_error(sqlite3_errmsg(journal_.database_.get()));
+            const auto previousBytes = event.memory();
+            event.detail = value;
+            bytes_ = bytes_ - previousBytes + event.memory();
+        };
+        auto advance = [&]
+        {
             if (expired)
             {
                 bytes_ -= event.memory();
@@ -330,6 +343,20 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             }
             else
                 ++it;
+        };
+        if (!matches && !it->linkedFlow)
+        {
+            // Unassociated reports only change status; preserve their assessment without rebuilding its JSON.
+            auto* update = Sqlite::bind(writeCorrelation_, status, event.id.c_str(), journal_.runId_);
+            int result = sqlite3_step(update);
+            if (result == SQLITE_ROW)
+            {
+                setDetail(Sqlite::text(update, 0));
+                result = sqlite3_step(update);
+            }
+            if (result != SQLITE_DONE)
+                throw std::runtime_error(sqlite3_errmsg(journal_.database_.get()));
+            advance();
             continue;
         }
         auto detail = Json::parse(event.detail);
@@ -347,14 +374,14 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             if (!crypto.contains("endpoint_confirmations"))
                 crypto["endpoint_confirmations"] = Json::array();
             auto& confirmations = crypto["endpoint_confirmations"];
-            auto found = std::ranges::find_if(confirmations, [&](const Json& value)
+            auto found = std::ranges::find_if(confirmations.elements(), [&](const Json& value)
             {
                 return value.value("event_id", "") == event.id;
             });
             if (found != confirmations.end())
-                *found = confirmation;
+                *found = std::move(confirmation);
             else if (confirmations.size() < 16)
-                confirmations.push_back(confirmation);
+                confirmations.push_back(std::move(confirmation));
             else
             {
                 detail["correlation"] = "Connection endpoint evidence limit reached";
@@ -372,10 +399,9 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
         if (it->linkedFlow && (matches != 1 || flow != it->linkedFlow))
         {
             // Late tuple reuse can invalidate an earlier association; remove only this event's evidence.
-            auto* read = Sqlite::bind(readConnectionCrypto_, journal_.runId_, it->linkedFlow);
-            if (sqlite3_step(read) == SQLITE_ROW)
+            if (const auto encoded = Sqlite::readText(readConnectionCrypto_, journal_.runId_, it->linkedFlow))
             {
-                auto previous = Json::parse(Sqlite::text(read, 0));
+                auto previous = Json::parse(*encoded);
                 auto& confirmations = previous["endpoint_confirmations"];
                 std::erase_if(confirmations.elements(), [&](const Json& value)
                 {
@@ -394,18 +420,10 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
         const auto json = detail.dump();
         if (event.detail != json)
         {
-            const auto previousBytes = event.memory();
-            event.detail = json;
-            bytes_ = bytes_ - previousBytes + event.memory();
+            setDetail(json);
             writeDetail(event);
         }
-        if (expired)
-        {
-            bytes_ -= event.memory();
-            it = pending_.erase(it);
-        }
-        else
-            ++it;
+        advance();
     }
 }
 

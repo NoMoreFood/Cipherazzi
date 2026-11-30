@@ -58,6 +58,8 @@ private:
         Owner owner;
         int64_t endedUs{};
         int64_t verifiedUs{};
+
+        static size_t bytesFor(const Owner& value) { return sizeof(Lifetime) - sizeof(Owner) + value.memory(); }
     };
     struct LifetimeHistory
     {
@@ -72,7 +74,9 @@ private:
     Owner lookup(uint32_t pid, int64_t firstUs, int64_t lastUs);
     void remember(Owner owner, int64_t endedUs = 0, int64_t verifiedUs = 0);
     void changed(OwnerChange change);
-    void evidenceLost();
+    void evidenceLost(uint32_t count = 1);
+    const Owner& snapshotOwner(std::unordered_map<uint32_t, Owner>& owners, uint32_t pid,
+        int64_t timestamp, const char* evidence);
     void snapshot();
     void udpOwner(Observation& observation);
     std::vector<Connection> udpSnapshot_;

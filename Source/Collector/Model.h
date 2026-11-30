@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+struct _FILETIME;
+
 namespace Cipherazzi
 {
 using Bytes = std::span<const uint8_t>;
@@ -111,6 +113,8 @@ struct FlowHash
 {
     size_t operator()(const FlowKey& key) const noexcept;
 };
+
+inline constexpr size_t OwnerChangeLimit = 8192;
 
 struct OwnerChange
 {
@@ -349,5 +353,6 @@ void appendGroupName(std::string& output, uint16_t group);
 void appendSignatureName(std::string& output, uint16_t signature);
 std::string utf8(std::wstring_view value);
 int64_t filetimeUs(uint64_t ticks);
+int64_t filetimeUs(const _FILETIME& value);
 int64_t nowUs();
 }

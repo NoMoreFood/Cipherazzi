@@ -1189,8 +1189,7 @@ struct Proxy::Impl
         // Packet Monitor timestamps use the system clock tick; a precise timestamp can fall after its own SYN.
         FILETIME opened{};
         GetSystemTimeAsFileTime(&opened);
-        const auto openedTicks = (uint64_t(opened.dwHighDateTime) << 32) | opened.dwLowDateTime;
-        upstreamPorts.add(upstream, clientEp, serverEp, filetimeUs(openedTicks));
+        upstreamPorts.add(upstream, clientEp, serverEp, filetimeUs(opened));
         const auto destination = socketAddress(serverEp, entry->interfaceIndex);
         if (!connectTo(serverSock, destination))
         {

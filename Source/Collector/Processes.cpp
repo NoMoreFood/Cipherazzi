@@ -19,6 +19,11 @@ using ProcessHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
 namespace ProcessesDetail
 {
+constexpr USHORT ConnectV4 = 12, DisconnectV4 = 13, AcceptV4 = 15, ConnectV6 = 28, DisconnectV6 = 29, AcceptV6 = 31;
+constexpr USHORT ProcessStarted = 1, ProcessStopped = 2;
+constexpr int64_t SnapshotIntervalUs = 500 * MicrosecondsPerMillisecond;
+constexpr int64_t SnapshotMaxAgeUs = 5 * MicrosecondsPerSecond;
+
 // Reads an IP Helper ownership table, growing the buffer until it fits; a failed read returns nothing.
 template <class Query>
 std::vector<uint8_t> ownershipTable(Query query, ULONG limit)
@@ -106,16 +111,19 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
     // Delayed process events identify the exact instance even after its token is no longer available.
     static std::mutex cacheMutex;
     static std::unordered_map<uint32_t, Owner> cache;
-    if (startedUs && startedUs <= atUs)
+    auto cached = [&](int64_t started) -> std::optional<Owner>
     {
         std::lock_guard lock(cacheMutex);
-        if (const auto found = cache.find(pid); found != cache.end() && found->second.startedUs == startedUs)
-        {
-            auto described = found->second;
-            described.evidence = std::move(result.evidence);
-            return described;
-        }
-    }
+        const auto found = cache.find(pid);
+        if (found == cache.end() || found->second.startedUs != started)
+            return std::nullopt;
+        auto described = found->second;
+        described.evidence = std::move(result.evidence);
+        return described;
+    };
+    if (startedUs && startedUs <= atUs)
+        if (auto described = cached(startedUs))
+            return std::move(*described);
     ProcessHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
     if (!process)
         return result;
@@ -124,24 +132,14 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
     FILETIME created{}, exited{}, kernel{}, user{};
     if (GetProcessTimes(process.get(), &created, &exited, &kernel, &user))
     {
-        const auto ticks = (static_cast<uint64_t>(created.dwHighDateTime) << 32) | created.dwLowDateTime;
-        result.startedUs = filetimeUs(ticks);
-        const auto exitTicks = (static_cast<uint64_t>(exited.dwHighDateTime) << 32) | exited.dwLowDateTime;
-        const auto endedUs = filetimeUs(exitTicks);
+        result.startedUs = filetimeUs(created);
+        const auto endedUs = filetimeUs(exited);
         if (result.startedUs <= atUs && (!endedUs || atUs < endedUs))
         {
             // A process instance keeps its image and primary-token user, so one complete description serves
             // every later snapshot; the creation time distinguishes a reused PID.
-            {
-                std::lock_guard lock(cacheMutex);
-                if (const auto found = cache.find(pid);
-                    found != cache.end() && found->second.startedUs == result.startedUs)
-                {
-                    auto described = found->second;
-                    described.evidence = std::move(result.evidence);
-                    return described;
-                }
-            }
+            if (auto described = cached(result.startedUs))
+                return std::move(*described);
             std::wstring path(1024, L'\0');
             DWORD size = static_cast<DWORD>(path.size());
             auto queried = QueryFullProcessImageNameW(process.get(), 0, path.data(), &size);
@@ -223,9 +221,11 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
 Processes::Processes(Counters& counters) : counters_(counters)
 {
     // Connection and process lifetimes allow attribution after a short-lived client has already exited.
-    stopAbandonedSessions(L"Cipherazzi-Process-");
-    name_ = L"Cipherazzi-Process-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
-    properties_.resize(sizeof(EVENT_TRACE_PROPERTIES) + (name_.size() + 1) * sizeof(wchar_t));
+    constexpr auto prefix = L"Cipherazzi-Process-";
+    stopAbandonedSessions(prefix);
+    name_ = prefix + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto nameBytes = (name_.size() + 1) * sizeof(wchar_t);
+    properties_.resize(sizeof(EVENT_TRACE_PROPERTIES) + nameBytes);
     auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data());
     properties->Wnode.BufferSize = static_cast<ULONG>(properties_.size());
     properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
@@ -236,8 +236,7 @@ Processes::Processes(Counters& counters) : counters_(counters)
     properties->FlushTimer = 1;
     properties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
     properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-    std::memcpy(properties_.data() + properties->LoggerNameOffset, name_.c_str(),
-        (name_.size() + 1) * sizeof(wchar_t));
+    std::memcpy(properties_.data() + properties->LoggerNameOffset, name_.c_str(), nameBytes);
     auto result = StartTraceW(&session_, name_.c_str(), properties);
     if (result != ERROR_SUCCESS)
     {
@@ -251,7 +250,7 @@ Processes::Processes(Counters& counters) : counters_(counters)
         BOOLEAN filterIn{TRUE};
         UCHAR reserved{};
         USHORT count{6};
-        USHORT ids[6]{12, 13, 15, 28, 29, 31};
+        USHORT ids[6]{ConnectV4, DisconnectV4, AcceptV4, ConnectV6, DisconnectV6, AcceptV6};
     } filter;
     EVENT_FILTER_DESCRIPTOR descriptor{};
     descriptor.Ptr = reinterpret_cast<ULONGLONG>(&filter);
@@ -267,9 +266,9 @@ Processes::Processes(Counters& counters) : counters_(counters)
     if (result == ERROR_SUCCESS)
     {
         filter.count = 2;
-        filter.ids[0] = 1;
-        filter.ids[1] = 2;
-        descriptor.Size = offsetof(EventFilter, ids) + 2 * sizeof(USHORT);
+        filter.ids[0] = ProcessStarted;
+        filter.ids[1] = ProcessStopped;
+        descriptor.Size = static_cast<ULONG>(offsetof(EventFilter, ids) + filter.count * sizeof(filter.ids[0]));
         lifecycleResult = EnableTraceEx2(session_, &ProcessProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
             TRACE_LEVEL_INFORMATION, 0x10, 0, 0, &parameters);
     }
@@ -300,10 +299,7 @@ Processes::Processes(Counters& counters) : counters_(counters)
         {
             const auto result = ProcessTrace(&trace_, 1, nullptr, nullptr);
             if (result != ERROR_SUCCESS && result != ERROR_CANCELLED)
-            {
-                ++counters_.processEventsLost;
                 evidenceLost();
-            }
         });
     }
     catch (...)
@@ -335,9 +331,8 @@ ULONG WINAPI Processes::bufferCallback(EVENT_TRACE_LOGFILEW* trace) noexcept
     auto& self = *static_cast<Processes*>(trace->Context);
     if (trace->EventsLost > self.traceEventsLost_)
     {
-        self.counters_.processEventsLost += trace->EventsLost - self.traceEventsLost_;
+        self.evidenceLost(trace->EventsLost - self.traceEventsLost_);
         self.traceEventsLost_ = trace->EventsLost;
-        self.evidenceLost();
     }
     return TRUE;
 }
@@ -354,7 +349,6 @@ void WINAPI Processes::eventCallback(EVENT_RECORD* event) noexcept
     }
     catch (...)
     {
-        ++self.counters_.processEventsLost;
         self.evidenceLost();
     }
 }
@@ -364,16 +358,15 @@ void Processes::event(const EVENT_RECORD& event)
     if (event.EventHeader.ProviderId != NetworkProvider)
         return;
     const auto id = event.EventHeader.EventDescriptor.Id;
-    const bool ipv6 = id == 28 || id == 29 || id == 31;
-    const bool closed = id == 13 || id == 29;
-    if (id != 12 && id != 15 && id != 28 && id != 31 && !closed)
+    const bool ipv6 = id == ConnectV6 || id == DisconnectV6 || id == AcceptV6;
+    const bool closed = id == DisconnectV4 || id == DisconnectV6;
+    if (id != ConnectV4 && id != AcceptV4 && id != ConnectV6 && id != AcceptV6 && !closed)
         return;
     const size_t length = ipv6 ? 16 : 4;
     const size_t connectionOffset = 12 + length * 2 + (closed ? 4 : 20);
     if (event.EventHeader.EventDescriptor.Version != 0 || !event.UserData ||
-        event.UserDataLength < connectionOffset + sizeof(uint32_t))
+        event.UserDataLength < connectionOffset + sizeof(SocketEvent::id))
     {
-        ++counters_.processEventsLost;
         evidenceLost();
         return;
     }
@@ -413,7 +406,7 @@ void Processes::event(const EVENT_RECORD& event)
                     return false;
                 it->second.discardedThroughUs = std::max(it->second.discardedThroughUs,
                     std::max(lifetime.endedUs, lifetime.verifiedUs));
-                lifetimeBytes_ -= sizeof(Lifetime) - sizeof(Owner) + lifetime.owner.memory();
+                lifetimeBytes_ -= Lifetime::bytesFor(lifetime.owner);
                 return true;
             });
             if (it->second.entries.empty())
@@ -452,8 +445,7 @@ void Processes::event(const EVENT_RECORD& event)
             if (entry.closed && entry.local == observed.local && entry.pid == observed.pid &&
                 entry.id == observed.id && entry.timestampUs >= timestamp)
                 entry.matchedOpen = true;
-    const auto position = std::upper_bound(entries.begin(), entries.end(), timestamp,
-        [](int64_t time, const SocketEvent& entry) { return time < entry.timestampUs; });
+    const auto position = std::ranges::upper_bound(entries, timestamp, {}, &SocketEvent::timestampUs);
     entries.insert(position, observed);
     changed({.flow=key, .sinceUs=timestamp, .sides=static_cast<uint8_t>(observed.local == key.a ? 1 : 2)});
     if (entries.size() > 16)
@@ -490,7 +482,7 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
     if (!owner.pid || !owner.startedUs || (endedUs && endedUs < owner.startedUs))
         return;
     std::lock_guard lock(mutex_);
-    auto bytes = sizeof(Lifetime) - sizeof(Owner) + owner.memory();
+    constexpr size_t MaximumLifetimeBytes = 32 * 1024 * 1024;
     auto& recorded = lifetimes_[owner.pid];
     auto& history = recorded.entries;
     for (auto& lifetime : history)
@@ -500,7 +492,7 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
         if (endedUs && (!lifetime.endedUs || endedUs < lifetime.endedUs))
         {
             changed({.pid=owner.pid, .sinceUs=endedUs});
-            lifetime.endedUs = lifetime.endedUs ? std::min(lifetime.endedUs, endedUs) : endedUs;
+            lifetime.endedUs = endedUs;
         }
         lifetime.verifiedUs = std::max(lifetime.verifiedUs, verifiedUs);
 
@@ -516,15 +508,16 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
         if (owner.accountSid.empty()) owner.accountSid = lifetime.owner.accountSid;
         if (owner.account.empty()) owner.account = lifetime.owner.account;
         if (owner.accountDomain.empty()) owner.accountDomain = lifetime.owner.accountDomain;
-        bytes = sizeof(Lifetime) - sizeof(Owner) + owner.memory();
-        const auto previous = sizeof(Lifetime) - sizeof(Owner) + lifetime.owner.memory();
-        if (lifetimeBytes_ - previous + bytes > 32 * 1024 * 1024)
+        const auto bytes = Lifetime::bytesFor(owner);
+        const auto previous = Lifetime::bytesFor(lifetime.owner);
+        if (lifetimeBytes_ - previous + bytes > MaximumLifetimeBytes)
             return;
         lifetime.owner = std::move(owner);
         lifetimeBytes_ = lifetimeBytes_ - previous + bytes;
         return;
     }
-    if (lifetimeBytes_ + bytes > 32 * 1024 * 1024 || lifetimes_.size() > 8192)
+    const auto bytes = Lifetime::bytesFor(owner);
+    if (lifetimeBytes_ + bytes > MaximumLifetimeBytes || lifetimes_.size() > 8192)
     {
         changed({.pid=owner.pid, .sinceUs=owner.startedUs});
         if (history.empty())
@@ -540,17 +533,17 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
     }
     verifiedUs = std::max(owner.startedUs, verifiedUs);
     changed({.pid=owner.pid, .sinceUs=owner.startedUs});
-    const auto position = std::upper_bound(history.begin(), history.end(), owner.startedUs,
-        [](int64_t time, const Lifetime& lifetime) { return time < lifetime.owner.startedUs; });
+    const auto position = std::ranges::upper_bound(history, owner.startedUs, {},
+        [](const Lifetime& lifetime) { return lifetime.owner.startedUs; });
     history.insert(position, {std::move(owner), endedUs, verifiedUs});
     lifetimeBytes_ += bytes;
     if (history.size() > 4)
     {
         // Preserve the interval where a discarded process instance can still contradict a surviving one.
         const auto& oldest = history.front();
-        recorded.discardedThroughUs = std::max(recorded.discardedThroughUs,
-            std::max(oldest.endedUs, oldest.verifiedUs));
-        lifetimeBytes_ -= sizeof(Lifetime) - sizeof(Owner) + oldest.owner.memory();
+        recorded.discardedThroughUs = std::max({recorded.discardedThroughUs,
+            oldest.endedUs, oldest.verifiedUs});
+        lifetimeBytes_ -= Lifetime::bytesFor(oldest.owner);
         history.pop_front();
     }
 }
@@ -558,15 +551,18 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
 void Processes::changed(OwnerChange change)
 {
     // Callers hold the evidence mutex; coalesce notifications without retaining observation payloads.
+    auto canQueue = [&]
+    {
+        if (changedSockets_ + changedProcesses_.size() < OwnerChangeLimit)
+            return true;
+        changesIncomplete_ = true;
+        ++counters_.processEventsLost;
+        return false;
+    };
     if (change.flow)
     {
-        const auto found = changedConnections_.find(*change.flow);
-        if (found == changedConnections_.end() && changedSockets_ + changedProcesses_.size() >= 8192)
-        {
-            changesIncomplete_ = true;
-            ++counters_.processEventsLost;
+        if (!changedConnections_.contains(*change.flow) && !canQueue())
             return;
-        }
         auto& endpoints = changedConnections_[*change.flow];
         for (int side = 0; side < 2; ++side)
             if (change.sides & (1 << side))
@@ -574,15 +570,10 @@ void Processes::changed(OwnerChange change)
                 auto& since = endpoints[side];
                 if (since)
                     since = std::min(*since, change.sinceUs);
-                else if (changedSockets_ + changedProcesses_.size() < 8192)
+                else if (canQueue())
                 {
                     since = change.sinceUs;
                     ++changedSockets_;
-                }
-                else
-                {
-                    changesIncomplete_ = true;
-                    ++counters_.processEventsLost;
                 }
             }
     }
@@ -591,13 +582,8 @@ void Processes::changed(OwnerChange change)
         const auto found = changedProcesses_.find(change.pid);
         if (found != changedProcesses_.end())
             found->second = std::min(found->second, change.sinceUs);
-        else if (changedSockets_ + changedProcesses_.size() < 8192)
+        else if (canQueue())
             changedProcesses_.emplace(change.pid, change.sinceUs);
-        else
-        {
-            changesIncomplete_ = true;
-            ++counters_.processEventsLost;
-        }
     }
 }
 
@@ -627,15 +613,16 @@ std::vector<OwnerChange> Processes::changes()
     return result;
 }
 
-void Processes::evidenceLost()
+void Processes::evidenceLost(uint32_t count)
 {
+    counters_.processEventsLost += count;
     std::lock_guard lock(mutex_);
     changesIncomplete_ = true;
     const auto until = nowUs();
 
     // A missing close or process instance leaves existing socket and PID lifetime associations incomplete.
     for (auto& [key, history] : connections_)
-        history.incomplete[0] = history.incomplete[1] = true;
+        std::ranges::fill(history.incomplete, true);
     for (auto& [pid, history] : lifetimes_)
         history.discardedThroughUs = std::max(history.discardedThroughUs, until);
 }
@@ -723,7 +710,7 @@ Owner Processes::lookup(uint32_t pid, int64_t firstUs, int64_t lastUs)
 void Processes::processEvent(EVENT_RECORD& event)
 {
     const auto id = event.EventHeader.EventDescriptor.Id;
-    if (id != 1 && id != 2)
+    if (id != ProcessStarted && id != ProcessStopped)
         return;
 
     // TDH resolves evolving process manifests; no command lines or environment values are collected.
@@ -742,27 +729,25 @@ void Processes::processEvent(EVENT_RECORD& event)
     };
     const auto pidData = property(L"ProcessID");
     const auto createdData = property(L"CreateTime");
-    if (pidData.size() != 4 || createdData.size() != 8)
+    Owner owner;
+    int64_t ticks;
+    if (pidData.size() != sizeof(owner.pid) || createdData.size() != sizeof(ticks))
     {
-        ++counters_.processEventsLost;
         evidenceLost();
         return;
     }
-    Owner owner;
-    int64_t ticks;
-    std::memcpy(&owner.pid, pidData.data(), 4);
-    std::memcpy(&ticks, createdData.data(), 8);
+    std::memcpy(&owner.pid, pidData.data(), sizeof(owner.pid));
+    std::memcpy(&ticks, createdData.data(), sizeof(ticks));
     owner.startedUs = filetimeUs(ticks);
     const auto timestamp = filetimeUs(event.EventHeader.TimeStamp.QuadPart);
     const auto image = property(L"ImageName");
-    if (id == 1 && image.size() >= 2 && image.size() % 2 == 0)
+    if (id == ProcessStarted && !image.empty() && image.size() % sizeof(wchar_t) == 0)
     {
-        std::wstring path(image.size() / 2, L'\0');
+        std::wstring path(image.size() / sizeof(wchar_t), L'\0');
         std::memcpy(path.data(), image.data(), image.size());
         const auto end = path.find(L'\0');
         if (end == std::wstring::npos)
         {
-            ++counters_.processEventsLost;
             evidenceLost();
             return;
         }
@@ -770,9 +755,9 @@ void Processes::processEvent(EVENT_RECORD& event)
         owner.path = utf8(path);
         owner.name = utf8(std::filesystem::path(path).filename().wstring());
     }
-    else if (id == 2 && !image.empty())
+    else if (id == ProcessStopped && !image.empty())
     {
-        const auto end = std::find(image.begin(), image.end(), 0);
+        const auto end = std::ranges::find(image, 0);
         const auto length = static_cast<int>(end - image.begin());
         const auto size = MultiByteToWideChar(CP_ACP, 0, reinterpret_cast<const char*>(image.data()), length,
             nullptr, 0);
@@ -781,7 +766,7 @@ void Processes::processEvent(EVENT_RECORD& event)
             MultiByteToWideChar(CP_ACP, 0, reinterpret_cast<const char*>(image.data()), length, name.data(), size);
         owner.name = utf8(name);
     }
-    if (id == 1)
+    if (id == ProcessStarted)
     {
         auto described = describe(owner.pid, timestamp, "ETW process start", owner.startedUs);
         if (described.startedUs == owner.startedUs)
@@ -791,14 +776,26 @@ void Processes::processEvent(EVENT_RECORD& event)
             owner.accountSid = std::move(described.accountSid);
         }
     }
-    remember(std::move(owner), id == 2 ? timestamp : 0);
+    remember(std::move(owner), id == ProcessStopped ? timestamp : 0);
+}
+
+const Owner& Processes::snapshotOwner(std::unordered_map<uint32_t, Owner>& owners, uint32_t pid,
+    int64_t timestamp, const char* evidence)
+{
+    auto [found, inserted] = owners.try_emplace(pid);
+    if (inserted)
+    {
+        found->second = describe(pid, timestamp, evidence);
+        remember(found->second, 0, timestamp);
+    }
+    return found->second;
 }
 
 void Processes::snapshot()
 {
     // Seed process ownership from both IP families before processing live updates.
     const auto timestamp = nowUs();
-    if (timestamp - snapshotUs_ < 500000)
+    if (timestamp - snapshotUs_ < SnapshotIntervalUs)
         return;
     snapshot_.clear();
     snapshotUs_ = timestamp;
@@ -820,14 +817,8 @@ void Processes::snapshot()
                 return;
             if (snapshot_.size() >= 65536)
                 return;
-            auto [it, inserted] = owners.try_emplace(pid);
-            if (inserted)
-            {
-                it->second = describe(pid, timestamp, "TCP table snapshot");
-                remember(it->second, 0, timestamp);
-            }
-            snapshot_[FlowKey::make(local, remote)].push_back(
-                {local, it->second, filetimeUs(created), timestamp});
+            const auto& owner = snapshotOwner(owners, pid, timestamp, "TCP table snapshot");
+            snapshot_[FlowKey::make(local, remote)].push_back({local, owner, filetimeUs(created), timestamp});
         };
         auto row = [&](const auto& entry)
         {
@@ -860,7 +851,7 @@ void Processes::udpOwner(Observation& observation)
     });
 
     // A newly opened socket must not inherit an earlier binding snapshot for its first observation.
-    if (timestamp - udpSnapshotUs_ >= 500000 || (!knownBinding && observation.firstUs >= udpSnapshotUs_))
+    if (timestamp - udpSnapshotUs_ >= SnapshotIntervalUs || (!knownBinding && observation.firstUs >= udpSnapshotUs_))
     {
         udpSnapshotUs_ = timestamp;
         udpSnapshot_.clear();
@@ -897,13 +888,8 @@ void Processes::udpOwner(Observation& observation)
             {
                 if (!pid || !local.port || udpSnapshot_.size() >= 65536)
                     return;
-                auto [found, inserted] = owners.try_emplace(pid);
-                if (inserted)
-                {
-                    found->second = describe(pid, timestamp, "UDP binding snapshot; peer not confirmed");
-                    remember(found->second, 0, timestamp);
-                }
-                udpSnapshot_.push_back({local, found->second, filetimeUs(created), timestamp});
+                const auto& owner = snapshotOwner(owners, pid, timestamp, "UDP binding snapshot; peer not confirmed");
+                udpSnapshot_.push_back({local, owner, filetimeUs(created), timestamp});
             };
             if (family == AF_INET)
                 tableRows<MIB_UDPTABLE_OWNER_MODULE>(buffer, [&](const MIB_UDPROW_OWNER_MODULE& entry)
@@ -915,7 +901,7 @@ void Processes::udpOwner(Observation& observation)
                         entry.liCreateTimestamp.QuadPart); });
         }
     }
-    if (udpSnapshotUs_ < observation.lastUs || udpSnapshotUs_ - observation.lastUs > 5000000)
+    if (udpSnapshotUs_ < observation.lastUs || udpSnapshotUs_ - observation.lastUs > SnapshotMaxAgeUs)
         return;
 
     // A shared UDP binding is ambiguous; assign an owner only when every matching binding agrees.
@@ -1055,14 +1041,14 @@ void Processes::enrich(Observation& observation)
                 std::min(observation.firstUs, candidate->timestampUs), untilUs) : Owner{.ambiguous=true};
         }
     }
-    if ((known[0] && known[1]) || nowUs() - observation.lastUs > 5000000)
+    if ((known[0] && known[1]) || nowUs() - observation.lastUs > SnapshotMaxAgeUs)
         return;
 
     // A table fallback must prove the socket existed throughout the observation, without overriding ETW conflicts.
     snapshot();
     const auto found = snapshot_.find(key);
     if (found == snapshot_.end() || snapshotUs_ < untilUs ||
-        snapshotUs_ - observation.lastUs > 5000000)
+        snapshotUs_ - observation.lastUs > SnapshotMaxAgeUs)
         return;
     for (int side = 0; side < 2; ++side)
     {

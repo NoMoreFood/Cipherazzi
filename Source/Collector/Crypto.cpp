@@ -121,7 +121,7 @@ std::string sha256(Bytes bytes)
     DWORD size = static_cast<DWORD>(digest.size());
     if (!CryptHashCertificate2(L"SHA256", 0, nullptr, bytes.data(), static_cast<DWORD>(bytes.size()),
         digest.data(), &size))
-        throw std::runtime_error("Could not hash public certificate data");
+        throw std::runtime_error("Could not compute SHA-256");
     return hex(digest);
 }
 
@@ -245,11 +245,6 @@ Json certificateMetadata(Bytes bytes)
             CRYPT_OID_DISABLE_SEARCH_DS_FLAG);
         return found && found->pwszName ? utf8(found->pwszName) : std::string(identifier);
     };
-    auto timestamp = [](FILETIME value)
-    {
-        const uint64_t ticks = (static_cast<uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
-        return filetimeUs(ticks);
-    };
     std::string serial;
     for (size_t index = info.SerialNumber.cbData; index > 0; --index)
     {
@@ -263,7 +258,7 @@ Json certificateMetadata(Bytes bytes)
         {"signature_oid", info.SignatureAlgorithm.pszObjId},
         {"public_key_type", oid(info.SubjectPublicKeyInfo.Algorithm.pszObjId)},
         {"public_key_oid", info.SubjectPublicKeyInfo.Algorithm.pszObjId},
-        {"not_before_us", timestamp(info.NotBefore)}, {"not_after_us", timestamp(info.NotAfter)},
+        {"not_before_us", filetimeUs(info.NotBefore)}, {"not_after_us", filetimeUs(info.NotAfter)},
         {"trust", "Not evaluated; certificate presentation only"}, {"dns_names", Json::array()}
     };
     const auto keyAlgorithm = certificateAlgorithm(info.SubjectPublicKeyInfo.Algorithm.pszObjId);
@@ -317,7 +312,7 @@ IndexedEvidence indexEvidence(const Member& member)
             return value == "true" ? "1" : "0";
         if (value.front() != '"')
             return std::string(value);
-        return value.find('\\') == std::string_view::npos ? std::string(value.substr(1, value.size() - 2)) :
+        return !value.contains('\\') ? std::string(value.substr(1, value.size() - 2)) :
             Json::parse(value).string();
     };
     IndexedEvidence result;
@@ -484,7 +479,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     if (observation.protocol != Observation::Protocol::Tls)
         return summarizeProtocol(observation);
     const auto& c = observation.crypto;
-    const bool tls13 = observation.serverHello && observation.version >= 0x0304;
+    const bool tls13 = observation.serverHello && observation.version >= Tls13Version;
     CryptoSummary summary;
     summary.group = c.group;
     auto numeric = [](int64_t value) { return value < 0 ? Json(nullptr) : Json(value); };
@@ -587,7 +582,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     }
 
     // Separate symmetric encryption, record MAC, key derivation, and authentication.
-    const bool ssl2 = observation.serverHello && observation.version == 0x0002;
+    const bool ssl2 = observation.serverHello && observation.version == Ssl20Version;
     const auto name = observation.cipherSelected() ? cipherName(observation.cipher) : "";
     if (ssl2)
     {
@@ -648,7 +643,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     const bool knownPrf = summary.hash == "SHA384" || summary.hash == "SHA256" ||
         summary.hash == "SHA1" || summary.hash == "MD5" || name.contains("_CCM");
     data.text("prf_hash", observation.serverHello && !tls13 && knownPrf ?
-        (observation.version == 0x0303 ? (summary.hash == "SHA384" ? "SHA384" : "SHA256") :
+        (observation.version == Tls12Version ? (summary.hash == "SHA384" ? "SHA384" : "SHA256") :
             "Legacy protocol PRF") : "");
     data.text("hkdf_hash", tls13 ? summary.hash : "");
     if (tls13)
@@ -683,7 +678,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     data.value("symmetric_key_bits", summary.keyBits ? Json(summary.keyBits) : Json(nullptr));
     data.text("psk_mode", summary.psk);
 
-    // Deduplicate certificate parsing and persistence; retained cache and chain lengths are bounded.
+    // Cache parsing only. The journal decides whether the certificate still needs to be persisted.
     for (const auto [chain, field] : {
         std::pair{&c.serverCertificates, "server_certificates"}, {&c.clientCertificates, "client_certificates"}})
     {
@@ -698,7 +693,6 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
                 auto metadata = certificateMetadata(*bytes);
                 metadata["sha256"] = fingerprint;
                 auto text = metadata.dump(true);
-                sink(fingerprint, text, *bytes);
                 while (!order_.empty() && (certificates_.size() >= 2048 ||
                     certificateBytes_ + text.size() > 16 * 1024 * 1024))
                 {
@@ -708,8 +702,9 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
                 }
                 order_.push_back(fingerprint);
                 certificateBytes_ += text.size();
-                certificates_.emplace(fingerprint, std::move(text));
+                found = certificates_.emplace(fingerprint, std::move(text)).first;
             }
+            sink(fingerprint, found->second, *bytes);
             // Hexadecimal fingerprints need no JSON escaping.
             fingerprints += fingerprints.size() > 1 ? ",\"" : "\"";
             fingerprints += fingerprint;

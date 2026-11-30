@@ -96,6 +96,20 @@ sqlite3_stmt* bind(const Statement& statement, const Values&... values)
     return query;
 }
 
+// Finish a single-row lookup before the next writer can invalidate this connection's WAL snapshot.
+template<class... Values>
+std::optional<std::string> readText(const Statement& statement, const Values&... values)
+{
+    auto* query = Sqlite::bind(statement, values...);
+    const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_reset)> reset(query, sqlite3_reset);
+    if (!next(query) || sqlite3_column_type(query, 0) == SQLITE_NULL)
+        return std::nullopt;
+    const auto* value = text(query, 0);
+    if (!value)
+        throw std::runtime_error(sqlite3_errmsg(sqlite3_db_handle(query)));
+    return std::string(value, sqlite3_column_bytes(query, 0));
+}
+
 template<class... Values>
 void execute(const Statement& statement, const Values&... values)
 {

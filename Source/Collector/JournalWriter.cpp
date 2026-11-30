@@ -71,7 +71,9 @@ void JournalWriter::begin(std::stop_token draining)
         const auto result = sqlite3_exec(database_.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
         if (result == SQLITE_OK)
             return;
-        if (result != SQLITE_BUSY || draining.stop_requested())
+        // Waiting cannot upgrade a stale read snapshot. Never spin on an immediate refusal.
+        if (result != SQLITE_BUSY || draining.stop_requested() ||
+            sqlite3_extended_errcode(database_.get()) == SQLITE_BUSY_SNAPSHOT)
             throw std::runtime_error(sqlite3_errmsg(database_.get()));
     }
 }
@@ -320,7 +322,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         "source_address=?5 AND source_port=?6 AND destination_address=?7 AND destination_port=?8",
         "source_address=?7 AND source_port=?8 AND destination_address=?5 AND destination_port=?6",
         "source_pid=?5", "destination_pid=?5", "1=1"};
-    constexpr size_t OwnerQueryBatchLimit = 256;
     for (size_t index = 0; index < ownerPredicates.size(); ++index)
     {
         const std::string time = index == 4 ? "first_us" : "last_us";
@@ -331,7 +332,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             "destination_pid,destination_process_started_us,transport,ownership_until_us "
             "FROM connections WHERE run_id=?1 AND " + eligible + " AND "
             "(" + time + ",id)>(?3,?4) AND tls_name<>'IPsec' AND " +
-            ownerPredicates[index] + " ORDER BY " + time + ",id LIMIT " + std::to_string(OwnerQueryBatchLimit);
+            ownerPredicates[index] + " ORDER BY " + time + ",id LIMIT " + std::to_string(OwnerBatchLimit);
         ownerQueries_[index] = Sqlite::prepare(database, sql.c_str());
     }
     clearOwners_ = Sqlite::prepare(database, R"SQL(
@@ -357,7 +358,9 @@ CryptoSummary JournalWriter::summarize(const Observation& observation)
 {
     return catalog_.summarize(observation, [this](const std::string& hash, const std::string& metadata, Bytes der)
     {
-        Sqlite::execute(certificates_, hash, metadata, der);
+        // Other collectors can prune the last link between batches. Only this transaction guarantees presence.
+        if (batchCertificates_.insert(hash).second)
+            Sqlite::execute(certificates_, hash, metadata, der);
     });
 }
 
@@ -451,11 +454,11 @@ void JournalWriter::writeOwners(const Observation& observation)
     Sqlite::stepDone(statement);
 }
 
-bool JournalWriter::ownershipChanges(std::vector<OwnerChange> changes, JournalBatch& batch)
+bool JournalWriter::ownershipChanges(std::span<const OwnerChange> changes, JournalBatch& batch)
 {
-    for (auto& change : changes)
+    for (const auto& change : changes)
     {
-        if ((!change.flow && !change.pid) || ownershipQueries_.size() >= 8192)
+        if ((!change.flow && !change.pid) || ownershipQueries_.size() >= OwnerChangeLimit)
         {
             // Saturation loses the affected set, so revoke identities instead of silently dropping corrections.
             if (change.flow || change.pid)
@@ -465,7 +468,7 @@ bool JournalWriter::ownershipChanges(std::vector<OwnerChange> changes, JournalBa
             batch.clearOwners = true;
             return false;
         }
-        ownershipQueries_.push_back({std::move(change)});
+        ownershipQueries_.push_back({change});
     }
 
     struct Candidate
@@ -473,7 +476,8 @@ bool JournalWriter::ownershipChanges(std::vector<OwnerChange> changes, JournalBa
         int64_t id{};
         Observation observation;
     };
-    for (size_t visited = 0; !ownershipQueries_.empty() && visited < 256 && batch.owners.size() < 256; ++visited)
+    for (size_t visited = 0; !ownershipQueries_.empty() && visited < OwnerQueryVisitLimit &&
+        batch.owners.size() < OwnerBatchLimit; ++visited)
     {
         auto& query = ownershipQueries_.front();
         std::vector<Candidate> candidates;
@@ -532,30 +536,27 @@ bool JournalWriter::ownershipChanges(std::vector<OwnerChange> changes, JournalBa
         }
 
         // Merge both endpoint directions before advancing the shared time and row cursor.
-        std::ranges::sort(candidates, [all](const Candidate& a, const Candidate& b)
+        const auto position = [all](const Candidate& candidate)
         {
-            return std::pair{all ? a.observation.firstUs : a.observation.lastUs, a.id} <
-                std::pair{all ? b.observation.firstUs : b.observation.lastUs, b.id};
-        });
-        constexpr size_t OwnerBatchLimit = 256;
+            return std::pair{all ? candidate.observation.firstUs : candidate.observation.lastUs, candidate.id};
+        };
+        std::ranges::sort(candidates, {}, position);
         auto cursor = std::pair{query.cursorUs, query.id};
-        size_t consumed = 0;
+        const auto initialSize = batch.owners.size();
         for (auto& candidate : candidates)
         {
-            const auto time = all ? candidate.observation.firstUs : candidate.observation.lastUs;
-            const auto next = std::pair{time, candidate.id};
+            const auto next = position(candidate);
             if (next <= cursor)
                 continue;
             if (batch.owners.size() == OwnerBatchLimit)
                 break;
             cursor = next;
             batch.owners.push_back(std::move(candidate.observation));
-            ++consumed;
         }
         query.cursorUs = cursor.first;
         query.id = cursor.second;
-        if (consumed)
-            ownershipQueries_.push_back(std::move(query));
+        if (batch.owners.size() != initialSize)
+            ownershipQueries_.push_back(query);
         ownershipQueries_.pop_front();
     }
     return ownershipQueries_.empty();
@@ -592,6 +593,7 @@ void JournalWriter::commit(JournalBatch& batch, std::string_view status, bool fi
 
     // One transaction publishes observations, owner refinements, correlations, health, and their durable cursor.
     begin(draining);
+    batchCertificates_.clear();
     Sqlite::execute(database_.get(), "UPDATE metadata SET revision=revision+1 WHERE id=1");
     const auto changes = sqlite3_total_changes64(database_.get());
     for (const auto& observation : batch.observations)
