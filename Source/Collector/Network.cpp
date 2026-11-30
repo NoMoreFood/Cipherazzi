@@ -215,10 +215,9 @@ void IpFragments::expire(int64_t timestampUs, bool all)
 
 bool DtlsStream::recognizes(Bytes bytes)
 {
-    constexpr size_t DtlsRecordHeaderBytes = 13;
     return bytes.size() >= DtlsRecordHeaderBytes &&
-        bytes[0] >= TlsRecordChangeCipherSpec && bytes[0] <= TlsRecordApplicationData &&
-        (be16(bytes, 1) == Dtls10Version || be16(bytes, 1) == Dtls12Version);
+        isTlsRecordType(bytes[0]) &&
+        isLegacyDtlsVersion(be16(bytes, 1));
 }
 
 size_t DtlsStream::memory() const
@@ -231,7 +230,6 @@ size_t DtlsStream::memory() const
 
 bool DtlsStream::feed(Bytes bytes, const TlsStream::Sink& sink)
 {
-    constexpr size_t DtlsRecordHeaderBytes = 13;
     constexpr uint8_t Dtls13CiphertextFirstByte = 32;
 
     // STUN, TURN and media share a DTLS socket and are told apart by each datagram's first byte (RFC 7983).
@@ -263,22 +261,22 @@ bool DtlsStream::feed(Bytes bytes, const TlsStream::Sink& sink)
             hello.crypto.alertCode = payload[1];
             sink(hello);
         }
-        if (type != 22)
+        if (type != TlsRecordHandshake)
             continue;
         while (!payload.empty())
         {
-            if (payload.size() < 12)
+            if (payload.size() < DtlsHandshakeHeaderBytes)
                 return false;
             const size_t length = be24(payload, 1);
             const auto sequence = be16(payload, 4);
             const size_t offset = be24(payload, 6);
             const size_t fragment = be24(payload, 9);
             const auto handshakeType = payload[0];
-            if (offset > length || fragment > length - offset || fragment > payload.size() - 12)
+            if (offset > length || fragment > length - offset || fragment > payload.size() - DtlsHandshakeHeaderBytes)
                 return false;
-            const auto body = payload.subspan(12, fragment);
-            payload = payload.subspan(12 + fragment);
-            if (sequence >= completed_.size() || length > 131072)
+            const auto body = payload.subspan(DtlsHandshakeHeaderBytes, fragment);
+            payload = payload.subspan(DtlsHandshakeHeaderBytes + fragment);
+            if (sequence >= completed_.size() || length > TlsMaximumHandshakeBytes)
             {
                 limited_ = true;
                 return false;
@@ -322,7 +320,8 @@ bool DtlsStream::flush(const TlsStream::Sink& sink)
     {
         auto found = messages_.end();
         for (auto it = messages_.begin(); it != messages_.end(); ++it)
-            if (it->received == it->bytes.size() && (helloSeen_ || it->type == 1 || it->type == 2 || it->type == 3) &&
+            if (it->received == it->bytes.size() &&
+            (helloSeen_ || isTlsHello(it->type) || it->type == DtlsHelloVerifyRequest) &&
                 (found == messages_.end() || it->sequence < found->sequence))
                 found = it;
         if (found == messages_.end())
@@ -332,18 +331,17 @@ bool DtlsStream::flush(const TlsStream::Sink& sink)
         const auto length = message.bytes.size();
         Hello hello;
         hello.type = handshakeType;
-        hello.client = handshakeType == 1;
-        if (handshakeType == 1 || handshakeType == 2)
+        hello.client = handshakeType == TlsClientHello;
+        if (isTlsHello(handshakeType))
         {
             if (!parseHello(message.bytes, hello, true))
                 return false;
             helloSeen_ = true;
             sink(hello);
         }
-        else if (handshakeType == 3)
+        else if (handshakeType == DtlsHelloVerifyRequest)
         {
-            if (length < 3 || (be16(message.bytes, 0) != 0xfeff && be16(message.bytes, 0) != 0xfefd) ||
-                message.bytes[2] != length - 3)
+            if (length < 3 || !isLegacyDtlsVersion(be16(message.bytes, 0)) || message.bytes[2] != length - 3)
                 return false;
             sink(hello);
         }

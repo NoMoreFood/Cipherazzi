@@ -28,11 +28,8 @@ public:
     }
     bool vector8(Bytes& result)
     {
-        if (bytes_.empty())
-            return false;
-        const auto size = bytes_[0];
-        bytes_ = bytes_.subspan(1);
-        return take(size, result);
+        uint8_t size;
+        return byte(size) && take(size, result);
     }
     bool vector16(Bytes& result)
     {
@@ -94,21 +91,22 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
     // Consume the fixed hello fields before processing length-delimited extensions.
     Cursor cursor(bytes);
     Bytes random, session, value;
-    if (!cursor.word(hello.version) || (dtls ? hello.version != 0xfeff && hello.version != 0xfefd :
-        hello.version < 0x0300 || hello.version > 0x0303) ||
-        !cursor.take(32, random) || !cursor.vector8(session) || session.size() > 32)
+    if (!cursor.word(hello.version) || (dtls ? !isLegacyDtlsVersion(hello.version) :
+        hello.version < Ssl30Version || hello.version > Tls12Version) ||
+        !cursor.take(hello.random.size(), random) || !cursor.vector8(session) || session.size() > 32)
         return false;
     if (dtls && hello.client && !cursor.vector8(value))
         return false;
-    std::copy(random.begin(), random.end(), hello.random.begin());
+    std::ranges::copy(random, hello.random.begin());
 
     auto finishVersion = [&]
     {
         if (dtls)
         {
             hello.dtlsVersion = hello.version;
-            hello.version = hello.version == 0xfefc ? 0x0304 : hello.version == 0xfefd ? 0x0303 :
-                hello.version == 0xfeff ? 0x0302 : 0;
+            hello.version = hello.dtlsVersion == Dtls13Version ? Tls13Version :
+                hello.dtlsVersion == Dtls12Version ? Tls12Version :
+                hello.dtlsVersion == Dtls10Version ? Tls11Version : 0;
             if (!hello.version)
                 return false;
         }
@@ -121,25 +119,27 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
     stage.type = hello.client ? NegotiationStage::Type::ClientHello : hello.retry ?
         NegotiationStage::Type::HelloRetryRequest : NegotiationStage::Type::ServerHello;
     stage.legacyVersion = hello.version;
-    stage.handshakeBytes = static_cast<uint32_t>(bytes.size() + (dtls ? 12 : 4));
+    stage.handshakeBytes = static_cast<uint32_t>(bytes.size() +
+        (dtls ? DtlsHandshakeHeaderBytes : TlsHandshakeHeaderBytes));
     (hello.client ? crypto.clientSession : crypto.serverSession).assign(session.begin(), session.end());
     crypto.emsOffered = crypto.earlyDataOffered = crypto.ticketOffered = hello.client ? 0 : -1;
     crypto.emsSelected = crypto.secureRenegotiation = hello.client ? -1 : 0;
-    if (!hello.client && random.size() == 32 && random[24] == 'D' && random[25] == 'O' &&
-        random[26] == 'W' && random[27] == 'N' && random[28] == 'G' && random[29] == 'R' && random[30] == 'D')
-        crypto.downgrade = random[31] == 1 ? "TLS 1.2 downgrade sentinel" :
-            random[31] == 0 ? "TLS 1.1 or earlier downgrade sentinel" : "";
+    if (!hello.client && std::ranges::equal(random.last(8).first(7), std::string_view("DOWNGRD")))
+        crypto.downgrade = random.back() == 1 ? "TLS 1.2 downgrade sentinel" :
+            random.back() == 0 ? "TLS 1.1 or earlier downgrade sentinel" : "";
     if (hello.client)
     {
         if (!cursor.vector16(value) || value.empty() || value.size() % 2 != 0 || value.size() > 4096)
             return false;
         stage.ciphers.reserve(value.size() / 2);
+        hello.ciphers.reserve(value.size() * 4);
         for (size_t i = 0; i < value.size(); i += 2)
         {
-            stage.ciphers.push_back(be16(value, i));
+            const auto cipher = be16(value, i);
+            stage.ciphers.push_back(cipher);
             if (i)
                 hello.ciphers += ", ";
-            hello.ciphers += hex16(be16(value, i));
+            hello.ciphers += hex16(cipher);
         }
         if (!cursor.vector8(value) || value.empty())
             return false;
@@ -164,21 +164,23 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
         return false;
     Cursor extensionCursor(extensions);
     auto& seen = stage.extensions;
+    auto& extensionNames = hello.client ? crypto.clientExtensions : crypto.serverExtensions;
+    extensionNames.reserve(128);
     while (!extensionCursor.empty())
     {
         uint16_t type;
         if (!extensionCursor.word(type) || !extensionCursor.vector16(value) ||
-            std::ranges::find(seen, type) != seen.end() || seen.size() >= 256)
+            std::ranges::contains(seen, type) || seen.size() >= 256)
             return false;
         seen.push_back(type);
-        auto& extensionNames = hello.client ? crypto.clientExtensions : crypto.serverExtensions;
-        if (!extensionNames.empty())
-            extensionNames += ", ";
+        if (!extensionNames.empty()) extensionNames += ", ";
         extensionNames += hex16(type);
         Cursor extension(value);
+        const bool groups = type == TlsExtension::SupportedGroups;
+        const bool signatures = type == TlsExtension::SignatureAlgorithms;
 
         // Server supported_versions selects TLS 1.3 despite its legacy_version field.
-        if (type == 43)
+        if (type == TlsExtension::SupportedVersions)
         {
             if (hello.client)
             {
@@ -193,7 +195,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                     stage.versions.push_back(be16(versions, i));
                     if (i)
                         hello.versions += ", ";
-                    hello.versions += versionName(be16(versions, i));
+                    hello.versions += versionName(stage.versions.back());
                 }
             }
             else if (!extension.word(hello.version) || !extension.empty())
@@ -201,7 +203,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
             else
                 stage.selectedVersion = hello.version;
         }
-        else if (type == 0 && hello.client)
+        else if (type == TlsExtension::ServerName && hello.client)
         {
             Bytes names;
             if (!extension.vector16(names) || !extension.empty() || names.empty())
@@ -209,10 +211,11 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
             Cursor nameCursor(names);
             while (!nameCursor.empty())
             {
-                Bytes nameType, name;
-                if (!nameCursor.take(1, nameType) || !nameCursor.vector16(name) || name.empty())
+                uint8_t nameType;
+                Bytes name;
+                if (!nameCursor.byte(nameType) || !nameCursor.vector16(name) || name.empty())
                     return false;
-                if (nameType[0] == 0)
+                if (nameType == 0)
                 {
                     if (!hello.sni.empty() || name.size() > 253 ||
                         std::ranges::any_of(name, [](uint8_t c) { return c < 0x21 || c > 0x7e; }))
@@ -222,7 +225,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 }
             }
         }
-        else if (type == 16)
+        else if (type == TlsExtension::Alpn)
         {
             Bytes protocols;
             if (!extension.vector16(protocols) || !extension.empty() || protocols.empty())
@@ -242,7 +245,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 return false;
             stage.alpn = hello.alpn;
         }
-        else if (type == 14 && dtls)
+        else if (type == TlsExtension::UseSrtp && dtls)
         {
             Bytes profiles, mki;
             if (!extension.vector16(profiles) || profiles.empty() || profiles.size() % 2 ||
@@ -254,7 +257,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 const auto profile = be16(profiles, offset);
                 if (hello.client)
                 {
-                    if (std::ranges::find(crypto.srtpProfiles, profile) != crypto.srtpProfiles.end())
+                    if (std::ranges::contains(crypto.srtpProfiles, profile))
                         return false;
                     crypto.srtpProfiles.push_back(profile);
                 }
@@ -262,27 +265,29 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                     crypto.selectedSrtpProfile = profile;
             }
         }
-        else if (type == 0xfe0d && hello.client)
+        else if (type == TlsExtension::EncryptedClientHello && hello.client)
             stage.ech = hello.ech = true;
-        else if ((type == 10 || type == 13 || type == 50) && hello.client)
+        else if (hello.client && (groups || signatures || type == TlsExtension::SignatureAlgorithmsCert))
         {
             Bytes values;
             if (!extension.vector16(values) || !extension.empty() || values.empty() || values.size() % 2 ||
                 values.size() > 1024)
                 return false;
-            auto& list = type == 10 ? crypto.offeredGroups :
-                type == 13 ? crypto.offeredSignatures : crypto.offeredCertificateSignatures;
-            auto& ids = type == 10 ? stage.groups : type == 13 ? stage.signatures : stage.certificateSignatures;
+            auto& list = groups ? crypto.offeredGroups :
+                signatures ? crypto.offeredSignatures : crypto.offeredCertificateSignatures;
+            auto& ids = groups ? stage.groups : signatures ? stage.signatures : stage.certificateSignatures;
             ids.reserve(values.size() / 2);
+            list.reserve(list.size() + values.size() * 12);
+            const auto append = groups ? appendGroupName : appendSignatureName;
             for (size_t index = 0; index < values.size(); index += 2)
             {
                 ids.push_back(be16(values, index));
                 if (!list.empty())
                     list += ", ";
-                list += type == 10 ? groupName(be16(values, index)) : signatureName(be16(values, index));
+                append(list, ids.back());
             }
         }
-        else if (type == 51)
+        else if (type == TlsExtension::KeyShare)
         {
             Bytes shares = value;
             if (hello.client && (!extension.vector16(shares) || !extension.empty()))
@@ -300,7 +305,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 {
                     if (!crypto.offeredKeyShares.empty())
                         crypto.offeredKeyShares += ", ";
-                    crypto.offeredKeyShares += groupName(group);
+                    appendGroupName(crypto.offeredKeyShares, group);
                 }
                 else
                 {
@@ -316,7 +321,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
             if (!hello.client && count != 1)
                 return false;
         }
-        else if (type == 45 && hello.client)
+        else if (type == TlsExtension::PskKeyExchangeModes && hello.client)
         {
             Bytes modes;
             if (!extension.vector8(modes) || !extension.empty() || modes.empty())
@@ -329,7 +334,7 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                     std::to_string(mode);
             }
         }
-        else if (type == 41)
+        else if (type == TlsExtension::PreSharedKey)
         {
             if (hello.client)
             {
@@ -362,21 +367,21 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 crypto.selectedPsk = index;
             }
         }
-        else if (type == 42 && hello.client)
+        else if (type == TlsExtension::EarlyData && hello.client)
         {
             if (!value.empty())
                 return false;
             crypto.earlyDataOffered = 1;
         }
-        else if (type == 23)
+        else if (type == TlsExtension::ExtendedMasterSecret)
         {
             if (!value.empty())
                 return false;
             (hello.client ? crypto.emsOffered : crypto.emsSelected) = 1;
         }
-        else if (type == 35 && hello.client)
+        else if (type == TlsExtension::SessionTicket && hello.client)
             crypto.ticketOffered = 1;
-        else if (type == 0xff01 && !hello.client)
+        else if (type == TlsExtension::RenegotiationInfo && !hello.client)
         {
             Bytes renegotiated;
             if (!extension.vector8(renegotiated) || !extension.empty())
@@ -422,7 +427,7 @@ bool parseKeyExchange(Bytes bytes, uint16_t version, uint32_t cipher, Observatio
     }
     if (name.contains("_anon_"))
         return cursor.empty();
-    if (version >= 0x0303)
+    if (version >= Tls12Version)
     {
         uint16_t signature;
         if (!cursor.word(signature))
@@ -434,6 +439,12 @@ bool parseKeyExchange(Bytes bytes, uint16_t version, uint32_t cipher, Observatio
 
 void applyHello(Observation& observation, const Hello& hello, int64_t timestampUs)
 {
+    auto copy = hello;
+    applyHello(observation, std::move(copy), timestampUs);
+}
+
+void applyHello(Observation& observation, Hello&& hello, int64_t timestampUs)
+{
     auto& crypto = observation.crypto;
     if (hello.dtlsVersion && (!hello.client || !observation.serverHello))
         observation.dtlsVersion = hello.dtlsVersion;
@@ -441,7 +452,7 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
     // Retain wire-order negotiation evidence with a strict per-flow allocation bound.
     if (crypto.stages.size() < 8)
     {
-        crypto.stages.push_back(hello.stage);
+        crypto.stages.push_back(std::move(hello.stage));
         crypto.stages.back().timestampUs = timestampUs;
     }
     else if (crypto.stagesDropped < UINT32_MAX)
@@ -449,20 +460,20 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
     if (hello.client)
     {
         observation.clientHello = true;
-        observation.sni = hello.sni;
-        observation.offeredVersions = hello.versions;
-        observation.offeredCiphers = hello.ciphers;
-        observation.offeredAlpn = hello.alpn;
+        observation.sni = std::move(hello.sni);
+        observation.offeredVersions = std::move(hello.versions);
+        observation.offeredCiphers = std::move(hello.ciphers);
+        observation.offeredAlpn = std::move(hello.alpn);
         observation.echOffered = hello.ech;
-        const auto& c = hello.crypto;
-        crypto.offeredGroups = c.offeredGroups;
-        crypto.srtpProfiles = c.srtpProfiles;
-        crypto.offeredSignatures = c.offeredSignatures;
-        crypto.offeredCertificateSignatures = c.offeredCertificateSignatures;
-        crypto.offeredKeyShares = c.offeredKeyShares;
-        crypto.clientExtensions = c.clientExtensions;
-        crypto.offeredPskModes = c.offeredPskModes;
-        crypto.clientSession = c.clientSession;
+        auto& c = hello.crypto;
+        crypto.offeredGroups = std::move(c.offeredGroups);
+        crypto.srtpProfiles = std::move(c.srtpProfiles);
+        crypto.offeredSignatures = std::move(c.offeredSignatures);
+        crypto.offeredCertificateSignatures = std::move(c.offeredCertificateSignatures);
+        crypto.offeredKeyShares = std::move(c.offeredKeyShares);
+        crypto.clientExtensions = std::move(c.clientExtensions);
+        crypto.offeredPskModes = std::move(c.offeredPskModes);
+        crypto.clientSession = std::move(c.clientSession);
         crypto.emsOffered = c.emsOffered;
         crypto.earlyDataOffered = std::max(crypto.earlyDataOffered, c.earlyDataOffered);
         crypto.ticketOffered = c.ticketOffered;
@@ -482,19 +493,19 @@ void applyHello(Observation& observation, const Hello& hello, int64_t timestampU
         observation.serverHello = true;
         observation.version = hello.version;
         observation.cipher = hello.cipher;
-        observation.selectedAlpn = hello.version < 0x0304 ? hello.alpn : "";
-        const auto& c = hello.crypto;
+        observation.selectedAlpn = hello.version < Tls13Version ? std::move(hello.alpn) : std::string();
+        auto& c = hello.crypto;
         crypto.groupId = c.groupId;
-        crypto.group = c.group;
-        crypto.serverExtensions = c.serverExtensions;
-        crypto.selectedSrtpProfile = hello.dtlsVersion && hello.version < 0x0304 ? c.selectedSrtpProfile : -1;
-        crypto.serverSession = c.serverSession;
+        crypto.group = std::move(c.group);
+        crypto.serverExtensions = std::move(c.serverExtensions);
+        crypto.selectedSrtpProfile = hello.dtlsVersion && hello.version < Tls13Version ? c.selectedSrtpProfile : -1;
+        crypto.serverSession = std::move(c.serverSession);
         crypto.compression = c.compression;
         crypto.emsSelected = c.emsSelected;
         crypto.secureRenegotiation = c.secureRenegotiation;
-        crypto.downgrade = c.downgrade;
+        crypto.downgrade = std::move(c.downgrade);
         crypto.selectedPsk = c.selectedPsk;
-        crypto.serverCiphers = c.serverCiphers;
+        crypto.serverCiphers = std::move(c.serverCiphers);
         crypto.sessionHit = c.sessionHit;
         crypto.serverHelloUs = timestampUs;
     }
@@ -518,7 +529,7 @@ bool applyHandshake(Observation& observation, const Hello& message, bool client,
     }
     else if (!legacy)
         return true;
-    else if (message.type == 11)
+    else if (message.type == TlsCertificate)
     {
         // The parser fills the server field with a certificate list from either peer.
         (client ? crypto.clientCertificates : crypto.serverCertificates) = message.crypto.serverCertificates;
@@ -527,16 +538,16 @@ bool applyHandshake(Observation& observation, const Hello& message, bool client,
     }
     else if (message.type == ClientMasterKey)
     {
-        if (client && observation.version <= 0x0002)
+        if (client && observation.version <= Ssl20Version)
             observation.cipher = message.cipher;
     }
-    else if (message.type == 12 && !client)
+    else if (message.type == TlsServerKeyExchange && !client)
         return parseKeyExchange(message.body, observation.version, observation.cipher, crypto);
-    else if (message.type == 13 && !client)
+    else if (message.type == TlsCertificateRequest && !client)
         crypto.certificateRequested = 1;
-    else if (message.type == 14 && !client && crypto.certificateRequested < 0)
+    else if (message.type == TlsServerHelloDone && !client && crypto.certificateRequested < 0)
         crypto.certificateRequested = 0;
-    else if (message.type == 15 && client && observation.version == 0x0303)
+    else if (message.type == TlsCertificateVerify && client && observation.version == Tls12Version)
     {
         if (message.body.size() < 4 || be16(message.body, 2) != message.body.size() - 4)
             return false;
@@ -547,8 +558,7 @@ bool applyHandshake(Observation& observation, const Hello& message, bool client,
 
 bool TlsStream::feedHandshake(Bytes bytes, const Sink& sink)
 {
-    constexpr size_t MaximumHandshakeBufferBytes = TlsMaximumHandshakeBytes + TlsHandshakeHeaderBytes;
-    if (handshake_.size() + bytes.size() > MaximumHandshakeBufferBytes)
+    if (handshake_.size() + bytes.size() > TlsMaximumHandshakeBufferBytes)
     {
         limited_ = true;
         return false;
@@ -572,24 +582,26 @@ bool TlsStream::parseHandshake(const Sink& sink)
         }
         if (pending.size() < size + TlsHandshakeHeaderBytes)
             break;
+        const auto body = pending.subspan(TlsHandshakeHeaderBytes, size);
         Hello hello;
         hello.type = pending[0];
-        if (hello.type == 1 || hello.type == 2)
+        if (isTlsHello(hello.type))
         {
-            hello.client = pending[0] == 1;
-            if (!parseHello(pending.subspan(4, size), hello))
+            hello.client = hello.type == TlsClientHello;
+            if (!parseHello(body, hello))
             {
                 malformed_ = true;
                 return false;
             }
             sink(hello);
         }
-        else if (hello.type == 11 || hello.type == 12 || hello.type == 13 || hello.type == 15 ||
-            hello.type == 14)
+        else if (hello.type == TlsCertificate || hello.type == TlsServerKeyExchange ||
+            hello.type == TlsCertificateRequest || hello.type == TlsCertificateVerify ||
+            hello.type == TlsServerHelloDone)
         {
-            if (hello.type == 11)
+            if (hello.type == TlsCertificate)
             {
-                Cursor cursor(pending.subspan(4, size));
+                Cursor cursor(body);
                 Bytes chain;
                 if (!cursor.vector24(chain) || !cursor.empty())
                 {
@@ -615,10 +627,10 @@ bool TlsStream::parseHandshake(const Sink& sink)
                 }
             }
             else
-                hello.body.assign(pending.begin() + 4, pending.begin() + 4 + size);
+                hello.body.assign(body.begin(), body.end());
             sink(hello);
         }
-        consumed += size + 4;
+        consumed += size + TlsHandshakeHeaderBytes;
     }
     handshake_.erase(handshake_.begin(), handshake_.begin() + consumed);
     return true;
@@ -634,7 +646,7 @@ bool TlsStream::legacyRecords(size_t& consumed, const Sink& sink)
 
         // A record without the length flag is TLS or, once SSL 2.0 is selected, a padded and so encrypted record.
         const Bytes pending = Bytes(records_).subspan(consumed);
-        const bool selected = version_ == 0x0002;
+        const bool selected = version_ == Ssl20Version;
         if (!(pending[0] & 0x80))
         {
             if (!selected)
@@ -695,8 +707,8 @@ bool TlsStream::legacyRecords(size_t& consumed, const Sink& sink)
         if (specs % 3 || nonce < 16 || nonce > 32 ||
             size != (client ? 9 : 11) + specs + session + certificate + nonce ||
             (client ? !specs || (session && session != 16) ||
-                    (version != 0x0002 && (version < 0x0300 || version > 0x0303)) :
-                version != 0x0002 || pending[3] > 1 ||
+                    (version != Ssl20Version && (version < Ssl30Version || version > Tls12Version)) :
+                version != Ssl20Version || pending[3] > 1 ||
                     (hit ? certificate || specs : !certificate || pending[4] != 1)))
             break;
         if (pending.size() < size + 2)
@@ -704,7 +716,7 @@ bool TlsStream::legacyRecords(size_t& consumed, const Sink& sink)
 
         // Offers keep their identifiers, with TLS suites shown in two bytes; a server's list is short enough to name.
         Hello hello;
-        hello.type = client ? 1 : 2;
+        hello.type = client ? TlsClientHello : TlsServerHello;
         hello.client = client;
         hello.version = version;
         auto& crypto = hello.crypto;
@@ -728,7 +740,7 @@ bool TlsStream::legacyRecords(size_t& consumed, const Sink& sink)
         if (client)
         {
             // Listing SSL 2.0 cipher kinds beside a later version offers SSL 2.0 as well.
-            hello.versions = versionName(version) + (kinds && version != 0x0002 ? ", SSL 2.0" : "");
+            hello.versions = versionName(version) + (kinds && version != Ssl20Version ? ", SSL 2.0" : "");
             crypto.legacyHello = true;
             crypto.emsOffered = crypto.earlyDataOffered = crypto.ticketOffered = 0;
             crypto.clientSession.assign(pending.begin() + 11 + specs, pending.begin() + 11 + specs + session);
@@ -743,7 +755,7 @@ bool TlsStream::legacyRecords(size_t& consumed, const Sink& sink)
         if (certificate)
         {
             Hello chain;
-            chain.type = 11;
+            chain.type = TlsCertificate;
             chain.crypto.serverCertificates.push_back(std::make_shared<const std::vector<uint8_t>>(
                 pending.begin() + 13, pending.begin() + 13 + certificate));
             sink(chain);
@@ -771,7 +783,16 @@ bool TlsStream::feed(Bytes bytes, const Sink& sink)
     }
     records_.insert(records_.end(), bytes.begin(), bytes.end());
     size_t consumed = 0;
-    constexpr size_t ScanLimit = 1024 * 1024;
+
+    // Charge both skipped runs and individual false positives against the same scan limit.
+    auto skip = [&](size_t count)
+    {
+        consumed += count;
+        scanned_ += count;
+        if (scanned_ <= 1024 * 1024) return true;
+        limited_ = unmatched_ = true;
+        return false;
+    };
     const bool tls = legacy_ == Legacy::None || legacyRecords(consumed, sink);
     while (tls && records_.size() - consumed >= TlsRecordHeaderBytes)
     {
@@ -789,14 +810,8 @@ bool TlsStream::feed(Bytes bytes, const Sink& sink)
                 [](uint8_t value) { return (value & 0x80) != 0; });
             if (legacy != start + positions && (!candidate || legacy < candidate))
                 candidate = legacy;
-            const size_t skipped = candidate ? static_cast<size_t>(candidate - start) : positions;
-            consumed += skipped;
-            scanned_ += skipped;
-            if (scanned_ > ScanLimit)
-            {
-                limited_ = unmatched_ = true;
+            if (!skip(candidate ? static_cast<size_t>(candidate - start) : positions))
                 return false;
-            }
             if (!candidate)
                 break;
 
@@ -806,15 +821,8 @@ bool TlsStream::feed(Bytes bytes, const Sink& sink)
                 legacy_ = Legacy::Start;
                 if (!legacyRecords(consumed, sink))
                     break;
-                if (consumed == before)
-                {
-                    ++consumed;
-                    if (++scanned_ > ScanLimit)
-                    {
-                        limited_ = unmatched_ = true;
-                        return false;
-                    }
-                }
+                if (consumed == before && !skip(1))
+                    return false;
                 continue;
             }
         }
@@ -825,69 +833,56 @@ bool TlsStream::feed(Bytes bytes, const Sink& sink)
         {
             // Scan a bounded plaintext prefix to discover STARTTLS on arbitrary ports.
             const bool hello = pending[0] == TlsRecordHandshake &&
-                (pending.size() == TlsRecordHeaderBytes ||
-                    pending[TlsRecordHeaderBytes] == 1 || pending[TlsRecordHeaderBytes] == 2);
+                (pending.size() == TlsRecordHeaderBytes || isTlsHello(pending[TlsRecordHeaderBytes]));
             const bool alert = knownTls_ && pending[0] == TlsRecordAlert && size == 2;
             if (!header || (!hello && !alert))
             {
-                ++consumed;
-                if (++scanned_ > ScanLimit)
-                {
-                    limited_ = unmatched_ = true;
-                    return false;
-                }
+                if (!skip(1)) return false;
                 continue;
             }
             if (pending.size() <= TlsRecordHeaderBytes)
                 break;
             synchronized_ = true;
         }
-        if (!header || pending[0] < TlsRecordChangeCipherSpec || pending[0] > TlsRecordApplicationData)
+        if (!header || !isTlsRecordType(pending[0]))
         {
             malformed_ = true;
             return false;
         }
         if (pending.size() < size + TlsRecordHeaderBytes)
             break;
+        const auto payload = pending.subspan(TlsRecordHeaderBytes, size);
         if ((afterCcs_ && version_ < Tls13Version) || pending[0] == TlsRecordApplicationData)
             finished_ = true;
         else if (pending[0] == TlsRecordHandshake)
         {
-            constexpr size_t MaximumHandshakeBufferBytes = TlsMaximumHandshakeBytes + TlsHandshakeHeaderBytes;
-            if (handshake_.size() + size > MaximumHandshakeBufferBytes)
-            {
-                limited_ = true;
-                return false;
-            }
-            handshake_.insert(handshake_.end(), pending.begin() + TlsRecordHeaderBytes,
-                pending.begin() + TlsRecordHeaderBytes + size);
-            if (!parseHandshake(sink))
+            if (!feedHandshake(payload, sink))
                 return false;
         }
         else if (pending[0] == TlsRecordAlert)
         {
-            if (size != 2 || (pending[5] != 1 && pending[5] != 2))
+            if (size != 2 || (payload[0] != 1 && payload[0] != 2))
             {
                 malformed_ = true;
                 return false;
             }
             Hello alert;
             alert.type = AlertRecord;
-            alert.crypto.alertLevel = pending[5];
-            alert.crypto.alertCode = pending[6];
+            alert.crypto.alertLevel = payload[0];
+            alert.crypto.alertCode = payload[1];
             sink(alert);
-            finished_ = pending[5] == 2 || pending[6] == 0;
+            finished_ = payload[0] == 2 || payload[1] == 0;
         }
-        else if (pending[0] == 20)
+        else if (pending[0] == TlsRecordChangeCipherSpec)
         {
-            if (size != 1 || pending[5] != 1)
+            if (size != 1 || payload[0] != 1)
             {
                 malformed_ = true;
                 return false;
             }
             afterCcs_ = true;
         }
-        consumed += size + 5;
+        consumed += size + TlsRecordHeaderBytes;
         if (finished_)
             break;
     }

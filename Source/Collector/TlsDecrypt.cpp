@@ -11,7 +11,6 @@ namespace TlsDetail
 {
 using Buffer = std::vector<uint8_t>;
 
-constexpr size_t MaximumRecord = TlsMaximumRecordBytes, MaximumHandshake = TlsMaximumHandshakeBytes;
 
 Buffer hmac(bool sha384, Bytes key, Bytes data)
 {
@@ -200,22 +199,43 @@ bool chachaOpen(const uint8_t key[32], Bytes nonce, Bytes aad, Bytes sealed, Buf
     return true;
 }
 
+template<class Visit>
+bool helloExtensions(Bytes body, size_t offset, Visit visit)
+{
+    if (offset + 2 > body.size())
+        return true;
+    const auto end = std::min(body.size(), offset + 2 + be16(body, offset));
+    for (offset += 2; offset + 4 <= end;)
+    {
+        const size_t type = be16(body, offset), length = be16(body, offset + 2);
+        offset += 4;
+        if (length > end - offset)
+            return false;
+        visit(type, length, body.subspan(offset, end - offset));
+        offset += length;
+    }
+    return true;
+}
+
 void appendBytes(Buffer& target, Bytes value) { target.insert(target.end(), value.begin(), value.end()); }
 }
 using namespace TlsDetail;
 
+TlsDetail::Key TlsDetail::makeKey(BCRYPT_ALG_HANDLE algorithm, Bytes bytes, const char* error)
+{
+    BCRYPT_KEY_HANDLE handle = nullptr;
+    if (BCryptGenerateSymmetricKey(algorithm, &handle, nullptr, 0, const_cast<PUCHAR>(bytes.data()),
+        static_cast<ULONG>(bytes.size()), 0) < 0)
+        throw std::runtime_error(error);
+    return Key(handle);
+}
+
 Aead::Aead(Kind kind, Bytes key) : kind_(kind)
 {
     if (kind == Kind::ChaCha && key.size() == 32)
-        std::copy(key.begin(), key.end(), key_.begin());
+        std::ranges::copy(key, key_.begin());
     else if (kind == Kind::AesGcm)
-    {
-        BCRYPT_KEY_HANDLE handle = nullptr;
-        if (BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &handle, nullptr, 0,
-            const_cast<PUCHAR>(key.data()), static_cast<ULONG>(key.size()), 0) < 0)
-            throw std::runtime_error("TLS record cipher initialization failed");
-        handle_.reset(handle);
-    }
+        handle_ = makeKey(BCRYPT_AES_GCM_ALG_HANDLE, key, "TLS record cipher initialization failed");
     else
         throw std::runtime_error("Unsupported TLS record cipher");
 }
@@ -290,20 +310,20 @@ void TlsDecryptor::feed(int direction, Bytes bytes, int64_t timestampUs, const S
         auto& side = sides_[direction];
         side.buffer.insert(side.buffer.end(), bytes.begin(), bytes.end());
         size_t offset = 0;
-        while (!finished() && side.buffer.size() - offset >= 5)
+        while (!finished() && side.buffer.size() - offset >= TlsRecordHeaderBytes)
         {
-            const Bytes header(side.buffer.data() + offset, 5);
+            const Bytes header(side.buffer.data() + offset, TlsRecordHeaderBytes);
             const auto length = size_t{be16(header, 3)};
-            if (header[0] < 20 || header[0] > 23 || header[1] != 3 || length > MaximumRecord)
+            if (!isTlsRecordType(header[0]) || header[1] != 3 || length > TlsMaximumRecordBytes)
             {
                 fail(State::Failed, "The stream is not a TLS record stream.");
                 break;
             }
-            if (side.buffer.size() - offset < 5 + length)
+            if (side.buffer.size() - offset < TlsRecordHeaderBytes + length)
                 break;
             recordUs_ = timestampUs;
-            record(direction, header[0], Bytes(side.buffer.data() + offset + 5, length), sink);
-            offset += 5 + length;
+            record(direction, header[0], Bytes(side.buffer).subspan(offset + TlsRecordHeaderBytes, length), sink);
+            offset += TlsRecordHeaderBytes + length;
         }
         if (finished())
             return;
@@ -370,19 +390,19 @@ TlsDecryptor::Result TlsDecryptor::handle(int direction, uint8_t type, Bytes fra
         return openRecord(direction, type, fragment, sink);
 
     // Hellos and, through TLS 1.2, the rest of the handshake are readable until encryption begins.
-    if (type == 22)
+    if (type == TlsRecordHandshake)
     {
         side.handshake.insert(side.handshake.end(), fragment.begin(), fragment.end());
         if (!handshakeMessages(direction, false))
             fail(State::Failed, "A TLS handshake message was malformed.");
     }
-    else if (type == 20 && haveServer_ && !tls13_)
+    else if (type == TlsRecordChangeCipherSpec && haveServer_ && !tls13_)
     {
         side.protectedRecords = true;
         side.sequence = 0;
         side.aead = {};
     }
-    else if (type == 23)
+    else if (type == TlsRecordApplicationData)
         fail(State::Unsupported, direction == 0 && !haveServer_ ? "TLS 1.3 early data is not decoded." :
             "Application data arrived before the handshake finished.");
     return Result::Done;
@@ -393,7 +413,7 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
     auto& side = sides_[direction];
 
     // A TLS 1.3 compatibility change_cipher_spec record is neither encrypted nor counted.
-    if (tls13_ && (type == 20 || type == 21))
+    if (tls13_ && (type == TlsRecordChangeCipherSpec || type == TlsRecordAlert))
         return Result::Done;
     if (!secretsFor(direction))
         return Result::NeedSecrets;
@@ -404,15 +424,15 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
     std::array<uint8_t, 13> aad{};
     if (tls13_)
     {
-        if (type != 23 || fragment.size() < 17)
+        if (type != TlsRecordApplicationData || fragment.size() < 17)
         {
             fail(State::Failed, "Unexpected record type in an encrypted TLS 1.3 stream.");
             return Result::Done;
         }
-        for (int i = 0; i < 8; ++i)
-            nonce[11 - i] ^= static_cast<uint8_t>(side.sequence >> (8 * i));
-        aad = {23, 3, 3, static_cast<uint8_t>(fragment.size() >> 8), static_cast<uint8_t>(fragment.size())};
-        if (!side.aead.open(Bytes(nonce).first(12), Bytes(aad).first(5), fragment, plain))
+        TlsDetail::applySequence(nonce, side.sequence);
+        aad = {TlsRecordApplicationData, 3, 3, static_cast<uint8_t>(fragment.size() >> 8),
+            static_cast<uint8_t>(fragment.size())};
+        if (!side.aead.open(Bytes(nonce).first(12), Bytes(aad).first(TlsRecordHeaderBytes), fragment, plain))
         {
             fail(State::Failed, failure);
             return Result::Done;
@@ -427,9 +447,9 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
         }
         const auto inner = plain.back();
         plain.pop_back();
-        if (inner == 23 && side.application && !plain.empty())
+        if (inner == TlsRecordApplicationData && side.application && !plain.empty())
             sink(direction, plain, recordUs_);
-        else if (inner == 22)
+        else if (inner == TlsRecordHandshake)
         {
             side.handshake.insert(side.handshake.end(), plain.begin(), plain.end());
             if (!handshakeMessages(direction, true))
@@ -437,7 +457,7 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
         }
         return Result::Done;
     }
-    if (type == 20)
+    if (type == TlsRecordChangeCipherSpec)
     {
         fail(State::Unsupported, "TLS renegotiation is not decoded.");
         return Result::Done;
@@ -454,8 +474,7 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
         sealed = fragment.subspan(8);
     }
     else
-        for (int i = 0; i < 8; ++i)
-            nonce[11 - i] ^= static_cast<uint8_t>(side.sequence >> (8 * i));
+        TlsDetail::applySequence(nonce, side.sequence);
     for (int i = 0; i < 8; ++i)
         aad[7 - i] = static_cast<uint8_t>(side.sequence >> (8 * i));
     const auto length = sealed.size() - 16;
@@ -470,7 +489,7 @@ TlsDecryptor::Result TlsDecryptor::openRecord(int direction, uint8_t type, Bytes
         return Result::Done;
     }
     ++side.sequence;
-    if (type == 23 && !plain.empty())
+    if (type == TlsRecordApplicationData && !plain.empty())
         sink(direction, plain, recordUs_);
     return Result::Done;
 }
@@ -480,28 +499,28 @@ bool TlsDecryptor::handshakeMessages(int direction, bool encrypted)
     auto& side = sides_[direction];
     size_t offset = 0;
     bool valid = true;
-    while (valid && !finished() && side.handshake.size() - offset >= 4)
+    while (valid && !finished() && side.handshake.size() - offset >= TlsHandshakeHeaderBytes)
     {
-        const Bytes header(side.handshake.data() + offset, 4);
-        const size_t length = (size_t{header[1]} << 16) | (size_t{header[2]} << 8) | header[3];
-        if (length > MaximumHandshake)
+        const Bytes header(side.handshake.data() + offset, TlsHandshakeHeaderBytes);
+        const size_t length = be24(header, 1);
+        if (length > TlsMaximumHandshakeBytes)
         {
             valid = false;
             break;
         }
-        if (side.handshake.size() - offset < 4 + length)
+        if (side.handshake.size() - offset < TlsHandshakeHeaderBytes + length)
             break;
-        const Bytes body(side.handshake.data() + offset + 4, length);
+        const Bytes body(side.handshake.data() + offset + TlsHandshakeHeaderBytes, length);
         const auto type = header[0];
-        offset += 4 + length;
+        offset += TlsHandshakeHeaderBytes + length;
         if (!encrypted)
         {
-            if (type == 1 && direction == 0)
+            if (type == TlsClientHello && direction == 0)
                 valid = parseClientHello(body);
-            else if (type == 2 && direction == 1)
+            else if (type == TlsServerHello && direction == 1)
                 valid = parseServerHello(body);
         }
-        else if (tls13_ && type == 20 && !side.application)
+        else if (tls13_ && type == TlsFinished && !side.application)
         {
             // Everything after a side's Finished is protected by its application traffic keys.
             side.application = true;
@@ -509,7 +528,7 @@ bool TlsDecryptor::handshakeMessages(int direction, bool encrypted)
             side.secret.clear();
             side.sequence = 0;
         }
-        else if (tls13_ && type == 24 && side.application && !side.secret.empty())
+        else if (tls13_ && type == TlsKeyUpdate && side.application && !side.secret.empty())
             install13(side, expandLabel(suite_.sha384, side.secret, "traffic upd", suite_.sha384 ? 48 : 32));
     }
     if (!finished())
@@ -519,9 +538,9 @@ bool TlsDecryptor::handshakeMessages(int direction, bool encrypted)
 
 bool TlsDecryptor::parseClientHello(Bytes body)
 {
-    if (body.size() < 38)
+    if (body.size() < TlsHelloPrefixBytes + 4)
         return false;
-    size_t offset = 34;
+    size_t offset = TlsHelloPrefixBytes;
     const auto session = body[offset++];
     offset += session;
     if (offset + 2 > body.size())
@@ -532,67 +551,50 @@ bool TlsDecryptor::parseClientHello(Bytes body)
     offset += 1 + body[offset];
     if (haveServer_)
         return true;
-    std::copy_n(body.begin() + 2, 32, clientRandom_.begin());
+    std::copy_n(body.begin() + 2, clientRandom_.size(), clientRandom_.begin());
     haveClient_ = true;
-    if (offset + 2 > body.size())
-        return true;
-    const auto end = std::min(body.size(), offset + 2 + be16(body, offset));
-    for (offset += 2; offset + 4 <= end;)
+    return helloExtensions(body, offset, [&](size_t type, size_t length, Bytes data)
     {
-        const size_t type = be16(body, offset), length = be16(body, offset + 2);
-        offset += 4;
-        if (offset + length > end)
-            return false;
-        if (type == 0 && length >= 5 && body[offset + 2] == 0)
+        if (type == TlsExtension::ServerName && length >= 5 && data[2] == 0)
         {
-            const size_t name = be16(body, offset + 3);
-            if (offset + 5 + name <= end)
-                serverName_.assign(reinterpret_cast<const char*>(body.data() + offset + 5), name);
+            const size_t name = be16(data, 3);
+            if (5 + name <= data.size())
+                serverName_.assign(reinterpret_cast<const char*>(data.data() + 5), name);
         }
-        offset += length;
-    }
-    return true;
+    });
 }
 
 bool TlsDecryptor::parseServerHello(Bytes body)
 {
-    if (body.size() < 38)
+    if (body.size() < TlsHelloPrefixBytes + 4)
         return false;
-    size_t offset = 34;
+    size_t offset = TlsHelloPrefixBytes;
     offset += 1 + body[offset];
     if (offset + 3 > body.size())
         return false;
     const auto suite = be16(body, offset);
     offset += 3;
     uint16_t selected = be16(body, 0);
-    if (offset + 2 <= body.size())
+    if (!helloExtensions(body, offset, [&](size_t type, size_t length, Bytes data)
     {
-        const auto end = std::min(body.size(), offset + 2 + be16(body, offset));
-        for (offset += 2; offset + 4 <= end;)
-        {
-            const size_t type = be16(body, offset), length = be16(body, offset + 2);
-            offset += 4;
-            if (offset + length > end)
-                return false;
-            if (type == 43 && length == 2)
-                selected = be16(body, offset);
-            offset += length;
-        }
-    }
+        if (type == TlsExtension::SupportedVersions && length == 2)
+            selected = be16(data, 0);
+    }))
+        return false;
     if (std::ranges::equal(HelloRetryRandom, body.subspan(2, HelloRetryRandom.size())))
         return true;
     if (!haveClient_ || haveServer_)
         return true;
-    std::copy_n(body.begin() + 2, 32, serverRandom_.begin());
+    std::copy_n(body.begin() + 2, serverRandom_.size(), serverRandom_.begin());
     haveServer_ = true;
     version_ = selected;
-    tls13_ = selected == 0x0304;
-    const bool sha384 = suite == 0x1302 || suite == 0xc02c || suite == 0xc030 || suite == 0x009d || suite == 0x009f;
+    tls13_ = selected == Tls13Version;
+    const bool sha384 = suite == Aes256Gcm || suite == 0xc02c || suite == 0xc030 ||
+        suite == 0x009d || suite == 0x009f;
     if (tls13_)
     {
-        suite_ = {suite == 0x1303 ? Aead::Kind::ChaCha : Aead::Kind::AesGcm, suite == 0x1301 ? size_t{16} : 32, 12,
-            sha384};
-        if (suite < 0x1301 || suite > 0x1303)
+        suite_ = {suite == ChaCha20Poly1305 ? Aead::Kind::ChaCha : Aead::Kind::AesGcm, keyBytes(suite), 12, sha384};
+        if (!supportedSuite(suite))
         {
             fail(State::Unsupported, "Cipher suite " + hex16(suite) + " is not supported for decryption.");
             return true;
@@ -601,7 +603,7 @@ bool TlsDecryptor::parseServerHello(Bytes body)
             side.protectedRecords = true;
         return true;
     }
-    if (selected != 0x0303)
+    if (selected != Tls12Version)
     {
         fail(State::Unsupported, versionName(selected) + " is not supported for decryption.");
         return true;
@@ -619,15 +621,14 @@ bool TlsDecryptor::parseServerHello(Bytes body)
     return true;
 }
 
-bool TlsDecryptor::install13(Side& side, Bytes secret)
+void TlsDecryptor::install13(Side& side, Bytes secret) const
 {
     const auto key = expandLabel(suite_.sha384, secret, "key", suite_.keyBytes);
-    const auto iv = expandLabel(suite_.sha384, secret, "iv", 12);
+    const auto iv = expandLabel(suite_.sha384, secret, "iv", side.iv.size());
     side.aead = Aead(suite_.kind, key);
-    std::copy(iv.begin(), iv.end(), side.iv.begin());
+    std::ranges::copy(iv, side.iv.begin());
     side.secret.assign(secret.begin(), secret.end());
     side.sequence = 0;
-    return true;
 }
 
 bool TlsDecryptor::secretsFor(int direction)
@@ -649,7 +650,10 @@ bool TlsDecryptor::secretsFor(int direction)
     {
         const auto& secret = side.application ? (direction == 0 ? secrets_->clientTraffic : secrets_->serverTraffic) :
             (direction == 0 ? secrets_->clientHandshake : secrets_->serverHandshake);
-        return !secret.empty() && install13(side, secret);
+        if (secret.empty())
+            return false;
+        install13(side, secret);
+        return true;
     }
     if (secrets_->master.size() != 48)
         return false;

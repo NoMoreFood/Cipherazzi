@@ -12,9 +12,22 @@ namespace Cipherazzi
 {
 namespace TlsDetail
 {
+inline constexpr uint16_t Aes128Gcm = 0x1301, Aes256Gcm = 0x1302, ChaCha20Poly1305 = 0x1303;
+constexpr bool supportedSuite(uint32_t id) { return id >= Aes128Gcm && id <= ChaCha20Poly1305; }
+constexpr size_t keyBytes(uint32_t id) { return id == Aes128Gcm ? 16 : 32; }
+
+struct KeyCloser { void operator()(BCRYPT_KEY_HANDLE key) const { BCryptDestroyKey(key); } };
+using Key = std::unique_ptr<std::remove_pointer_t<BCRYPT_KEY_HANDLE>, KeyCloser>;
+Key makeKey(BCRYPT_ALG_HANDLE algorithm, Bytes bytes, const char* error);
+
 // HMAC and TLS 1.3 HKDF-Expand-Label with an empty context, also used for QUIC Initial keys.
 std::vector<uint8_t> hmac(bool sha384, Bytes key, Bytes data);
 std::vector<uint8_t> expandLabel(bool sha384, Bytes secret, std::string_view label, size_t length);
+inline void applySequence(std::array<uint8_t, 12>& nonce, uint64_t sequence)
+{
+    for (size_t i = 0; i < sizeof(sequence); ++i)
+        nonce[nonce.size() - 1 - i] ^= static_cast<uint8_t>(sequence >> (8 * i));
+}
 void chachaBlock(const uint8_t key[32], uint32_t counter, const uint8_t nonce[12], uint8_t output[64]);
 }
 
@@ -25,13 +38,12 @@ public:
     enum class Kind : uint8_t { None, AesGcm, ChaCha };
     Aead() = default;
     Aead(Kind kind, Bytes key);
-    bool open(Bytes nonce, Bytes aad, Bytes sealed, std::vector<uint8_t>& plain) const;
+    [[nodiscard]] bool open(Bytes nonce, Bytes aad, Bytes sealed, std::vector<uint8_t>& plain) const;
     explicit operator bool() const { return kind_ != Kind::None; }
 
 private:
-    struct KeyCloser { void operator()(BCRYPT_KEY_HANDLE key) const { BCryptDestroyKey(key); } };
     Kind kind_{};
-    std::unique_ptr<std::remove_pointer_t<BCRYPT_KEY_HANDLE>, KeyCloser> handle_;
+    TlsDetail::Key handle_;
     std::array<uint8_t, 32> key_{};
 };
 
@@ -78,21 +90,21 @@ private:
     };
     void record(int direction, uint8_t type, Bytes fragment, const Sink& sink);
     void drain(const Sink& sink);
-    Result handle(int direction, uint8_t type, Bytes fragment, const Sink& sink);
-    Result openRecord(int direction, uint8_t type, Bytes fragment, const Sink& sink);
-    bool clearHandshake(int direction);
-    bool handshakeMessages(int direction, bool encrypted);
-    bool parseClientHello(Bytes body);
-    bool parseServerHello(Bytes body);
-    bool secretsFor(int direction);
-    bool install13(Side& side, Bytes secret);
+    [[nodiscard]] Result handle(int direction, uint8_t type, Bytes fragment, const Sink& sink);
+    [[nodiscard]] Result openRecord(int direction, uint8_t type, Bytes fragment, const Sink& sink);
+    [[nodiscard]] bool clearHandshake(int direction);
+    [[nodiscard]] bool handshakeMessages(int direction, bool encrypted);
+    [[nodiscard]] bool parseClientHello(Bytes body);
+    [[nodiscard]] bool parseServerHello(Bytes body);
+    [[nodiscard]] bool secretsFor(int direction);
+    void install13(Side& side, Bytes secret) const;
     void fail(State state, std::string reason);
     const KeyLog& keys_;
     size_t queueLimit_;
     Side sides_[2];
     std::optional<TlsSecrets> secrets_;
     std::vector<uint8_t> keyBlock_;
-    std::array<uint8_t, 32> clientRandom_{}, serverRandom_{};
+    TlsRandom clientRandom_{}, serverRandom_{};
     std::string serverName_, reason_;
     uint64_t generation_{};
     int64_t recordUs_{};

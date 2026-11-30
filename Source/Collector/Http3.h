@@ -24,11 +24,10 @@ public:
 
 private:
     enum class Epoch { Handshake, Early, Application };
-    struct KeyCloser { void operator()(BCRYPT_KEY_HANDLE key) const { BCryptDestroyKey(key); } };
     struct Protection
     {
         Aead aead;
-        std::unique_ptr<std::remove_pointer_t<BCRYPT_KEY_HANDLE>, KeyCloser> header;
+        TlsDetail::Key header;
         std::vector<uint8_t> secret, hp;
         std::array<uint8_t, 12> iv{};
     };

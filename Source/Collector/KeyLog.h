@@ -27,7 +27,7 @@ public:
     void load(const std::filesystem::path& file);
     // Reads appended complete lines; a file that has not been created yet is allowed during live capture.
     void tail(const std::filesystem::path& file);
-    std::optional<TlsSecrets> find(Bytes clientRandom) const;
+    [[nodiscard]] std::optional<TlsSecrets> find(Bytes clientRandom) const;
 
     // Changes whenever a secret arrives, so waiting connections know to look again.
     uint64_t generation() const { return generation_.load(std::memory_order_relaxed); }

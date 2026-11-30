@@ -10,7 +10,7 @@ namespace Cipherazzi
 namespace Http3Detail
 {
 constexpr size_t Limit = 262144, MaximumStreams = 256;
-constexpr uint64_t MaximumOffset = (uint64_t{1} << 62) - 1;
+using QuicDetail::MaximumOffset;
 constexpr std::string_view CanceledPush = "The HTTP/3 push was canceled.";
 using QuicDetail::quicInteger;
 }
@@ -50,25 +50,19 @@ void Http3Flow::hello(const Hello& hello)
 Http3Flow::Protection Http3Flow::protect(Bytes secret, bool header) const
 {
     Protection result;
-    const bool sha384 = cipher_ == 0x1302;
-    const auto prefix = version_ == 1 ? "quic " : "quicv2 ";
-    const size_t length = cipher_ == 0x1301 ? 16 : 32;
-    const auto key = TlsDetail::expandLabel(sha384, secret, std::string(prefix) + "key", length);
-    const auto iv = TlsDetail::expandLabel(sha384, secret, std::string(prefix) + "iv", 12);
+    const bool sha384 = cipher_ == TlsDetail::Aes256Gcm;
+    const size_t length = TlsDetail::keyBytes(cipher_);
+    const auto key = TlsDetail::expandLabel(sha384, secret, QuicDetail::label(version_, "key"), length);
+    const auto iv = TlsDetail::expandLabel(sha384, secret, QuicDetail::label(version_, "iv"), 12);
     result.secret.assign(secret.begin(), secret.end());
     std::copy(iv.begin(), iv.end(), result.iv.begin());
-    result.aead = Aead(cipher_ == 0x1303 ? Aead::Kind::ChaCha : Aead::Kind::AesGcm, key);
+    result.aead = Aead(cipher_ == TlsDetail::ChaCha20Poly1305 ? Aead::Kind::ChaCha : Aead::Kind::AesGcm, key);
     if (header)
     {
-        result.hp = TlsDetail::expandLabel(sha384, secret, std::string(prefix) + "hp", length);
-        if (cipher_ != 0x1303)
-        {
-            BCRYPT_KEY_HANDLE handle = nullptr;
-            if (BCryptGenerateSymmetricKey(BCRYPT_AES_ECB_ALG_HANDLE, &handle, nullptr, 0, result.hp.data(),
-                static_cast<ULONG>(length), 0) < 0)
-                throw std::runtime_error("QUIC header protection initialization failed");
-            result.header.reset(handle);
-        }
+        result.hp = TlsDetail::expandLabel(sha384, secret, QuicDetail::label(version_, "hp"), length);
+        if (cipher_ != TlsDetail::ChaCha20Poly1305)
+            result.header = TlsDetail::makeKey(BCRYPT_AES_ECB_ALG_HANDLE, result.hp,
+                "QUIC header protection initialization failed");
     }
     return result;
 }
@@ -79,7 +73,7 @@ bool Http3Flow::keys(Protection& protection, int direction, Epoch epoch)
         return true;
     if (!haveClient_ || !cipher_)
         return false;
-    if (cipher_ < 0x1301 || cipher_ > 0x1303)
+    if (!TlsDetail::supportedSuite(cipher_))
     {
         ++owner_.unsupported;
         finish(lastUs_, "The QUIC cipher suite is not supported.");
@@ -93,7 +87,7 @@ bool Http3Flow::keys(Protection& protection, int direction, Epoch epoch)
         (direction ? secrets->serverTraffic : secrets->clientTraffic);
     if (secret.empty())
         return false;
-    if (secret.size() != (cipher_ == 0x1302 ? 48 : 32))
+    if (secret.size() != (cipher_ == TlsDetail::Aes256Gcm ? 48 : 32))
     {
         fail(lastUs_, "The exported QUIC traffic secret has an invalid length.");
         return false;
@@ -122,7 +116,7 @@ bool Http3Flow::packet(const Packet& packet)
                 std::equal(id.begin(), id.end(), bytes.begin() + 1,
                     [](char a, uint8_t b) { return static_cast<uint8_t>(a) == b; }))
                 offset = 1 + id.size();
-    if (offset > bytes.size() || bytes.size() - offset < 20)
+    if (offset > bytes.size() || bytes.size() - offset < QuicDetail::MinimumProtectedBytes)
     {
         failed_ = true;
         return true;
@@ -130,37 +124,19 @@ bool Http3Flow::packet(const Packet& packet)
 
     // Header protection uses the original traffic secret even when packet protection keys update.
     std::array<uint8_t, 64> mask{};
-    const auto* sample = bytes.data() + offset + 4;
-    if (cipher_ == 0x1303)
+    const auto* sample = bytes.data() + offset + QuicDetail::NumberBytes;
+    if (cipher_ == TlsDetail::ChaCha20Poly1305)
     {
         const uint32_t counter = sample[0] | (uint32_t{sample[1]} << 8) | (uint32_t{sample[2]} << 16) |
             (uint32_t{sample[3]} << 24);
         TlsDetail::chachaBlock(current.hp.data(), counter, sample + 4, mask.data());
     }
     else
-    {
-        ULONG written{};
-        if (BCryptEncrypt(current.header.get(), const_cast<PUCHAR>(sample), 16, nullptr, nullptr, 0,
-            mask.data(), 16, &written, 0) < 0)
-            throw std::runtime_error("QUIC header protection failed");
-    }
+        QuicDetail::headerMask(current.header.get(), sample, mask.data());
     const uint8_t first = bytes[0] ^ (mask[0] & (shortHeader ? 31 : 15));
-    const size_t numberLength = (first & 3) + 1;
-    std::vector<uint8_t> aad(bytes.begin(), bytes.begin() + offset + numberLength);
-    aad[0] = first;
-    uint64_t number = 0;
-    for (size_t i = 0; i < numberLength; ++i)
-    {
-        aad[offset + i] ^= mask[i + 1];
-        number = (number << 8) | aad[offset + i];
-    }
-    const uint64_t window = uint64_t{1} << (numberLength * 8);
-    number |= space.expected & ~(window - 1);
-    if (number + window / 2 <= space.expected && number + window <= MaximumOffset)
-        number += window;
-    else if (number > space.expected + window / 2 && number >= window)
-        number -= window;
-    if (number > MaximumOffset)
+    std::vector<uint8_t> aad;
+    uint64_t number;
+    if (!QuicDetail::decodeNumber(bytes, offset, first, mask, space.expected, aad, number))
         return true;
     std::vector<uint8_t> plain;
     auto open = [&](const Protection& protection)
@@ -168,8 +144,7 @@ bool Http3Flow::packet(const Packet& packet)
         if (!protection.aead)
             return false;
         auto nonce = protection.iv;
-        for (size_t i = 0; i < 8; ++i)
-            nonce[11 - i] ^= static_cast<uint8_t>(number >> (8 * i));
+        TlsDetail::applySequence(nonce, number);
         return protection.aead.open(nonce, aad, Bytes(bytes).subspan(aad.size()), plain);
     };
     const bool phase = (first & 4) != 0;
@@ -180,8 +155,8 @@ bool Http3Flow::packet(const Packet& packet)
         valid = open(space.previous);
     else
     {
-        const auto secret = TlsDetail::expandLabel(cipher_ == 0x1302, space.current.secret,
-            version_ == 1 ? "quic ku" : "quicv2 ku", space.current.secret.size());
+        const auto secret = TlsDetail::expandLabel(cipher_ == TlsDetail::Aes256Gcm, space.current.secret,
+            QuicDetail::label(version_, "ku"), space.current.secret.size());
         auto next = protect(secret, false);
         if ((valid = open(next)))
         {
@@ -214,7 +189,8 @@ bool Http3Flow::packet(const Packet& packet)
     }
     else
     {
-        space.received <<= static_cast<size_t>(std::min<uint64_t>(number + 1 - space.expected, 4096));
+        space.received <<= static_cast<size_t>(std::min<uint64_t>(number + 1 - space.expected,
+            space.received.size()));
         space.received.set(0);
         space.expected = number + 1;
     }
@@ -251,7 +227,7 @@ void Http3Flow::feed(Bytes datagram, bool client, size_t cidLength, int64_t time
             datagram = datagram.subspan(bytes.size());
             if (header->initial() || header->retry())
                 continue;
-            epoch = header->type == (version_ == 1 ? 2 : 3) ? Epoch::Handshake : Epoch::Early;
+            epoch = header->handshake() ? Epoch::Handshake : Epoch::Early;
             if (epoch == Epoch::Early && !client)
                 continue;
             numberOffset = header->numberOffset;
@@ -409,9 +385,17 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
 {
     size_t offset = 0, count = 0;
     auto read = [&](uint64_t& value) { return quicInteger(bytes, offset, value); };
+    auto openStream = [&](uint64_t id) -> Stream*
+    {
+        auto& streams = sides_[direction].streams;
+        if (streams.size() < MaximumStreams)
+            return &streams[id];
+        const auto found = streams.find(id);
+        return found == streams.end() ? nullptr : &found->second;
+    };
     while (offset < bytes.size() && !done_)
     {
-        uint64_t type{}, a{}, b{}, c{}, d{};
+        uint64_t type{}, a{}, b{}, c{};
         if (++count > 8192 || !read(type))
             return false;
         if (epoch == Epoch::Handshake && type != 0 && type != 1 && type != 2 && type != 3 && type != 6 && type != 0x1c)
@@ -423,16 +407,7 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
             continue;
         if (type == 2 || type == 3)
         {
-            if (!read(a) || !read(b) || !read(c) || !read(d) || c > 256 || d > a)
-                return false;
-            a -= d;
-            for (uint64_t i = 0; i < c; ++i)
-            {
-                if (!read(b) || !read(d) || b + 2 > a || d > a - b - 2)
-                    return false;
-                a -= b + 2 + d;
-            }
-            if (type == 3 && (!read(a) || !read(b) || !read(c)))
+            if (!QuicDetail::readAck(bytes, offset, type == 3))
                 return false;
         }
         else if (type == 6)
@@ -453,21 +428,20 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
                 return false;
             if (c > bytes.size() - offset || ((a & 2) && static_cast<int>(a & 1) != direction) || (a & 3) == 1)
                 return false;
-            auto& streams = sides_[direction].streams;
             if (retired(a))
             {
                 offset += static_cast<size_t>(c);
                 continue;
             }
-            if (!streams.contains(a) && streams.size() >= MaximumStreams)
+            auto* stream = openStream(a);
+            if (!stream)
                 return false;
-            auto& stream = streams[a];
-            if (!stream.firstUs)
-                stream.firstUs = timestampUs;
+            if (!stream->firstUs)
+                stream->firstUs = timestampUs;
             if (epoch == Epoch::Early && b == 0 && c)
-                stream.early = true;
-            stream.lastUs = timestampUs;
-            if (!reassemble(stream, b, bytes.subspan(offset, static_cast<size_t>(c)), (type & 1) != 0))
+                stream->early = true;
+            stream->lastUs = timestampUs;
+            if (!reassemble(*stream, b, bytes.subspan(offset, static_cast<size_t>(c)), (type & 1) != 0))
                 return false;
             offset += static_cast<size_t>(c);
         }
@@ -479,17 +453,16 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
             {
                 if (retired(a))
                     continue;
-                auto& streams = sides_[direction].streams;
-                if (!streams.contains(a) && streams.size() >= MaximumStreams)
+                auto* stream = openStream(a);
+                if (!stream)
                     return false;
-                auto& stream = streams[a];
-                if (c < stream.highest || (stream.finalSize && *stream.finalSize != c))
+                if (c < stream->highest || (stream->finalSize && *stream->finalSize != c))
                     return false;
-                stream.ended = true;
-                stream.finalSize = c;
-                stream.buffer.clear();
-                stream.fragments.clear();
-                end(stream.pushKey.value_or(a), direction, timestampUs,
+                stream->ended = true;
+                stream->finalSize = c;
+                stream->buffer.clear();
+                stream->fragments.clear();
+                end(stream->pushKey.value_or(a), direction, timestampUs,
                     "The QUIC stream was reset (error " + std::to_string(b) + ").");
                 if (a & 2)
                     retire(a);
@@ -509,7 +482,7 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
             if (!read(a) || !read(b) || b > a || offset == bytes.size())
                 return false;
             const size_t length = bytes[offset++];
-            if (!length || length > 20 || length + 16 > bytes.size() - offset)
+            if (!length || length > QuicMaxConnectionIdLength || length + 16 > bytes.size() - offset)
                 return false;
             const std::pair id{std::string(reinterpret_cast<const char*>(bytes.data() + offset), length),
                 direction == 1};

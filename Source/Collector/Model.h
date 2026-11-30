@@ -82,15 +82,30 @@ inline constexpr uint8_t TlsRecordChangeCipherSpec = 20;
 inline constexpr uint8_t TlsRecordAlert = 21;
 inline constexpr uint8_t TlsRecordHandshake = 22;
 inline constexpr uint8_t TlsRecordApplicationData = 23;
+using TlsRandom = std::array<uint8_t, 32>;
+inline constexpr size_t TlsHelloPrefixBytes = sizeof(uint16_t) + TlsRandom{}.size();
 inline constexpr size_t TlsRecordHeaderBytes = 5;
 inline constexpr size_t TlsHandshakeHeaderBytes = 4;
+inline constexpr size_t DtlsRecordHeaderBytes = 13;
+inline constexpr size_t DtlsHandshakeHeaderBytes = 12;
 inline constexpr size_t TlsMaximumRecordBytes = 18432;
 inline constexpr size_t TlsMaximumHandshakeBytes = 131072;
+inline constexpr size_t TlsMaximumHandshakeBufferBytes = TlsMaximumHandshakeBytes + TlsHandshakeHeaderBytes;
 inline constexpr uint32_t QuicVersion1 = 1;
 inline constexpr uint32_t QuicVersion2 = 0x6b3343cf;
 inline constexpr size_t QuicMaxConnectionIdLength = 20;
 inline constexpr uint64_t Fnv1a64OffsetBasis = 14695981039346656037ULL;
 inline constexpr uint64_t Fnv1a64Prime = 1099511628211ULL;
+
+constexpr bool isLegacyDtlsVersion(uint16_t version)
+{
+    return version == Dtls10Version || version == Dtls12Version;
+}
+
+constexpr bool isTlsRecordType(uint8_t type)
+{
+    return type >= TlsRecordChangeCipherSpec && type <= TlsRecordApplicationData;
+}
 
 struct Endpoint
 {

@@ -27,7 +27,7 @@ void KeyLog::ingest(std::string_view line)
         label != "CLIENT_TRAFFIC_SECRET_0" && label != "SERVER_TRAFFIC_SECRET_0")
         return;
     std::vector<uint8_t> random, secret;
-    if (!unhex(line.substr(first + 1, second - first - 1), random) || random.size() != 32 ||
+    if (!unhex(line.substr(first + 1, second - first - 1), random) || random.size() != TlsRandom{}.size() ||
         !unhex(line.substr(second + 1), secret) || secret.size() > 96)
         return;
     const std::string key(random.begin(), random.end());

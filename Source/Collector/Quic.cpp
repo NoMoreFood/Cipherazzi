@@ -1,5 +1,4 @@
 #include "Quic.h"
-#include "TlsDecrypt.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -20,6 +19,55 @@ bool quicInteger(Bytes bytes, size_t& offset, uint64_t& value)
         value = (value << 8) | bytes[offset++];
     return true;
 }
+
+void headerMask(BCRYPT_KEY_HANDLE key, const uint8_t* sample, uint8_t* mask)
+{
+    ULONG written{};
+    if (BCryptEncrypt(key, const_cast<PUCHAR>(sample), SampleBytes, nullptr, nullptr, 0,
+        mask, SampleBytes, &written, 0) < 0)
+        throw std::runtime_error("QUIC header protection failed");
+}
+
+bool decodeNumber(Bytes packet, size_t offset, uint8_t first, Bytes mask, uint64_t expected,
+    std::vector<uint8_t>& aad, uint64_t& number)
+{
+    const size_t length = (first & 3) + 1;
+    aad.assign(packet.begin(), packet.begin() + offset + length);
+    aad[0] = first;
+    number = 0;
+    for (size_t i = 0; i < length; ++i)
+    {
+        aad[offset + i] ^= mask[i + 1];
+        number = (number << 8) | aad[offset + i];
+    }
+
+    // Reconstruct packet numbers independently per direction, including out-of-order packets.
+    const uint64_t window = uint64_t{1} << (length * 8);
+    number |= expected & ~(window - 1);
+    if (number + window / 2 <= expected && number + window <= MaximumOffset)
+        number += window;
+    else if (number > expected + window / 2 && number >= window)
+        number -= window;
+    return number <= MaximumOffset;
+}
+
+bool readAck(Bytes bytes, size_t& offset, uint64_t type)
+{
+    auto read = [&](uint64_t& value) { return quicInteger(bytes, offset, value); };
+    uint64_t largest, delay, ranges, length;
+    if (!read(largest) || !read(delay) || !read(ranges) || !read(length) || ranges > 256 || length > largest)
+        return false;
+    auto lowest = largest - length;
+    for (uint64_t i = 0; i < ranges; ++i)
+    {
+        uint64_t gap;
+        if (!read(gap) || !read(length) || gap + 2 > lowest || length > lowest - gap - 2)
+            return false;
+        lowest -= gap + 2 + length;
+    }
+    uint64_t counter;
+    return type != QuicFrame::AckEcn || (read(counter) && read(counter) && read(counter));
+}
 }
 using namespace QuicDetail;
 
@@ -29,17 +77,17 @@ std::optional<QuicHeader> quicHeader(Bytes bytes)
         return {};
     QuicHeader header;
     header.version = be32(bytes, 1);
-    if (header.version != 1 && header.version != 0x6b3343cf)
+    if (header.version != QuicVersion1 && header.version != QuicVersion2)
         return {};
     header.type = (bytes[0] >> 4) & 3;
     size_t offset = 6;
     const size_t destinationLength = bytes[5];
-    if (destinationLength > 20 || destinationLength >= bytes.size() - offset)
+    if (destinationLength > QuicMaxConnectionIdLength || destinationLength >= bytes.size() - offset)
         return {};
     header.destinationId = bytes.subspan(offset, destinationLength);
     offset += destinationLength;
     const size_t sourceLength = bytes[offset++];
-    if (sourceLength > 20 || sourceLength > bytes.size() - offset)
+    if (sourceLength > QuicMaxConnectionIdLength || sourceLength > bytes.size() - offset)
         return {};
     header.sourceId = bytes.subspan(offset, sourceLength);
     offset += sourceLength;
@@ -57,7 +105,7 @@ std::optional<QuicHeader> quicHeader(Bytes bytes)
             return {};
         offset += static_cast<size_t>(length);
     }
-    if (!quicInteger(bytes, offset, length) || length < 20 || length > bytes.size() - offset)
+    if (!quicInteger(bytes, offset, length) || length < MinimumProtectedBytes || length > bytes.size() - offset)
         return {};
     header.numberOffset = offset;
     header.packet = bytes.first(offset + static_cast<size_t>(length));
@@ -79,26 +127,19 @@ void QuicConnection::derive(Bytes destinationId)
         {0x38,0x76,0x2c,0xf7,0xf5,0x59,0x34,0xb3,0x4d,0x17,0x9a,0xe6,0xa4,0xc8,0x0c,0xad,0xcc,0xbb,0x7f,0x0a},
         {0x0d,0xed,0xe3,0xde,0xf7,0x00,0xa6,0xdb,0x81,0x93,0x81,0xbe,0x6e,0x26,0x9d,0xcb,0xf9,0xbd,0x2e,0xd9}
     };
-    const auto secret = TlsDetail::hmac(false, salts[version_ != 1], destinationId);
-    const auto prefix = version_ == 1 ? "quic " : "quicv2 ";
+    const auto secret = TlsDetail::hmac(false, salts[version_ != QuicVersion1], destinationId);
     for (size_t side = 0; side < 2; ++side)
     {
         auto& direction = directions_[side];
         const auto initial = TlsDetail::expandLabel(false, secret, side == 0 ? "client in" : "server in", 32);
-        const auto key = TlsDetail::expandLabel(false, initial, std::string(prefix) + "key", 16);
-        const auto protection = TlsDetail::expandLabel(false, initial, std::string(prefix) + "hp", 16);
-        const auto iv = TlsDetail::expandLabel(false, initial, std::string(prefix) + "iv", 12);
+        const auto key = TlsDetail::expandLabel(false, initial, QuicDetail::label(version_, "key"), 16);
+        const auto protection = TlsDetail::expandLabel(false, initial, QuicDetail::label(version_, "hp"), 16);
+        const auto iv = TlsDetail::expandLabel(false, initial, QuicDetail::label(version_, "iv"), 12);
         std::copy_n(iv.begin(), direction.iv.size(), direction.iv.begin());
-        BCRYPT_KEY_HANDLE handle = nullptr;
-        if (BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &handle, nullptr, 0,
-            const_cast<PUCHAR>(key.data()), 16, 0) < 0)
-            throw std::runtime_error("QUIC Initial cipher initialization failed");
-        direction.key.reset(handle);
-        handle = nullptr;
-        if (BCryptGenerateSymmetricKey(BCRYPT_AES_ECB_ALG_HANDLE, &handle, nullptr, 0,
-            const_cast<PUCHAR>(protection.data()), 16, 0) < 0)
-            throw std::runtime_error("QUIC header protection initialization failed");
-        direction.protection.reset(handle);
+        direction.key = TlsDetail::makeKey(BCRYPT_AES_GCM_ALG_HANDLE, key,
+            "QUIC Initial cipher initialization failed");
+        direction.protection = TlsDetail::makeKey(BCRYPT_AES_ECB_ALG_HANDLE, protection,
+            "QUIC header protection initialization failed");
     }
 }
 
@@ -118,12 +159,8 @@ bool QuicConnection::retry(const QuicHeader& header)
         {0x46,0x15,0x99,0xd3,0x5d,0x63,0x2b,0xf2,0x23,0x98,0x25,0xbb},
         {0xd8,0x69,0x69,0xbc,0x2d,0x7c,0x6d,0x99,0x90,0xef,0xb0,0x4a}
     };
-    const size_t index = version_ != 1;
-    BCRYPT_KEY_HANDLE handle = nullptr;
-    if (BCryptGenerateSymmetricKey(BCRYPT_AES_GCM_ALG_HANDLE, &handle, nullptr, 0,
-        const_cast<PUCHAR>(keys[index]), 16, 0) < 0)
-        throw std::runtime_error("QUIC Retry cipher initialization failed");
-    Key key(handle);
+    const size_t index = version_ != QuicVersion1;
+    auto key = TlsDetail::makeKey(BCRYPT_AES_GCM_ALG_HANDLE, keys[index], "QUIC Retry cipher initialization failed");
     std::vector<uint8_t> aad{static_cast<uint8_t>(originalId_.size())};
     aad.insert(aad.end(), originalId_.begin(), originalId_.end());
     aad.insert(aad.end(), header.packet.begin(), header.packet.end() - 16);
@@ -157,39 +194,22 @@ bool QuicConnection::feed(const QuicHeader& header, bool client, const TlsStream
 {
     auto& direction = directions_[client ? 0 : 1];
     const auto packet = header.packet;
-    if (header.version != version_ || !header.initial() || header.numberOffset + 20 > packet.size())
+    if (header.version != version_ || !header.initial() ||
+        header.numberOffset + MinimumProtectedBytes > packet.size())
         return false;
-    std::array<uint8_t, 16> mask{};
+    std::array<uint8_t, SampleBytes> mask{};
     ULONG written = 0;
-    if (BCryptEncrypt(direction.protection.get(), const_cast<PUCHAR>(packet.data() + header.numberOffset + 4),
-        16, nullptr, nullptr, 0, mask.data(), 16, &written, 0) < 0)
-        throw std::runtime_error("QUIC header protection failed");
+    headerMask(direction.protection.get(), packet.data() + header.numberOffset + NumberBytes, mask.data());
     const auto first = static_cast<uint8_t>(packet[0] ^ (mask[0] & 15));
     if (first & 12)
         return false;
-    const size_t numberLength = (first & 3) + 1;
-    const size_t payloadOffset = header.numberOffset + numberLength;
-    std::vector<uint8_t> aad(packet.begin(), packet.begin() + payloadOffset);
-    aad[0] = first;
-    uint64_t number = 0;
-    for (size_t i = 0; i < numberLength; ++i)
-    {
-        aad[header.numberOffset + i] ^= mask[i + 1];
-        number = (number << 8) | aad[header.numberOffset + i];
-    }
-
-    // Reconstruct packet numbers independently per direction, including out-of-order packets.
-    const uint64_t window = 1ULL << (numberLength * 8);
-    number |= direction.expected & ~(window - 1);
-    if (number + window / 2 <= direction.expected && number + window < (1ULL << 62))
-        number += window;
-    else if (number > direction.expected + window / 2 && number >= window)
-        number -= window;
-    if (number >= (1ULL << 62))
+    std::vector<uint8_t> aad;
+    uint64_t number;
+    if (!decodeNumber(packet, header.numberOffset, first, mask, direction.expected, aad, number))
         return false;
+    const auto payloadOffset = aad.size();
     auto nonce = direction.iv;
-    for (size_t i = 0; i < 8; ++i)
-        nonce[nonce.size() - 1 - i] ^= static_cast<uint8_t>(number >> (i * 8));
+    TlsDetail::applySequence(nonce, number);
     const auto encrypted = packet.subspan(payloadOffset, packet.size() - payloadOffset - 16);
     std::vector<uint8_t> plain(encrypted.size());
     BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
@@ -210,39 +230,25 @@ bool QuicConnection::feed(const QuicHeader& header, bool client, const TlsStream
 
 bool QuicConnection::frames(Bytes bytes, Direction& direction, const TlsStream::Sink& sink)
 {
+    using namespace QuicFrame;
     size_t offset = 0, frames = 0;
     while (offset < bytes.size())
     {
-        uint64_t type = 0, a = 0, b = 0, c = 0, d = 0;
-        if (++frames > 8192 || !quicInteger(bytes, offset, type))
+        uint64_t type = 0, a = 0, b = 0, c = 0;
+        if (++frames > MaximumFramesPerPacket || !quicInteger(bytes, offset, type))
             return false;
-        if (type == 0 || type == 1)
+        if (isProbeOrPadding(type))
             continue;
-        if (type == 2 || type == 3)
+        if (isAck(type))
         {
-            if (!quicInteger(bytes, offset, a) || !quicInteger(bytes, offset, b) ||
-                !quicInteger(bytes, offset, c) || !quicInteger(bytes, offset, d) || c > 256 || d > a)
-                return false;
-            a -= d;
-            for (uint64_t i = 0; i < c; ++i)
-            {
-                if (!quicInteger(bytes, offset, b) || !quicInteger(bytes, offset, d) || b + 2 > a)
-                    return false;
-                a -= b + 2;
-                if (d > a)
-                    return false;
-                a -= d;
-            }
-            if (type == 3 && (!quicInteger(bytes, offset, a) || !quicInteger(bytes, offset, b) ||
-                !quicInteger(bytes, offset, c)))
+            if (!QuicDetail::readAck(bytes, offset, type))
                 return false;
         }
-        else if (type == 6)
+        else if (type == CryptoData)
         {
             if (!quicInteger(bytes, offset, a) || !quicInteger(bytes, offset, b) || b > bytes.size() - offset)
                 return false;
-            constexpr uint64_t MaximumQuicCryptoBytes = TlsMaximumHandshakeBytes + TlsHandshakeHeaderBytes;
-            if (a > MaximumQuicCryptoBytes || b > MaximumQuicCryptoBytes - a)
+            if (a > TlsMaximumHandshakeBufferBytes || b > TlsMaximumHandshakeBufferBytes - a)
             {
                 limited_ = true;
                 return false;
@@ -270,7 +276,7 @@ bool QuicConnection::frames(Bytes bytes, Direction& direction, const TlsStream::
             }
             direction.consumed = contiguous;
         }
-        else if (type == 0x1c)
+        else if (type == TransportClose)
         {
             if (!quicInteger(bytes, offset, a) || !quicInteger(bytes, offset, b) ||
                 !quicInteger(bytes, offset, c) || c > bytes.size() - offset)
