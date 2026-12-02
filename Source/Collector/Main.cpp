@@ -256,6 +256,16 @@ void collect(const Options& options)
         storage.enqueue(std::move(observation), !options.replay.empty());
     }, options.limits);
     engine.httpSpy(plus.get());
+
+    // Drain queued ETW events before persisting final process ownership and loss counters.
+    auto stopSources = [&]
+    {
+        if (proxy) proxy->stop();
+        if (processes)
+            processes->stop();
+        telemetry.stop();
+        serviceProgress(ServicePhase::Stopping);
+    };
     try
     {
         if (!options.replay.empty())
@@ -318,24 +328,15 @@ void collect(const Options& options)
             }
         }
 
-        // Drain queued ETW events before persisting final process ownership and loss counters.
         serviceProgress(ServicePhase::Stopping);
-        if (proxy) proxy->stop();
-        if (processes)
-            processes->stop();
-        telemetry.stop();
-        serviceProgress(ServicePhase::Stopping);
+        stopSources();
         storage.finish();
     }
     catch (const std::exception& error)
     {
         serviceProgress(ServicePhase::Stopping);
         engine.expire(nowUs(), true);
-        if (proxy) proxy->stop();
-        if (processes)
-            processes->stop();
-        telemetry.stop();
-        serviceProgress(ServicePhase::Stopping);
+        stopSources();
         storage.finish(std::string("failed: ") + error.what());
         throw;
     }

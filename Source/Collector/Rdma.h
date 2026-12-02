@@ -10,7 +10,7 @@ class SmbDirectStream
 {
 public:
     using Sink = std::function<bool(const Json&)>;
-    bool feed(Bytes message, const Sink& sink);
+    [[nodiscard]] bool feed(Bytes message, const Sink& sink);
     size_t memory() const { return buffer_.capacity(); }
     bool limited() const { return limited_; }
     bool finished() const { return finished_; }
@@ -24,7 +24,7 @@ private:
 class IwarpStream
 {
 public:
-    bool feed(Bytes bytes, const SmbDirectStream::Sink& sink);
+    [[nodiscard]] bool feed(Bytes bytes, const SmbDirectStream::Sink& sink);
     void configurePeer(uint8_t flags);
     std::optional<uint8_t> flags() const { return flags_; }
     size_t memory() const
@@ -49,8 +49,8 @@ class RoceConnections
 public:
     using Sink = std::function<void(Observation)>;
     explicit RoceConnections(Counters& counters) : counters_(counters) {}
-    bool feed(Bytes bytes, bool ethernet, int64_t timestampUs, uint64_t& nextId, size_t budget, size_t limit,
-        const Sink& sink);
+    [[nodiscard]] bool feed(Bytes bytes, bool ethernet, int64_t timestampUs,
+        uint64_t& nextId, size_t budget, size_t limit, const Sink& sink);
     void expire(int64_t timestampUs, bool all, int64_t idleUs, const Sink& sink);
     size_t memory() const { return bytes_; }
     size_t count() const { return connections_.size(); }
@@ -130,9 +130,9 @@ private:
     };
     struct Owner { Connection* connection; int direction; };
     using Connections = std::unordered_map<Key, std::unique_ptr<Connection>, Hash>;
-    bool decode(Bytes bytes, bool ethernet, Packet& packet, bool& valid);
-    bool index(Connection& connection, int receiver, const Sink& sink);
-    bool update(Connection& connection, const Json& fields, size_t budget, const Sink& sink);
+    [[nodiscard]] bool decode(Bytes bytes, bool ethernet, Packet& packet, bool& valid);
+    [[nodiscard]] bool index(Connection& connection, int receiver, const Sink& sink);
+    [[nodiscard]] bool update(Connection& connection, const Json& fields, size_t budget, const Sink& sink);
     void stopStreams(Connection& connection, size_t before, const char* reason, const Sink& sink);
     void remove(Connections::iterator found, std::string_view reason, const Sink& sink);
     static size_t pathHash(const Path& path);

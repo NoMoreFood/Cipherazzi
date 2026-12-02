@@ -9,7 +9,7 @@ namespace Cipherazzi
 void IpsecConnections::publish(const Key& key, Flow& flow, const std::function<void(Observation)>& sink)
 {
     auto evidence = std::make_shared<ProtocolEvidence>();
-    evidence->fields = {{"ipsec_protocol", key.protocol == 50 ? "ESP" : "AH"},
+    evidence->fields = {{"ipsec_protocol", key.protocol == IpProtocolEsp ? "ESP" : "AH"},
         {"ipsec_spi", key.spi}, {"ipsec_last_sequence", flow.sequence}, {"ipsec_packets", flow.packets},
         {"ipsec_udp_encapsulation", flow.observation.udp},
         {"ipsec_visibility", "Packet headers only; algorithms and authenticity are not established"}};
@@ -40,7 +40,7 @@ void IpsecConnections::feed(const TransportPacket& packet, int64_t time, uint64_
         row.source = packet.source;
         row.loopback = packet.loopback;
         row.destination = packet.destination;
-        row.udp = packet.protocol == 17 && packet.ipsecProtocol == 50;
+        row.udp = packet.protocol == IpProtocolUdp && packet.ipsecProtocol == IpProtocolEsp;
         flow.packets = 1;
         flow.sequence = packet.ipsecSequence;
         publish(key, flow, sink);

@@ -10,7 +10,7 @@ class IpFragments
 {
 public:
     explicit IpFragments(Counters& counters) : counters_(counters) {}
-    bool feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t budget, size_t limit,
+    [[nodiscard]] bool feed(Bytes packet, int64_t timestampUs, size_t budget, size_t limit,
         std::vector<uint8_t>& assembled);
     void expire(int64_t timestampUs, bool all);
     size_t memory() const { return bytes_; }
@@ -54,7 +54,7 @@ class DtlsStream
 {
 public:
     static bool recognizes(Bytes bytes);
-    bool feed(Bytes bytes, const TlsStream::Sink& sink);
+    [[nodiscard]] bool feed(Bytes bytes, const TlsStream::Sink& sink);
     size_t memory() const;
     bool limited() const { return limited_; }
     bool finished() const { return finished_; }
@@ -73,6 +73,6 @@ private:
     TlsStream tls_;
     bool limited_{}, finished_{};
     bool helloSeen_{};
-    bool flush(const TlsStream::Sink& sink);
+    [[nodiscard]] bool flush(const TlsStream::Sink& sink);
 };
 }

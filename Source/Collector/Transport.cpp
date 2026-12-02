@@ -37,10 +37,29 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
     size_t total = 0;
     uint8_t protocol = 0;
     bool offloadLength = false;
-    const auto family = packet[0] >> 4;
-    if (family == 4 && packet.size() >= 20)
+
+    // Both IP families use the same authentication header and capture bounds.
+    auto readAuthenticationHeader = [&]
     {
-        offset = (packet[0] & 15) * 4;
+        const auto available = std::min(total, packet.size());
+        if (offset + 12 > available)
+            return false;
+        const size_t length = (packet[offset + 1] + 2ULL) * 4;
+        if (length < 12 || offset + length > available || packet[offset + 2] || packet[offset + 3] ||
+            !be32(packet, offset + 4))
+            return false;
+        result.ipsecProtocol = IpProtocolAh;
+        result.ipsecSpi = be32(packet, offset + 4);
+        result.ipsecSequence = be32(packet, offset + 8);
+        protocol = packet[offset];
+        offset += length;
+        return true;
+    };
+
+    const auto family = packet[0] >> 4;
+    if (family == 4 && packet.size() >= Ipv4MinimumBytes)
+    {
+        offset = ipv4HeaderBytes(packet[0]);
         total = be16(packet, 2);
 
         // Packet Monitor exposes LSOv2 buffers before the NIC assigns their IP lengths.
@@ -49,12 +68,12 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
             total = packet.size();
             offloadLength = true;
         }
-        if (offset < 20 || offset > packet.size() || total < offset)
+        if (offset < Ipv4MinimumBytes || offset > packet.size() || total < offset)
         {
             ++counters.malformed;
             return {};
         }
-        if (be16(packet, 6) & 0x3fff)
+        if (be16(packet, 6) & Ipv4FragmentMask)
         {
             ++counters.fragments;
             return {};
@@ -63,44 +82,40 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         std::copy_n(packet.begin() + 12, 4, result.source.address.begin());
         std::copy_n(packet.begin() + 16, 4, result.destination.address.begin());
     }
-    else if (family == 6 && packet.size() >= 40)
+    else if (family == 6 && packet.size() >= Ipv6HeaderBytes)
     {
         result.source.family = result.destination.family = 6;
         std::copy_n(packet.begin() + 8, 16, result.source.address.begin());
         std::copy_n(packet.begin() + 24, 16, result.destination.address.begin());
-        total = 40ULL + be16(packet, 4);
-        offset = 40;
+        total = Ipv6HeaderBytes + be16(packet, 4);
+        offset = Ipv6HeaderBytes;
         protocol = packet[6];
 
         // Walk bounded IPv6 extension chains, accepting atomic fragments only.
-        for (int extension = 0; protocol != IpProtocolTcp && protocol != IpProtocolUdp && extension < 8; ++extension)
+        for (int extension = 0; extension < MaximumIpv6Extensions; ++extension)
         {
-            if (protocol != 0 && protocol != 43 && protocol != 60 && protocol != 44 && protocol != IpProtocolAh)
+            if (protocol != IpProtocolFragment && !isIpv6Extension(protocol))
                 break;
             if (offset + 8 > std::min(total, packet.size()))
             {
                 ++counters.malformed;
                 return {};
             }
-            if (protocol == 44 && (be16(packet, offset + 2) & 0xfff9))
+            if (protocol == IpProtocolFragment && (be16(packet, offset + 2) & Ipv6FragmentMask))
             {
                 ++counters.fragments;
                 return {};
             }
-            const size_t length = protocol == 44 ? 8 : protocol == IpProtocolAh ?
-                (packet[offset + 1] + 2ULL) * 4 : (packet[offset + 1] + 1ULL) * 8;
             if (protocol == IpProtocolAh)
             {
-                if (length < 12 || offset + length > std::min(total, packet.size()) ||
-                    packet[offset + 2] || packet[offset + 3] || !be32(packet, offset + 4))
+                if (!readAuthenticationHeader())
                 {
                     ++counters.malformed;
                     return {};
                 }
-                result.ipsecProtocol = IpProtocolAh;
-                result.ipsecSpi = be32(packet, offset + 4);
-                result.ipsecSequence = be32(packet, offset + 8);
+                continue;
             }
+            const size_t length = protocol == IpProtocolFragment ? Ipv6FragmentBytes : (packet[offset + 1] + 1ULL) * 8;
             protocol = packet[offset];
             offset += length;
         }
@@ -110,37 +125,22 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         ++counters.malformed;
         return {};
     }
-    if (protocol == 51)
+    if (protocol == IpProtocolAh && !readAuthenticationHeader())
     {
-        if (offset + 12 > std::min(total, packet.size()))
-        {
-            ++counters.malformed;
-            return {};
-        }
-        const size_t length = (packet[offset + 1] + 2ULL) * 4;
-        if (length < 12 || offset + length > std::min(total, packet.size()) ||
-            packet[offset + 2] || packet[offset + 3] || !be32(packet, offset + 4))
-        {
-            ++counters.malformed;
-            return {};
-        }
-        result.ipsecProtocol = 51;
-        result.ipsecSpi = be32(packet, offset + 4);
-        result.ipsecSequence = be32(packet, offset + 8);
-        protocol = packet[offset];
-        offset += length;
+        ++counters.malformed;
+        return {};
     }
-    if (protocol == 50 || (result.ipsecSpi && protocol != 6 && protocol != 17))
+    if (protocol == IpProtocolEsp || (result.ipsecSpi && !isTcpOrUdp(protocol)))
     {
-        if (offset > std::min(total, packet.size()) || (protocol == 50 &&
+        if (offset > std::min(total, packet.size()) || (protocol == IpProtocolEsp &&
             (offset + 10 > std::min(total, packet.size()) || !be32(packet, offset))))
         {
             ++counters.malformed;
             return {};
         }
-        if (protocol == 50)
+        if (protocol == IpProtocolEsp)
         {
-            result.ipsecProtocol = 50;
+            result.ipsecProtocol = IpProtocolEsp;
             result.ipsecSpi = be32(packet, offset);
             result.ipsecSequence = be32(packet, offset + 4);
         }
@@ -149,7 +149,7 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         if (total > packet.size()) ++counters.truncated;
         return result;
     }
-    if (protocol != 6 && protocol != 17)
+    if (!isTcpOrUdp(protocol))
     {
         ++counters.unsupported;
         return {};
@@ -160,7 +160,7 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
     if (result.truncated)
         ++counters.truncated;
     packet = packet.first(std::min(total, packet.size()));
-    if (protocol == 17)
+    if (protocol == IpProtocolUdp)
     {
         if (offloadLength || offset + 8 > packet.size())
         {
@@ -179,7 +179,7 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
                 ++counters.truncated;
             return {};
         }
-        result.protocol = 17;
+        result.protocol = IpProtocolUdp;
         result.source.port = be16(packet, offset);
         result.destination.port = be16(packet, offset + 2);
         result.payload = packet.subspan(offset + 8, length - 8);
@@ -277,7 +277,7 @@ bool TcpStream::feed(uint32_t sequence, Bytes bytes, const Sink& sink)
         pending_.push_back({sequence, {bytes.begin(), bytes.end()}});
         return true;
     }
-    const auto overlap = static_cast<uint32_t>(next_ - sequence);
+    const auto overlap = next_ - sequence;
     if (overlap >= bytes.size())
         return true;
     bytes = bytes.subspan(overlap);
@@ -295,7 +295,7 @@ bool TcpStream::feed(uint32_t sequence, Bytes bytes, const Sink& sink)
         distance = std::bit_cast<int32_t>(found->sequence - next_);
         if (distance > 0)
             break;
-        const auto skipped = static_cast<uint32_t>(next_ - found->sequence);
+        const auto skipped = next_ - found->sequence;
         if (skipped < found->bytes.size())
         {
             const Bytes remaining = Bytes(found->bytes).subspan(skipped);

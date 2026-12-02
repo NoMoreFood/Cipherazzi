@@ -44,7 +44,7 @@ namespace VpnDetail
 {
 bool nonzero(Bytes value)
 {
-    return std::any_of(value.begin(), value.end(), [](uint8_t byte) { return byte != 0; });
+    return std::ranges::any_of(value, [](uint8_t byte) { return byte != 0; });
 }
 
 // WireGuard handshake headers identify a fixed suite; encrypted fields and MACs remain unverified.
@@ -334,7 +334,7 @@ std::optional<VpnPacket> ikeV1(Bytes bytes, bool marker)
                         return {};
 
                     // Compare transform attributes by value, independent of order and short variable encoding.
-                    std::sort(normalizedAttributes.begin(), normalizedAttributes.end());
+                    std::ranges::sort(normalizedAttributes);
                     std::vector<uint8_t> normalizedBytes;
                     for (const auto& [number, value] : normalizedAttributes)
                     {
@@ -456,7 +456,7 @@ std::optional<VpnPacket> openVpn(Bytes bytes)
     packet.protocol = Observation::Protocol::OpenVpn;
     packet.client = opcode != 8;
     packet.tls = bytes.subspan(offset);
-    if (opcode == 4 && packet.tls.size() >= 6 && packet.tls[0] == 22 && packet.tls[5] == 2)
+    if (opcode == 4 && packet.startsHandshake() && packet.tls[TlsRecordHeaderBytes] == 2)
         packet.client = false;
     packet.fields = {{"openvpn_opcode", opcode}, {"openvpn_key_id", bytes[0] & 7},
         {"openvpn_session_id", hex(bytes.subspan(1, 8))}, {"openvpn_packet_id", packet.packetId},

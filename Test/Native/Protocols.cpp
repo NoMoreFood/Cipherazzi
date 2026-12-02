@@ -458,15 +458,31 @@ void protocolCoverage()
     const auto udp = ipTransport(binary, false, true, true, 22222);
     Counters udpHealth;
     std::vector<Observation> datagrams;
+    int64_t endedUs{};
     Engine datagram(udpHealth, [&](Observation observation)
     {
-        if (!observation.lifecycleOnly)
+        if (observation.lifecycleOnly)
+            endedUs = observation.endedUs;
+        else
             datagrams.push_back(std::move(observation));
     }, {.raw = true});
     datagram.packet(udp, PacketKind::Ip, 1);
-    datagram.expire(1000000, true);
+    datagram.packet(udp, PacketKind::Ip, DefaultFlowIdleUs);
+    datagram.expire(DefaultFlowIdleUs + MicrosecondsPerSecond);
+    require(udpHealth.activeFlows == 1 && !endedUs, "A full UDP sample stopped tracking activity");
+    datagram.expire(DefaultFlowIdleUs + MicrosecondsPerSecond, true);
     require(datagrams.size() == 1 && datagrams[0].udp && datagrams[0].raw.sampleBytes == 8192 &&
-        udpHealth.bufferedBytes == 0 && udpHealth.activeFlows == 0, "Unknown UDP sampling or expiration failed");
+        endedUs == DefaultFlowIdleUs && udpHealth.bufferedBytes == 0 && udpHealth.activeFlows == 0,
+        "Unknown UDP sampling or expiration failed");
+
+    // Completing the first direction must leave a partial reply eligible for classification at expiry.
+    const auto next = 2 * DefaultFlowIdleUs;
+    datagram.packet(ipTransport(plaintext, false, true, true, 22222), PacketKind::Ip, next);
+    datagram.packet(ipTransport(Bytes(binary).first(4096), false, true, false, 22222), PacketKind::Ip, next + 1);
+    datagram.expire(next + 2, true);
+    require(datagrams.size() == 2 && datagrams.back().raw.direction == 1 &&
+        datagrams.back().raw.sampleBytes == 4096 && !udpHealth.bufferedBytes,
+        "A completed UDP sample suppressed partial evidence from the other direction");
     Counters limitedHealth;
     Engine limited(limitedHealth, [](Observation) {}, {.bytes = 1, .raw = true});
     limited.packet(udp, PacketKind::Ip, 1);

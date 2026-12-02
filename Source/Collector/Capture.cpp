@@ -187,7 +187,7 @@ public:
         require(initialize(0x00010000, nullptr, &handle), "Packet Monitor initialization");
     }
 
-    std::vector<Source> sources(int kind)
+    std::vector<Source> sources(int kind) const
     {
         SIZE_T needed = 0;
         auto result = enumerate(handle, kind, FALSE, 0, &needed, nullptr);
@@ -242,7 +242,6 @@ struct Capture::Impl
     std::unique_ptr<LoopbackCapture> loopback;
     std::unordered_set<uint32_t> attached;
     PacketQueue queue;
-    std::atomic<bool> stopping{};
     std::atomic<bool> active{};
     std::atomic<DWORD> fatal{};
     std::atomic<uint32_t> missedRead{};
@@ -256,7 +255,8 @@ struct Capture::Impl
     Impl(Engine& target, Counters& stats, const std::vector<uint32_t>& sources, CaptureMode mode) :
         engine(target), counters(stats), requested(sources), network(mode != CaptureMode::Loopback),
         sameHost(mode != CaptureMode::Network),
-        queue(65536, 8 * 1024 * 1024, sameHost ? LoopbackCaptureLimit : PacketMonitorCaptureLimit) {}
+        queue(PacketQueue::DefaultPackets, PacketQueue::DefaultBytes,
+            sameHost ? LoopbackCaptureLimit : PacketMonitorCaptureLimit) {}
     ~Impl()
     {
         stop();
@@ -418,7 +418,7 @@ struct Capture::Impl
                     const auto packet = queue.take(std::chrono::seconds(1));
                     if (!packet)
                     {
-                        if (stopping.load())
+                        if (queue.drained())
                             break;
                         engine.expire(nowUs());
                         continue;
@@ -477,8 +477,7 @@ struct Capture::Impl
         }
         if (worker.joinable())
         {
-            stopping.store(true);
-            queue.wake();
+            queue.finish();
             worker.join();
         }
     }
@@ -605,7 +604,7 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
             buffer.resize(length - 12);
             const size_t prefix = newSection ? 4 : 0;
             if (newSection)
-                std::copy(trailer.begin(), trailer.end(), buffer.begin());
+                std::ranges::copy(trailer, buffer.begin());
             file.read(reinterpret_cast<char*>(buffer.data() + prefix), buffer.size() - prefix);
         }
         else
@@ -729,6 +728,11 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
         if (offset > 0 && micros > uint64_t(INT64_MAX - offset))
             throw std::runtime_error("PCAPNG timestamp is out of range");
         const auto timestamp = static_cast<int64_t>(micros) + offset;
+
+        // Keep replay within the journal's calendar range, including headroom for flow expiry and time deltas.
+        constexpr int64_t MinimumTimestampUs = -62135596800000000LL;
+        if (timestamp < MinimumTimestampUs || timestamp > MaximumTimestampUs)
+            throw std::runtime_error("PCAPNG timestamp is out of range");
         if (interface.link != LinkTypeEthernet && interface.link != LinkTypeRaw &&
             interface.link != LinkTypeIpv4 && interface.link != LinkTypeIpv6)
             throw std::runtime_error("PCAPNG requires Ethernet, raw IPv4, or raw IPv6 packets");

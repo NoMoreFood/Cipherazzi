@@ -11,16 +11,9 @@ size_t IpFragments::Datagram::memory() const
     return result;
 }
 
-bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t budget, size_t limit,
+bool IpFragments::feed(Bytes packet, int64_t timestampUs, size_t budget, size_t limit,
     std::vector<uint8_t>& assembled)
 {
-    // Leave ordinary packets on the allocation-free decoder path.
-    if (ethernet)
-    {
-        const auto type = stripEthernet(packet);
-        if (!type || (*type != 0x0800 && *type != 0x86dd))
-            return false;
-    }
     if (packet.empty())
         return false;
     Key key;
@@ -30,12 +23,12 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
     const bool ipv6 = (packet[0] >> 4) == 6;
     if ((packet[0] >> 4) == 4)
     {
-        if (packet.size() < 20 || !(be16(packet, 6) & 0x3fff))
+        if (packet.size() < Ipv4MinimumBytes || !(be16(packet, 6) & Ipv4FragmentMask))
             return false;
-        header = (packet[0] & 15) * 4ULL;
+        header = ipv4HeaderBytes(packet[0]);
         total = be16(packet, 2);
-        offset = (be16(packet, 6) & 0x1fff) * 8ULL;
-        more = (be16(packet, 6) & 0x2000) != 0;
+        offset = (be16(packet, 6) & Ipv4OffsetMask) * 8ULL;
+        more = (be16(packet, 6) & Ipv4MoreFragments) != 0;
         protocol = key.protocol = packet[9];
         key.id = be16(packet, 4);
         std::copy_n(packet.begin() + 12, 4, key.addresses.a.address.begin());
@@ -43,42 +36,40 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
     }
     else if (ipv6)
     {
-        if (packet.size() < 40)
+        if (packet.size() < Ipv6HeaderBytes)
             return false;
-        total = 40ULL + be16(packet, 4);
+        total = Ipv6HeaderBytes + be16(packet, 4);
         protocol = packet[6];
-        header = 40;
+        header = Ipv6HeaderBytes;
         previous = 6;
-        for (int extension = 0; protocol != 44 && extension < 8; ++extension)
+        for (int extension = 0; protocol != IpProtocolFragment && extension < MaximumIpv6Extensions; ++extension)
         {
-            if (protocol != 0 && protocol != 43 && protocol != 60 && protocol != 51)
+            if (!isIpv6Extension(protocol) || header + 8 > std::min(total, packet.size()))
                 return false;
-            if (header + 8 > std::min(total, packet.size()))
-                return false;
-            const auto length = protocol == 51 ? (packet[header + 1] + 2ULL) * 4 :
+            const auto length = protocol == IpProtocolAh ? (packet[header + 1] + 2ULL) * 4 :
                 (packet[header + 1] + 1ULL) * 8;
             previous = header;
             protocol = packet[header];
             header += length;
         }
-        if (protocol != 44 || header + 8 > std::min(total, packet.size()))
+        if (protocol != IpProtocolFragment || header + Ipv6FragmentBytes > std::min(total, packet.size()))
             return false;
         const auto flags = be16(packet, header + 2);
-        if (!(flags & 0xfff9))
+        if (!(flags & Ipv6FragmentMask))
             return false;
-        offset = flags & 0xfff8;
-        more = (flags & 1) != 0;
+        offset = flags & Ipv6OffsetMask;
+        more = (flags & Ipv6MoreFragments) != 0;
         protocol = packet[header];
         key.id = be32(packet, header + 4);
         key.addresses.a.family = key.addresses.b.family = 6;
         std::copy_n(packet.begin() + 8, 16, key.addresses.a.address.begin());
         std::copy_n(packet.begin() + 24, 16, key.addresses.b.address.begin());
-        header += 8;
-        if ((flags & 6) || packet[header - 7])
+        if ((flags & 6) || packet[header + 1])
         {
             ++counters_.malformed;
             return true;
         }
+        header += Ipv6FragmentBytes;
     }
     else
         return false;
@@ -88,8 +79,9 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
         ++counters_.truncated;
         return true;
     }
-    if (header < (ipv6 ? 48ULL : 20ULL) || header >= total || offset + total - header > 65535 ||
-        (more && (total - header) % 8) || (!ipv6 && (be16(packet, 6) & 0xc000)))
+    if (header < (ipv6 ? Ipv6HeaderBytes + Ipv6FragmentBytes : Ipv4MinimumBytes) || header >= total ||
+        offset + total - header > 65535 || (more && (total - header) % 8) ||
+        (!ipv6 && (be16(packet, 6) & 0xc000)))
     {
         ++counters_.malformed;
         return true;
@@ -110,49 +102,40 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
     auto& datagram = found->second;
     if (datagram.rejected)
         return true;
-    const auto retained = datagram.memory();
-    auto reject = [&](bool limited)
+    auto retained = datagram.memory();
+    auto reject = [&](auto& counter)
     {
         datagram.header = {};
         datagram.pieces = {};
         datagram.rejected = true;
         bytes_ = bytes_ - retained + datagram.memory();
-        if (limited)
-            ++counters_.reassemblyLimit;
-        else
-            ++counters_.malformed;
+        ++counter;
+        return true;
     };
     const auto payload = packet.subspan(header, total - header);
     const auto end = offset + payload.size();
     if (protocol != datagram.protocol || (datagram.final && (end > datagram.total ||
         (!more && end != datagram.total))))
-    {
-        reject(false);
-        return true;
-    }
+        return reject(counters_.malformed);
+    size_t received = payload.size();
     for (const auto& piece : datagram.pieces)
     {
-        if (offset < piece.offset + piece.bytes.size() && end > piece.offset)
+        const auto pieceEnd = piece.offset + piece.bytes.size();
+        if (offset < pieceEnd && end > piece.offset)
         {
             if (!ipv6 && offset == piece.offset && std::ranges::equal(payload, piece.bytes))
                 return true;
-            reject(false);
-            return true;
+            return reject(counters_.malformed);
         }
-        if (!more && piece.offset + piece.bytes.size() > end)
-        {
-            reject(false);
-            return true;
-        }
+        if (!more && pieceEnd > end)
+            return reject(counters_.malformed);
+        received += piece.bytes.size();
     }
     if (datagram.pieces.size() >= 128 || bytes_ + payload.size() + header + 4096 > budget)
-    {
-        reject(true);
-        return true;
-    }
+        return reject(counters_.reassemblyLimit);
     if (!offset)
     {
-        datagram.header.assign(packet.begin(), packet.begin() + header - (ipv6 ? 8 : 0));
+        datagram.header.assign(packet.begin(), packet.begin() + header - (ipv6 ? Ipv6FragmentBytes : 0));
         datagram.nextHeader = previous;
     }
     datagram.pieces.push_back({offset, {payload.begin(), payload.end()}});
@@ -161,30 +144,21 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
         datagram.final = true;
         datagram.total = end;
     }
-    bytes_ = bytes_ - retained + datagram.memory();
-    size_t received = 0;
-    for (const auto& piece : datagram.pieces)
-        received += piece.bytes.size();
+    const auto updated = datagram.memory();
+    bytes_ = bytes_ - retained + updated;
+    retained = updated;
     if (!datagram.final || datagram.header.empty() || received != datagram.total)
         return true;
     const size_t length = datagram.header.size() + datagram.total;
-    const size_t wireLength = length - (ipv6 ? 40 : 0);
+    const size_t wireLength = length - (ipv6 ? Ipv6HeaderBytes : 0);
     if (wireLength > 65535)
-    {
-        const auto before = datagram.memory();
-        datagram.rejected = true;
-        datagram.pieces = {};
-        datagram.header = {};
-        bytes_ = bytes_ - before + datagram.memory();
-        ++counters_.malformed;
-        return true;
-    }
+        return reject(counters_.malformed);
 
     // Publish a complete IP datagram; transport inspection never sees gaps or ambiguous overlap.
     assembled = datagram.header;
     assembled.resize(length);
     for (const auto& piece : datagram.pieces)
-        std::copy(piece.bytes.begin(), piece.bytes.end(), assembled.begin() + datagram.header.size() + piece.offset);
+        std::ranges::copy(piece.bytes, assembled.begin() + datagram.header.size() + piece.offset);
     const auto sizeOffset = ipv6 ? 4 : 2;
     assembled[sizeOffset] = static_cast<uint8_t>(wireLength >> 8);
     assembled[sizeOffset + 1] = static_cast<uint8_t>(wireLength);
@@ -192,7 +166,7 @@ bool IpFragments::feed(Bytes packet, bool ethernet, int64_t timestampUs, size_t 
         assembled[datagram.nextHeader] = datagram.protocol;
     else
         assembled[6] = assembled[7] = assembled[10] = assembled[11] = 0;
-    bytes_ -= datagram.memory();
+    bytes_ -= retained;
     pending_.erase(found);
     return true;
 }

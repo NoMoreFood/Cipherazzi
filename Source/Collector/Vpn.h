@@ -21,17 +21,18 @@ struct VpnPacket
     Bytes tls;
     uint32_t packetId{};
     bool client{true}, roleKnown{true}, reset{};
-    bool bindOpenVpnSession(const Observation& observation, bool fromClient);
+    bool startsHandshake() const { return tls.size() > TlsRecordHeaderBytes && tls[0] == TlsRecordHandshake; }
+    [[nodiscard]] bool bindOpenVpnSession(const Observation& observation, bool fromClient);
 };
 
-std::optional<VpnPacket> parseVpn(Bytes bytes);
+[[nodiscard]] std::optional<VpnPacket> parseVpn(Bytes bytes);
 void applyVpn(Observation& observation, const VpnPacket& packet);
 std::string protocolName(Observation::Protocol protocol);
 
 class OpenVpnStream
 {
 public:
-    bool feed(const VpnPacket& packet, const TlsStream::Sink& sink);
+    [[nodiscard]] bool feed(const VpnPacket& packet, const TlsStream::Sink& sink);
     void selectVersion(uint16_t version) { tls_.selectVersion(version); }
     size_t memory() const;
 

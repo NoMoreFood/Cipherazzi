@@ -27,13 +27,7 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
         const auto count = flowCount() - roce_.count();
         const bool consumed = roce_.feed(bytes, kind == PacketKind::Ethernet, timestampUs, nextId_,
             limits_.bytes > retained ? limits_.bytes - retained : 0,
-            limits_.flows > count ? limits_.flows - count : 0, [&](Observation observation)
-            {
-                if (observation.lifecycleOnly)
-                    sink_(std::move(observation));
-                else
-                    emit(observation);
-            });
+            limits_.flows > count ? limits_.flows - count : 0, protocolSink());
         if (consumed)
         {
             counters_.activeFlows.store(count + roce_.count(), std::memory_order_relaxed);
@@ -41,22 +35,35 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
         }
         return consumed;
     };
-    if ((kind == PacketKind::Ethernet || kind == PacketKind::Ip) && inspectRoce())
+
+    // Only native RoCE and UDP need a queue-pair lookup. Leave ordinary packets on the decoder path.
+    auto ip = bytes;
+    const auto type = kind == PacketKind::Ethernet ? stripEthernet(ip) : std::nullopt;
+    const bool network = kind == PacketKind::Ip || type == EtherTypeIpv4 || type == EtherTypeIpv6;
+    const bool ipv4 = network && ip.size() >= Ipv4MinimumBytes && (ip[0] >> 4) == 4;
+    const bool ipv6 = network && ip.size() >= Ipv6HeaderBytes && (ip[0] >> 4) == 6;
+    const auto protocol = ipv4 ? ip[9] : ipv6 ? ip[6] : 0;
+    if ((type == EtherTypeRoceV1 || protocol == IpProtocolUdp) && inspectRoce())
         return;
+
+    // IPv6 extension chains can hide a Fragment header behind the first next-header field.
     std::vector<uint8_t> assembled;
-    const auto retained = memory() - fragments_.memory();
-    constexpr size_t MaximumFragmentBudgetBytes = 4 * 1024 * 1024;
-    if (fragments_.feed(bytes, kind == PacketKind::Ethernet, timestampUs,
-        std::min(MaximumFragmentBudgetBytes, limits_.bytes > retained ? limits_.bytes - retained : 0),
-        limits_.flows, assembled))
+    if ((ipv4 && (be16(ip, 6) & Ipv4FragmentMask)) || (ipv6 && !isTcpOrUdp(protocol)))
     {
-        counters_.bufferedBytes.store(retained + fragments_.memory(), std::memory_order_relaxed);
-        if (assembled.empty())
-            return;
-        bytes = assembled;
-        kind = PacketKind::Ip;
-        if (inspectRoce())
-            return;
+        const auto retained = memory() - fragments_.memory();
+        constexpr size_t MaximumFragmentBudgetBytes = 4 * 1024 * 1024;
+        if (fragments_.feed(ip, timestampUs,
+            std::min(MaximumFragmentBudgetBytes, limits_.bytes > retained ? limits_.bytes - retained : 0),
+            limits_.flows, assembled))
+        {
+            counters_.bufferedBytes.store(retained + fragments_.memory(), std::memory_order_relaxed);
+            if (assembled.empty())
+                return;
+            bytes = assembled;
+            kind = PacketKind::Ip;
+            if (inspectRoce())
+                return;
+        }
     }
     if (const auto decoded = decodePacket(bytes, kind, counters_, origin))
     {
@@ -71,99 +78,131 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
     }
 }
 
-void Engine::emit(Observation& observation, std::string_view reason)
+namespace
+{
+using Protocol = Observation::Protocol;
+
+std::string_view vpnState(const Observation& observation)
+{
+    const auto& fields = observation.vpn->fields;
+    if (observation.protocol == Protocol::WireGuard)
+    {
+        const auto type = fields.value("wireguard_message_type", 0);
+        return type == 2 ? "wireguard_response" : type == 3 ? "wireguard_cookie_reply" : "wireguard_initiation";
+    }
+    if (observation.protocol == Protocol::Ike)
+        return fields.contains("ike_selection") ? "ike_sa_selection" : "ike_sa_offers";
+    if (observation.protocol == Protocol::IkeV1)
+        return fields.value("ikev1_quick_mode_observed", false) ? "ikev1_quick_mode" :
+            fields.value("ikev1_encrypted_payload_observed", false) ? "ikev1_protected_exchange" :
+            fields.contains("ikev1_initiator_auth_payload_type") ||
+                fields.contains("ikev1_responder_auth_payload_type") ? "ikev1_auth_payload" :
+            fields.contains("ikev1_initiator_key_exchange_bytes") ||
+                fields.contains("ikev1_responder_key_exchange_bytes") ? "ikev1_key_exchange" :
+            fields.contains("ikev1_selection") ? "ikev1_sa_selection" : "ikev1_sa_offers";
+    return observation.clientHello && observation.serverHello ? "openvpn_tls_hellos" :
+        observation.clientHello ? "openvpn_tls_client_hello" : "openvpn_control";
+}
+
+std::string_view applicationState(Protocol protocol, const Json& fields)
+{
+    switch (protocol)
+    {
+    case Protocol::Smb:
+        // Keep observed protected SMB frames distinct from negotiation capabilities.
+        return fields.value("smb_encrypted_transform_observed", false) ? "smb_encrypted_transform" :
+            fields.contains("rpc_binds") ? "smb_rpc_bind" :
+            fields.value("smb_rdma_signed_payload_observed", false) ? "smb_rdma_signed_payload" :
+            fields.value("smb_compressed_transform_observed", false) ? "smb_compressed_transform" :
+            fields.value("smb_signed_message_observed", false) ? "smb_signed_message" :
+            fields.contains("smb_session_setup_status") ? "smb_authentication" : "smb_negotiation";
+    case Protocol::Kerberos:
+        return fields.contains("krb_error") ? "kerberos_error" :
+            fields.contains("krb_as_reply") || fields.contains("krb_tgs_reply") ||
+            fields.contains("krb_password_reply") ? "kerberos_reply" : "kerberos_request";
+    case Protocol::Ldap:
+        return fields.contains("ldap_bind_response") ? "ldap_bind_response" :
+            fields.contains("ldap_bind_request") ? "ldap_bind_request" :
+            fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
+    case Protocol::Ipsec:
+        return "ipsec_headers_observed";
+    case Protocol::Http:
+        if (fields.value("http_tunnel_established", false))
+            return "http_tunnel";
+        return fields.contains("http_basic_auth_observed") || fields.contains("http_basic_challenge_observed") ||
+            fields.contains("http_ntlm_auth_observed") || fields.contains("http_ntlm_challenge_observed") ||
+            fields.contains("http_negotiate_auth_observed") || fields.contains("http_negotiate_challenge_observed")
+            ? "http_authentication" : "http_observed";
+    case Protocol::PostgreSql:
+    case Protocol::MySql:
+        return "database_negotiation";
+    case Protocol::Rpc:
+        return "rpc_bind";
+    case Protocol::Smtp:
+    case Protocol::Imap:
+    case Protocol::Pop3:
+    case Protocol::Ftp:
+        return "cleartext_login";
+    case Protocol::Rdp:
+        return fields.value("rdp_client_security_exchange_observed", false) ?
+            "rdp_security_exchange" : "rdp_negotiation";
+    default:
+        return fields.value("tds_unencrypted_login_observed", false) ||
+            fields.value("tds_sspi_response_observed", false) ||
+            fields.value("tds_sspi_continuation_observed", false) ? "tds_authentication" :
+            fields.value("tds_prelogin_observed", false) ? "tds_prelogin" : "tds_framing";
+    }
+}
+
+std::string_view observationState(const Observation& observation)
 {
     if (observation.vpn)
-    {
-        const auto& fields = observation.vpn->fields;
-        if (observation.protocol == Observation::Protocol::WireGuard)
-            observation.state = fields.value("wireguard_message_type", 0) == 2 ? "wireguard_response" :
-                fields.value("wireguard_message_type", 0) == 3 ? "wireguard_cookie_reply" : "wireguard_initiation";
-        else if (observation.protocol == Observation::Protocol::Ike)
-            observation.state = fields.contains("ike_selection") ? "ike_sa_selection" : "ike_sa_offers";
-        else if (observation.protocol == Observation::Protocol::IkeV1)
-            observation.state = fields.value("ikev1_quick_mode_observed", false) ? "ikev1_quick_mode" :
-                fields.value("ikev1_encrypted_payload_observed", false) ? "ikev1_protected_exchange" :
-                fields.contains("ikev1_initiator_auth_payload_type") ||
-                    fields.contains("ikev1_responder_auth_payload_type") ? "ikev1_auth_payload" :
-                fields.contains("ikev1_initiator_key_exchange_bytes") ||
-                    fields.contains("ikev1_responder_key_exchange_bytes") ? "ikev1_key_exchange" :
-                fields.contains("ikev1_selection") ? "ikev1_sa_selection" : "ikev1_sa_offers";
-        else
-            observation.state = observation.clientHello && observation.serverHello ? "openvpn_tls_hellos" :
-                observation.clientHello ? "openvpn_tls_client_hello" : "openvpn_control";
-    }
-    else if (observation.protocol == Observation::Protocol::Ssh && (observation.ssh && observation.ssh->observed))
+        return vpnState(observation);
+    if (observation.protocol == Protocol::Ssh && observation.ssh && observation.ssh->observed)
     {
         const auto& ssh = *observation.ssh;
-        observation.state = !ssh.noCommon.empty() ? "ssh_no_common_algorithm" :
+        return !ssh.noCommon.empty() ? "ssh_no_common_algorithm" :
             ssh.peers[0].newKeys && ssh.peers[1].newKeys ? "ssh_newkeys_observed" :
             ssh.rolesKnown && !ssh.selected[0].empty() ? "ssh_kex_selection" :
             ssh.peers[0].kexInit || ssh.peers[1].kexInit ? "ssh_kex_offers" : "ssh_identification";
     }
-    else if (observation.application && observation.protocol != Observation::Protocol::Tls)
+    if (observation.application && observation.protocol != Protocol::Tls)
+        return applicationState(observation.protocol, observation.application->fields);
+    if (observation.protocol == Protocol::Unknown && observation.raw.possibleEncryption)
+        return "possible_encryption";
+    if (observation.crypto.ssl2ErrorCode >= 0)
+        return "ssl2_error";
+    if (observation.serverHello)
+        return observation.clientHello ? "hellos_observed" : "server_hello_only";
+    if (observation.clientHello)
+        return "client_hello_only";
+    return observation.retrySeen ? "retry_only" : "";
+}
+}
+
+Engine::Sink Engine::protocolSink()
+{
+    return [this](Observation&& row)
     {
-        // Keep observed protected SMB frames distinct from negotiation capabilities.
-        const auto& fields = observation.application->fields;
-        if (observation.protocol == Observation::Protocol::Smb)
-            observation.state = fields.value("smb_encrypted_transform_observed", false) ? "smb_encrypted_transform" :
-                fields.contains("rpc_binds") ? "smb_rpc_bind" :
-                fields.value("smb_rdma_signed_payload_observed", false) ? "smb_rdma_signed_payload" :
-                fields.value("smb_compressed_transform_observed", false) ? "smb_compressed_transform" :
-                fields.value("smb_signed_message_observed", false) ? "smb_signed_message" :
-                fields.contains("smb_session_setup_status") ? "smb_authentication" : "smb_negotiation";
-        else if (observation.protocol == Observation::Protocol::Kerberos)
-            observation.state = fields.contains("krb_error") ? "kerberos_error" :
-                fields.contains("krb_as_reply") || fields.contains("krb_tgs_reply") ||
-                fields.contains("krb_password_reply") ? "kerberos_reply" : "kerberos_request";
-        else if (observation.protocol == Observation::Protocol::Ldap)
-            observation.state = fields.contains("ldap_bind_response") ? "ldap_bind_response" :
-                fields.contains("ldap_bind_request") ? "ldap_bind_request" :
-                fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
-        else if (observation.protocol == Observation::Protocol::Ipsec)
-            observation.state = "ipsec_headers_observed";
-        else if (observation.protocol == Observation::Protocol::Http)
-            observation.state = fields.value("http_tunnel_established", false) ? "http_tunnel"
-                : fields.contains("http_basic_auth_observed") || fields.contains("http_basic_challenge_observed") ||
-                    fields.contains("http_ntlm_auth_observed") || fields.contains("http_ntlm_challenge_observed") ||
-                    fields.contains("http_negotiate_auth_observed") ||
-                    fields.contains("http_negotiate_challenge_observed")
-                ? "http_authentication"
-                : "http_observed";
-        else if (observation.protocol == Observation::Protocol::PostgreSql ||
-            observation.protocol == Observation::Protocol::MySql)
-            observation.state = "database_negotiation";
-        else if (observation.protocol == Observation::Protocol::Rpc)
-            observation.state = "rpc_bind";
-        else if (observation.protocol == Observation::Protocol::Smtp ||
-            observation.protocol == Observation::Protocol::Imap ||
-            observation.protocol == Observation::Protocol::Pop3 ||
-            observation.protocol == Observation::Protocol::Ftp)
-            observation.state = "cleartext_login";
-        else
-            observation.state = observation.protocol == Observation::Protocol::Rdp ?
-                fields.value("rdp_client_security_exchange_observed", false) ?
-                    "rdp_security_exchange" : "rdp_negotiation" :
-                fields.value("tds_unencrypted_login_observed", false) ||
-                fields.value("tds_sspi_response_observed", false) ||
-                fields.value("tds_sspi_continuation_observed", false) ? "tds_authentication" :
-                fields.value("tds_prelogin_observed", false) ? "tds_prelogin" : "tds_framing";
-    }
-    else if (observation.protocol == Observation::Protocol::Unknown && observation.raw.possibleEncryption)
-        observation.state = "possible_encryption";
-    else
-    {
-        if (!observation.clientHello && !observation.serverHello && !observation.retrySeen &&
-            observation.crypto.ssl2ErrorCode < 0)
-            return;
-        observation.state = observation.crypto.ssl2ErrorCode >= 0 ? "ssl2_error" :
-            observation.clientHello && observation.serverHello ? "hellos_observed" :
-            observation.serverHello ? "server_hello_only" :
-                observation.clientHello ? "client_hello_only" : "retry_only";
-    }
+        if (row.lifecycleOnly) sink_(std::move(row));
+        else emit(row, {}, true);
+    };
+}
+
+void Engine::emit(Observation& observation, std::string_view reason, bool release)
+{
+    const auto state = observationState(observation);
+    if (state.empty())
+        return;
+    observation.state = state;
     if (!reason.empty())
         observation.detail = reason;
-    sink_(observation);
+
+    // A caller that discards its observation releases it to storage instead of copying its evidence.
+    if (release)
+        sink_(std::move(observation));
+    else
+        sink_(observation);
     ++counters_.observations;
 }
 
@@ -173,11 +212,10 @@ void Engine::retire(Flow& flow, std::string_view reason)
         return;
     auto& inspection = *flow.inspection;
     inspection.finishSamples();
-    const auto retained = flow.inspection->memory();
     flow.observed = flow.observed || inspection.observation.recognized() || inspection.observation.retrySeen ||
         inspection.observation.raw.possibleEncryption;
-    emit(flow.inspection->observation, reason);
-    buffered_ -= retained;
+    emit(inspection.observation, reason, true);
+    buffered_ -= inspection.retainedBytes;
     flow.inspection.reset();
 }
 
@@ -186,8 +224,9 @@ void Engine::followHttp(Flow& flow, const TransportPacket& packet, int64_t times
     // HTTP decoding follows the connection through its whole life, after handshake inspection has retired.
     const auto retained = memory() - flow.plusBytes;
     const bool active = flow.plus->feed(packet, timestampUs, limits_.bytes > retained ? limits_.bytes - retained : 0);
-    plusBytes_ = plusBytes_ - flow.plusBytes + (active ? flow.plus->memory() : 0);
-    flow.plusBytes = active ? flow.plus->memory() : 0;
+    const auto current = active ? flow.plus->memory() : 0;
+    plusBytes_ = plusBytes_ - flow.plusBytes + current;
+    flow.plusBytes = current;
     if (!active)
         flow.plus.reset();
 }
@@ -269,7 +308,7 @@ void Engine::tcp(const TransportPacket& packet, int64_t timestampUs, int64_t own
         Flow flow;
         flow.id = ++nextId_;
         flow.inspection = std::make_unique<TcpInspection>(key, flow.id, timestampUs, limits_.raw, limits_.http);
-        buffered_ += flow.inspection->memory();
+        buffered_ += flow.inspection->retainedBytes;
         if (plus_)
         {
             flow.plus = plus_->open(key, flow.id, timestampUs);
@@ -289,11 +328,11 @@ void Engine::tcp(const TransportPacket& packet, int64_t timestampUs, int64_t own
         auto& inspection = *flow.inspection;
         auto& observation = inspection.observation;
         observation.ownershipUntilUs = std::max(observation.ownershipUntilUs, ownershipUntilUs);
-        const auto previousBytes = inspection.memory();
+        const auto previousBytes = inspection.retainedBytes;
         const auto retained = memory() - previousBytes;
         const auto result = inspection.feed(packet, timestampUs,
             limits_.bytes > retained ? limits_.bytes - retained : 0);
-        buffered_ = buffered_ - previousBytes + inspection.memory();
+        buffered_ = buffered_ - previousBytes + inspection.retainedBytes;
 
         // Parser state belongs to the inspection; admission, memory pressure, and retirement belong to the engine.
         const bool malformed = result == TcpInspection::Result::Malformed;
@@ -311,10 +350,12 @@ void Engine::tcp(const TransportPacket& packet, int64_t timestampUs, int64_t own
             retire(flow, {});
         else if (result == TcpInspection::Result::Updated)
         {
+            // Publishing can grow the observation's state string before the next packet arrives.
             flow.observed = observation.recognized() || observation.retrySeen;
-            const auto beforeEmit = inspection.memory();
+            const auto beforeEmit = inspection.retainedBytes;
             emit(observation);
-            buffered_ = buffered_ - beforeEmit + inspection.memory();
+            inspection.measure();
+            buffered_ = buffered_ - beforeEmit + inspection.retainedBytes;
         }
     }
     if (packet.flags & TcpFlagFin)
@@ -359,12 +400,21 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
     for (size_t coalesced = 0; !bytes.empty() && coalesced < MaximumCoalescedQuicPackets; ++coalesced)
     {
         const auto header = quicHeader(bytes);
-        if (!header)
+        if (!header || (!header->initial() && !header->retry()))
         {
-            auto remainder = packet;
-            remainder.payload = bytes;
-            if (observeQuic(remainder, timestampUs))
-                break;
+            // Only coalesced packets remain untested after the initial UDP dispatch.
+            if (coalesced)
+            {
+                auto remainder = packet;
+                remainder.payload = bytes;
+                if (observeQuic(remainder, timestampUs))
+                    break;
+            }
+            if (header)
+            {
+                bytes = bytes.subspan(header->packet.size());
+                continue;
+            }
             if (!coalesced && limits_.raw && !quic_.contains(key))
                 sampleUdp(packet, timestampUs);
             if ((bytes[0] & 0x80) && bytes.size() >= 7)
@@ -376,15 +426,6 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
                     ++counters_.unsupported;
             }
             break;
-        }
-        if (!header->initial() && !header->retry())
-        {
-            auto remainder = packet;
-            remainder.payload = bytes;
-            if (observeQuic(remainder, timestampUs))
-                break;
-            bytes = bytes.subspan(header->packet.size());
-            continue;
         }
         bytes = bytes.subspan(header->packet.size());
         const auto dcid = hex(header->destinationId);
@@ -466,17 +507,17 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
         else
         {
             bool updated = false, invalid = false;
-            const bool valid = flow->inspection->feed(*header, client, [&](const Hello& hello)
+            const bool valid = flow->inspection->feed(*header, client, [&](Hello& hello)
             {
-                if ((hello.type != 1 && hello.type != 2) || hello.client != client ||
-                    (!hello.client && hello.version != 0x0304))
+                if (!isTlsHello(hello.type) || hello.client != client ||
+                    (!hello.client && hello.version != Tls13Version))
                 {
                     invalid = true;
                     return;
                 }
-                applyHello(o, hello, timestampUs);
                 if (flow->http)
                     flow->http->hello(hello);
+                applyHello(o, std::move(hello), timestampUs);
                 updated = true;
             });
             if (!valid || invalid)
@@ -531,6 +572,19 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
     publishUsage();
 }
 
+static Observation datagramObservation(const TransportPacket& packet, int64_t timestampUs, bool client,
+    Observation::Protocol protocol)
+{
+    Observation observation;
+    observation.loopback = packet.loopback;
+    observation.protocol = protocol;
+    observation.udp = true;
+    observation.source = client ? packet.source : packet.destination;
+    observation.destination = client ? packet.destination : packet.source;
+    observation.firstUs = observation.lastUs = timestampUs;
+    return observation;
+}
+
 bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)
 {
     // A KDC or change-password datagram contains one complete message, independent of the configured UDP port.
@@ -549,12 +603,12 @@ bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)
 
     // Pair a reply only when its direction and message family identify one outstanding request on the same tuple.
     // Reply nonces are encrypted, so concurrent requests of the same family remain separate observations.
-    const bool client = evidence->fields.contains("krb_as_request") || evidence->fields.contains("krb_tgs_request") ||
-        evidence->fields.contains("krb_password_request");
-    const auto kind = evidence->fields.contains("krb_as_request") || evidence->fields.contains("krb_as_reply") ?
-        PendingKerberos::Kind::As : evidence->fields.contains("krb_tgs_request") ||
-            evidence->fields.contains("krb_tgs_reply") ? PendingKerberos::Kind::Tgs :
-            PendingKerberos::Kind::Password;
+    const bool asRequest = evidence->fields.contains("krb_as_request");
+    const bool tgsRequest = evidence->fields.contains("krb_tgs_request");
+    const bool client = asRequest || tgsRequest || evidence->fields.contains("krb_password_request");
+    const auto kind = asRequest || evidence->fields.contains("krb_as_reply") ? PendingKerberos::Kind::As :
+        tgsRequest || evidence->fields.contains("krb_tgs_reply") ? PendingKerberos::Kind::Tgs :
+        PendingKerberos::Kind::Password;
     const bool error = evidence->fields.contains("krb_error") && !evidence->fields.contains("krb_password_reply");
     const auto key = FlowKey::make(packet.source, packet.destination);
     auto found = kerberos_.find(key);
@@ -573,7 +627,7 @@ bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)
                     return true;
                 }
     }
-    if (!client && found != kerberos_.end())
+    else if (found != kerberos_.end())
     {
         size_t match = 0, matches = 0;
         auto& pending = found->second;
@@ -610,13 +664,7 @@ bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)
             return true;
         }
     }
-    Observation observation;
-    observation.loopback = packet.loopback;
-    observation.protocol = Observation::Protocol::Kerberos;
-    observation.udp = true;
-    observation.source = client ? packet.source : packet.destination;
-    observation.destination = client ? packet.destination : packet.source;
-    observation.firstUs = observation.lastUs = timestampUs;
+    auto observation = datagramObservation(packet, timestampUs, client, Observation::Protocol::Kerberos);
     if (!client)
     {
         observation.endedUs = timestampUs;
@@ -655,13 +703,8 @@ bool Engine::inspectLdap(const TransportPacket& packet, int64_t timestampUs)
     evidence->measure();
     const bool client = evidence->fields.contains("ldap_bind_request") ||
         evidence->fields.contains("ldap_starttls_requested");
-    Observation observation;
-    observation.loopback = packet.loopback;
-    observation.protocol = Observation::Protocol::Ldap;
-    observation.udp = true;
-    observation.source = client ? packet.source : packet.destination;
-    observation.destination = client ? packet.destination : packet.source;
-    observation.firstUs = observation.lastUs = observation.endedUs = timestampUs;
+    auto observation = datagramObservation(packet, timestampUs, client, Observation::Protocol::Ldap);
+    observation.endedUs = timestampUs;
     observation.closeReason = "UDP datagram observed; connection outcome unknown";
     observation.application = std::move(evidence);
     if (!admitFlow(observation.memory()))
@@ -678,13 +721,14 @@ bool Engine::inspectVpn(const TransportPacket& packet, int64_t timestampUs)
         return false;
     const auto key = FlowKey::make(packet.source, packet.destination);
     auto found = raw_.find(key);
-    if (parsed->protocol == Observation::Protocol::IkeV1 && !parsed->roleKnown &&
-        (found == raw_.end() || !found->second.observation.vpn))
-        return false;
-    if ((found == raw_.end() || !found->second.observation.vpn) &&
-        parsed->protocol == Observation::Protocol::OpenVpn && !parsed->reset &&
-        (parsed->tls.size() < 6 || parsed->tls[0] != 22 || parsed->tls[1] != 3))
-        return false;
+    if (found == raw_.end() || !found->second.observation.vpn)
+    {
+        if (parsed->protocol == Observation::Protocol::IkeV1 && !parsed->roleKnown)
+            return false;
+        if (parsed->protocol == Observation::Protocol::OpenVpn && !parsed->reset &&
+            (!parsed->startsHandshake() || parsed->tls[1] != 3))
+            return false;
+    }
     if (found != raw_.end())
     {
         const auto& previous = found->second.observation;
@@ -855,11 +899,11 @@ bool Engine::inspectVpn(const TransportPacket& packet, int64_t timestampUs)
     {
         if (!flow.vpnStreams)
             flow.vpnStreams = std::make_unique<std::array<OpenVpnStream, 2>>();
-        if (!(*flow.vpnStreams)[direction].feed(*parsed, [&](const Hello& hello)
+        if (!(*flow.vpnStreams)[direction].feed(*parsed, [&](Hello& hello)
         {
             if (hello.client != (direction == 0))
                 return;
-            applyHello(observation, hello, timestampUs);
+            applyHello(observation, std::move(hello), timestampUs);
             for (auto& stream : *flow.vpnStreams)
                 stream.selectVersion(observation.version);
         }))
@@ -908,36 +952,31 @@ void Engine::sampleUdp(const TransportPacket& packet, int64_t timestampUs)
     auto& flow = found->second;
     if (flow.observation.vpn)
         return;
-    const auto retained = flow.memory();
     flow.lastUs = flow.observation.lastUs = std::max(flow.lastUs, timestampUs);
     flow.observation.loopback |= packet.loopback;
     const int direction = packet.source == flow.observation.source ? 0 : 1;
     auto& sample = flow.samples[direction];
+
+    // Later datagrams extend the flow lifetime without changing a completed sample's histogram.
+    if (sample.complete())
+        return;
     sample.feed(packet.payload);
     if (sample.complete() && sample.classify(flow.observation, direction))
     {
+        const auto retained = flow.memory();
         emit(flow.observation);
         flow.observed = true;
+        rawBytes_ = rawBytes_ - retained + flow.memory();
     }
-    rawBytes_ = rawBytes_ - retained + flow.memory();
 }
 
 void Engine::expire(int64_t timestampUs, bool all)
 {
-    ipsec_.expire(timestampUs, all, limits_.idleUs, [&](Observation observation)
-    {
-        if (observation.lifecycleOnly) sink_(std::move(observation));
-        else emit(observation);
-    });
+    const auto publish = protocolSink();
+    ipsec_.expire(timestampUs, all, limits_.idleUs, publish);
 
     // RDMA state shares the capture memory and flow budgets, including pending connection management.
-    roce_.expire(timestampUs, all, limits_.idleUs, [&](Observation observation)
-    {
-        if (observation.lifecycleOnly)
-            sink_(std::move(observation));
-        else
-            emit(observation);
-    });
+    roce_.expire(timestampUs, all, limits_.idleUs, publish);
     for (auto it = flows_.begin(); it != flows_.end();)
     {
         if (all || timestampUs - it->second.lastUs > limits_.idleUs)
@@ -1021,7 +1060,8 @@ void Engine::expire(int64_t timestampUs, bool all)
         bool updated = false;
         if (!flow.observation.vpn)
             for (int direction = 0; direction < 2; ++direction)
-                updated |= flow.samples[direction].classify(flow.observation, direction);
+                if (!flow.samples[direction].complete())
+                    updated |= flow.samples[direction].classify(flow.observation, direction);
         if (updated)
         {
             emit(flow.observation);

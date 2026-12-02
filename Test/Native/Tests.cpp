@@ -212,12 +212,18 @@ void retryAndIncomplete()
     // Reuse of the same endpoint tuple starts a new observation instead of inheriting a cipher.
     engine.tcp(packet({}, 9000, true, 2), 2000000);
     engine.tcp(packet(client, 9001), 2000010);
+    const auto retained = counters.bufferedBytes.load();
+    engine.tcp(packet({}, 7000, false, TcpFlagAck), 2000015, 2000018);
+    require(retained && counters.bufferedBytes == retained, "An ACK changed the handshake memory budget");
     engine.expire(2000020, true);
     const auto& incomplete = output[output.size() - 2];
     require(incomplete.flowId == 2 && !incomplete.serverHello && incomplete.version == 0,
         "A client-only connection inherited server fields");
     require(!incomplete.detail.empty() && output.back().lifecycleOnly && !output.back().closeReason.empty(),
         "Incomplete observation did not explain missing data");
+    require(incomplete.lastUs == 2000015 && incomplete.ownershipUntilUs == 2000018 &&
+        output.back().endedUs == 2000015 && !counters.bufferedBytes,
+        "An ACK lost its ownership interval or prevented the handshake budget from being released");
 }
 
 Buffer pqHello(bool client, std::span<const uint16_t> groups,

@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include <algorithm>
+#include <bit>
 
 namespace Cipherazzi
 {
@@ -12,7 +13,7 @@ void Engine::inspectIpsec(const TransportPacket& packet, int64_t timestampUs)
         headers.source.port = headers.destination.port = 0;
     const auto retained = memory() - ipsec_.memory(), count = flowCount() - ipsec_.count();
     ipsec_.feed(headers, timestampUs, nextId_, limits_.bytes > retained ? limits_.bytes - retained : 0,
-        limits_.flows > count ? limits_.flows - count : 0, [&](Observation row) { emit(row); });
+        limits_.flows > count ? limits_.flows - count : 0, protocolSink());
     publishUsage();
 }
 
@@ -20,7 +21,7 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
 {
     // Track bounded DTLS handshakes across datagrams and publish newly visible evidence.
     const auto key = FlowKey::make(packet.source, packet.destination);
-    auto found = dtls_.find(key);
+    auto found = dtls_.empty() ? dtls_.end() : dtls_.find(key);
     if (found == dtls_.end())
     {
         if (!DtlsStream::recognizes(packet.payload))
@@ -48,9 +49,9 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
     const auto retained = flow.memory();
     const auto direction = packet.source == key.a ? 0 : 1;
     bool updated = false, invalid = false;
-    const bool valid = (*flow.streams)[direction].feed(packet.payload, [&](const Hello& hello)
+    const bool valid = (*flow.streams)[direction].feed(packet.payload, [&](Hello& hello)
     {
-        if (hello.type == 1 || hello.type == 2)
+        if (isTlsHello(hello.type))
         {
             const auto source = hello.client ? packet.source : packet.destination;
             if ((observation.clientHello || observation.serverHello) && observation.source != source)
@@ -60,9 +61,9 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
             }
             observation.source = source;
             observation.destination = hello.client ? packet.destination : packet.source;
-            applyHello(observation, hello, timestampUs);
+            applyHello(observation, std::move(hello), timestampUs);
         }
-        else if (hello.type == 3)
+        else if (hello.type == DtlsHelloVerifyRequest)
         {
             observation.dtlsCookie = true;
             observation.retrySeen = true;
@@ -186,7 +187,7 @@ void Engine::quicPath(QuicFlow& flow, const TransportPacket& packet, bool client
 bool Engine::observeQuic(const TransportPacket& packet, int64_t timestampUs)
 {
     const auto bytes = packet.payload;
-    if (bytes.empty())
+    if (quic_.empty() || bytes.empty())
         return false;
     bool client = false;
     size_t cidLength = 0;
@@ -207,23 +208,25 @@ bool Engine::observeQuic(const TransportPacket& packet, int64_t timestampUs)
     else
     {
         // Short headers omit CID length. Refuse collisions and ambiguous prefix matches.
-        for (size_t length = 1; length <= 20 && length + 17 <= bytes.size(); ++length)
+        for (auto lengths = cidLengths_.to_ulong(); lengths; lengths &= lengths - 1)
         {
-            if (!cidLengths_[length])
-                continue;
+            const size_t length = std::countr_zero(lengths);
+            if (length + 17 > bytes.size())
+                break;
             const auto indexed = quicIds_.find(std::string_view(
                 reinterpret_cast<const char*>(bytes.data() + 1), length));
-            if (indexed != quicIds_.end() && indexed->second.references != 1)
+            if (indexed == quicIds_.end())
+                continue;
+            const auto& entry = indexed->second;
+            if (entry.references != 1)
                 return false;
-            bool candidateClient = false;
-            if (auto* candidate = findQuic(bytes.subspan(1, length), candidateClient))
-            {
-                if (flow)
-                    return false;
-                flow = candidate;
-                client = candidateClient;
-                cidLength = length;
-            }
+            if (entry.owners.size() != 1)
+                continue;
+            if (flow)
+                return false;
+            flow = entry.owners.front().flow;
+            client = entry.owners.front().client;
+            cidLength = length;
         }
     }
     if (!flow && ((bytes[0] & 0xc0) == 0x40 || emptyCidVersion))

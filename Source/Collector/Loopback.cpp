@@ -80,8 +80,6 @@ struct LoopbackCapture::Impl
         reader = std::thread([this, frequency]
         {
             constexpr size_t AddressBatchSize = 64;
-            constexpr size_t Ipv4HeaderBytes = 20;
-            constexpr size_t Ipv6HeaderBytes = 40;
 
             // Fit a maximum-size packet without pinning a large mostly empty buffer on every receive.
             std::vector<uint8_t> packets(LoopbackCaptureLimit);
@@ -127,10 +125,10 @@ struct LoopbackCapture::Impl
                 {
                     const auto remaining = Bytes(packets).subspan(offset, length - offset);
                     const auto version = remaining.empty() ? 0 : remaining[0] >> 4;
-                    const size_t header = version == 4 ? Ipv4HeaderBytes : version == 6 ? Ipv6HeaderBytes : 0;
+                    const size_t header = version == 4 ? Ipv4MinimumBytes : version == 6 ? Ipv6HeaderBytes : 0;
                     const size_t size = count == 1 ? length : remaining.size() < header || !header ? 0 : version == 4 ?
-                        (size_t{remaining[2]} << 8) | remaining[3] :
-                        Ipv6HeaderBytes + (size_t{remaining[4]} << 8) + remaining[5];
+                        be16(remaining, 2) :
+                        Ipv6HeaderBytes + be16(remaining, 4);
                     if (!size || (count > 1 && size < header) || size > remaining.size() ||
                         size > LoopbackCaptureLimit)
                     {

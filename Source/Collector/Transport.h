@@ -14,7 +14,7 @@ struct TransportPacket
     uint8_t flags{};
     Bytes payload;
     bool truncated{};
-    uint8_t protocol{6};
+    uint8_t protocol{IpProtocolTcp};
     uint32_t ipsecSpi{}, ipsecSequence{};
     uint8_t ipsecProtocol{};
     bool loopback{};
@@ -30,7 +30,7 @@ class TcpStream
 public:
     using Sink = std::function<bool(Bytes)>;
     void begin(uint32_t sequence);
-    bool feed(uint32_t sequence, Bytes bytes, const Sink& sink);
+    [[nodiscard]] bool feed(uint32_t sequence, Bytes bytes, const Sink& sink);
     size_t memory() const;
     bool limited() const { return limited_; }
     bool malformed() const { return malformed_; }

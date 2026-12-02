@@ -313,18 +313,18 @@ bool RoceConnections::decode(Bytes bytes, bool ethernet, Packet& packet, bool& v
     auto malformed = [&] { ++counters_.malformed; return true; };
     auto truncated = [&] { ++counters_.truncated; return true; };
     const auto family = bytes.empty() ? 0 : bytes[0] >> 4;
-    size_t header = family == 4 ? 20 : 40;
+    size_t header = family == 4 ? Ipv4MinimumBytes : Ipv6HeaderBytes;
     size_t total = 0;
-    if (v1 && (bytes.size() < 40 || family != 6 || bytes[6] != 27))
+    if (v1 && (bytes.size() < Ipv6HeaderBytes || family != 6 || bytes[6] != 27))
         return malformed();
     if (!v1)
     {
         if ((family != 4 && family != 6) || bytes.size() < header ||
-            bytes[family == 4 ? 9 : 6] != IpProtocolUdp || (family == 4 && (be16(bytes, 6) & 0x3fff)))
+            bytes[family == 4 ? 9 : 6] != IpProtocolUdp || (family == 4 && (be16(bytes, 6) & Ipv4FragmentMask)))
             return false;
         if (family == 4)
-            header = (bytes[0] & 15) * 4;
-        if (header < 20 || header + 8 > bytes.size() || be16(bytes, header + 2) != RoceV2UdpPort)
+            header = ipv4HeaderBytes(bytes[0]);
+        if (header < Ipv4MinimumBytes || header + 8 > bytes.size() || be16(bytes, header + 2) != RoceV2UdpPort)
             return false;
         if (header + 24 > bytes.size())
             return false;
@@ -332,7 +332,7 @@ bool RoceConnections::decode(Bytes bytes, bool ethernet, Packet& packet, bool& v
         if ((probe[0] > 0x65 && probe[0] != 0x81) || (probe[1] & 15) || (probe[4] & 0x3f) ||
             (probe[8] & 0x7f) || !(be16(probe, 2) & 0x7fff))
             return false;
-        if ((family == 4 && header != 20) || !be16(bytes, family == 4 ? 2 : 4))
+        if ((family == 4 && header != Ipv4MinimumBytes) || !be16(bytes, family == 4 ? 2 : 4))
         {
             ++counters_.unsupported;
             return true;
@@ -811,7 +811,7 @@ bool RoceConnections::feed(Bytes bytes, bool ethernet, int64_t timestampUs, uint
                 else
                 {
                     value.family = 6;
-                    std::copy(bytes.begin(), bytes.end(), value.address.begin());
+                    std::ranges::copy(bytes, value.address.begin());
                 }
                 return value;
             };

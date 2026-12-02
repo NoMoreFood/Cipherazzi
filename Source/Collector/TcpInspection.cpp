@@ -8,11 +8,12 @@ TcpInspection::TcpInspection(const FlowKey& key, uint64_t id, int64_t timestampU
 {
     observation.flowId = id;
     observation.firstUs = timestampUs;
+    measure();
 }
 
-size_t TcpInspection::memory() const
+void TcpInspection::measure()
 {
-    return sizeof(*this) - sizeof(observation) + streams[0].memory() + streams[1].memory() +
+    retainedBytes = sizeof(*this) - sizeof(observation) + streams[0].memory() + streams[1].memory() +
         tls[0].memory() + tls[1].memory() + ssh[0].memory() + ssh[1].memory() + observation.memory() +
         framing.memory() + (vpnStreams ? (*vpnStreams)[0].memory() + (*vpnStreams)[1].memory() : 0) +
         (samples[0] ? sizeof(PayloadSample) : 0) + (samples[1] ? sizeof(PayloadSample) : 0);
@@ -93,7 +94,7 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 continue;
             auto values = previous.value(name, Json::array());
             for (const auto& value : fields[name])
-                if (values.size() < 16 && std::find(values.begin(), values.end(), value) == values.end())
+                if (values.size() < 16 && !std::ranges::contains(values.elements(), value))
                     values.push_back(value);
             fields[name] = std::move(values);
         }
@@ -173,16 +174,17 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
 TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t timestampUs, size_t budget)
 {
     const int direction = packet.source == key_.a ? 0 : 1;
-    const bool syn = (packet.flags & 2) != 0;
+    const bool syn = (packet.flags & TcpFlagSyn) != 0;
     auto& stream = streams[direction];
     observation.loopback |= packet.loopback;
     observation.lastUs = std::max(observation.lastUs, timestampUs);
     if (syn)
     {
         stream.begin(packet.sequence + 1);
-        if (!(packet.flags & 16) || sourceDirection < 0)
+        const bool ack = (packet.flags & TcpFlagAck) != 0;
+        if (!ack || sourceDirection < 0)
         {
-            sourceDirection = packet.flags & 16 ? 1 - direction : direction;
+            sourceDirection = ack ? 1 - direction : direction;
             observation.source = sourceDirection == 0 ? key_.a : key_.b;
             observation.destination = sourceDirection == 0 ? key_.b : key_.a;
             rolesKnown = true;
@@ -194,6 +196,11 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
         observation.source = packet.source;
         observation.destination = packet.destination;
     }
+
+    // Control packets update timing, sequence numbers and roles without changing retained parser storage.
+    if (packet.payload.empty() && retainedBytes <= budget)
+        return Result::Unchanged;
+
     bool updated = false;
     bool invalid = false;
     bool valid = stream.feed(packet.sequence + (syn ? 1 : 0), packet.payload, [&](Bytes bytes)
@@ -233,10 +240,10 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
                 if (!vpnStreams)
                     vpnStreams = std::make_unique<std::array<OpenVpnStream, 2>>();
                 updated = true;
-                return (*vpnStreams)[frameDirection].feed(*parsed, [&](const Hello& hello)
+                return (*vpnStreams)[frameDirection].feed(*parsed, [&](Hello& hello)
                 {
-                    if ((hello.type == 1 || hello.type == 2) && hello.client == client)
-                        applyHello(observation, hello, timestampUs);
+                    if (isTlsHello(hello.type) && hello.client == client)
+                        applyHello(observation, std::move(hello), timestampUs);
                     for (auto& vpnStream : *vpnStreams)
                         vpnStream.selectVersion(observation.version);
                 });
@@ -244,9 +251,9 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
             invalid |= !applyApplication(frameDirection, framed, timestampUs, updated);
             if (framed.kind != FramedMessage::Kind::Tls && framed.kind != FramedMessage::Kind::Tds)
                 return true;
-            return tls[frameDirection].feed(framed.payload, [&](const Hello& hello)
+            return tls[frameDirection].feed(framed.payload, [&](Hello& hello)
             {
-                if (hello.type != 1 && hello.type != 2)
+                if (!isTlsHello(hello.type))
                 {
                     if (!observation.clientHello && !observation.serverHello && hello.type != Ssl2Error)
                         return;
@@ -254,13 +261,14 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
                         observation.protocol = Observation::Protocol::Tls;
                     if (!applyHandshake(observation, hello,
                         (frameDirection == 0 ? key_.a : key_.b) == observation.source,
-                        observation.version < 0x0304, timestampUs))
+                        observation.version < Tls13Version, timestampUs))
                         invalid = true;
                     updated = true;
                     return;
                 }
-                const auto source = (hello.client ? frameDirection : 1 - frameDirection) == 0 ? key_.a : key_.b;
-                const auto destination = (hello.client ? frameDirection : 1 - frameDirection) == 0 ? key_.b : key_.a;
+                const bool clientIsA = (hello.client ? frameDirection : 1 - frameDirection) == 0;
+                const auto source = clientIsA ? key_.a : key_.b;
+                const auto destination = clientIsA ? key_.b : key_.a;
                 if ((observation.clientHello || observation.serverHello || observation.retrySeen) &&
                     observation.source != source)
                 {
@@ -271,31 +279,33 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
                 observation.destination = destination;
                 observation.protocol = Observation::Protocol::Tls;
 
-                applyHello(observation, hello, timestampUs);
                 for (auto& directionStream : tls)
                 {
                     directionStream.expectTls();
                     if (!hello.client)
                         directionStream.selectVersion(hello.version);
                 }
+                applyHello(observation, std::move(hello), timestampUs);
                 updated = true;
             });
         });
     });
 
     // Report parser outcomes; the engine applies its shared memory budget and owns flow retirement.
+    measure();
     const bool framingLimited = framing.limited();
     const bool malformed = stream.malformed() || tls[direction].malformed() || invalid ||
         (!valid && !framingLimited && !stream.limited() && observation.application) ||
         ((observation.ssh && observation.ssh->observed) &&
             !ssh[direction].limited() && !stream.limited());
 
-    if (!valid || invalid || memory() > budget)
+    if (!valid || invalid || retainedBytes > budget)
     {
         if (malformed)
             return Result::Malformed;
         // A stream whose scanned prefix held no handshake ends inspection without evidence being lost.
-        if (memory() <= budget && tls[direction].unmatched() && !observation.recognized() && !observation.retrySeen)
+        if (retainedBytes <= budget && tls[direction].unmatched() &&
+            !observation.recognized() && !observation.retrySeen)
             return Result::Unrecognized;
         return Result::Limited;
     }
@@ -303,7 +313,7 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
         (observation.application->fields.value("smb_encrypted_transform_observed", false) ||
             observation.application->fields.contains("rdp_failure_code"))) ||
         framing.finished() ||
-        (observation.clientHello && observation.serverHello && observation.version >= 0x0304) ||
+        (observation.clientHello && observation.serverHello && observation.version >= Tls13Version) ||
         ((observation.ssh && observation.ssh->observed) ?
             ssh[0].finished() && ssh[1].finished() :
             tls[0].finished() && tls[1].finished()))

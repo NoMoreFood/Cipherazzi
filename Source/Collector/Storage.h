@@ -58,7 +58,12 @@ private:
     std::unique_ptr<HttpSpyStore> httpStore_;
     std::mutex mutex_, finishMutex_;
     std::condition_variable_any changed_;
-    std::deque<Observation> queue_;
+    struct QueuedObservation
+    {
+        Observation observation;
+        size_t bytes{};
+    };
+    std::deque<QueuedObservation> queue_;
     std::deque<EndpointEvent> events_;
     struct QueuedExchange
     {
@@ -69,7 +74,7 @@ private:
     std::map<std::pair<uint64_t, uint32_t>, HttpExchange*> exchangeIndex_;
     size_t queueBytes_{}, eventBytes_{}, exchangeBytes_{};
     // deque references remain stable until take removes the observation and its index entry under the same lock.
-    std::unordered_map<uint64_t, Observation*> pending_;
+    std::unordered_map<uint64_t, QueuedObservation*> pending_;
     std::exception_ptr error_;
     std::string finalStatus_{"stopped"};
     State state_{State::Accepting};

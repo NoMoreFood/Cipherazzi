@@ -61,10 +61,25 @@ inline constexpr uint16_t EtherTypeVlan = 0x8100;
 inline constexpr uint16_t EtherTypeIpv6 = 0x86dd;
 inline constexpr uint16_t EtherTypeQinQ = 0x88a8;
 inline constexpr uint16_t EtherTypeRoceV1 = 0x8915;
+inline constexpr size_t Ipv4MinimumBytes = 20, Ipv6HeaderBytes = 40;
+inline constexpr uint16_t Ipv4OffsetMask = 0x1fff, Ipv4MoreFragments = 0x2000;
+inline constexpr uint16_t Ipv4FragmentMask = Ipv4OffsetMask | Ipv4MoreFragments;
+constexpr size_t ipv4HeaderBytes(uint8_t first) { return (first & 15) * 4ULL; }
 inline constexpr uint8_t IpProtocolTcp = 6;
 inline constexpr uint8_t IpProtocolUdp = 17;
+inline constexpr uint8_t IpProtocolFragment = 44;
 inline constexpr uint8_t IpProtocolEsp = 50;
 inline constexpr uint8_t IpProtocolAh = 51;
+inline constexpr int MaximumIpv6Extensions = 8;
+inline constexpr size_t Ipv6FragmentBytes = 8;
+inline constexpr uint16_t Ipv6OffsetMask = 0xfff8, Ipv6MoreFragments = 1;
+inline constexpr uint16_t Ipv6FragmentMask = Ipv6OffsetMask | Ipv6MoreFragments;
+constexpr bool isTcpOrUdp(int protocol) { return protocol == IpProtocolTcp || protocol == IpProtocolUdp; }
+constexpr bool isIpv6Extension(uint8_t protocol)
+{
+    // Hop-by-hop, routing, destination options and authentication headers can precede a fragment.
+    return protocol == 0 || protocol == 43 || protocol == 60 || protocol == IpProtocolAh;
+}
 inline constexpr uint8_t TcpFlagFin = 0x01;
 inline constexpr uint8_t TcpFlagSyn = 0x02;
 inline constexpr uint8_t TcpFlagRst = 0x04;
@@ -346,17 +361,17 @@ uint64_t little64(Bytes bytes, size_t offset);
 
 // Removes an Ethernet header and up to two VLAN tags, leaving the payload, and returns the EtherType; a frame
 // too short for them returns nothing. Each tag's identifier is stored when the caller asks for them.
-std::optional<uint16_t> stripEthernet(Bytes& frame, std::array<uint16_t, 2>* vlans = nullptr);
+[[nodiscard]] std::optional<uint16_t> stripEthernet(Bytes& frame, std::array<uint16_t, 2>* vlans = nullptr);
 
 // Places a fragment into a partly received message, where `present` marks the bytes already held. Bytes that
 // arrive again must match what is held: the result is the number of new bytes, or nothing on a contradiction.
-std::optional<size_t> placeFragment(std::vector<uint8_t>& bytes, std::vector<uint8_t>& present, size_t offset,
-    Bytes fragment);
+[[nodiscard]] std::optional<size_t> placeFragment(std::vector<uint8_t>& bytes,
+    std::vector<uint8_t>& present, size_t offset, Bytes fragment);
 std::string hex16(uint16_t value);
 std::string hex24(uint32_t value);
 std::string hex32(uint32_t value);
 std::string hex(Bytes bytes);
-bool unhex(std::string_view text, std::vector<uint8_t>& out);
+[[nodiscard]] bool unhex(std::string_view text, std::vector<uint8_t>& out);
 std::string versionName(uint16_t version);
 std::string cipherName(uint32_t cipher);
 int cipherId(std::string_view name);

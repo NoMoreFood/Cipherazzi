@@ -938,8 +938,16 @@ void networkCoverage()
                 pieces.push_back(ipFragment(datagram, ipv6, offset, std::min(size_t{24}, payload - offset),
                     offset + 24 < payload));
             std::shuffle(pieces.begin(), pieces.end(), std::mt19937(seed));
+
+            // Exercise the same fragmented transport as raw IP and inside stacked VLAN headers.
+            Buffer ethernet(12);
+            append(ethernet, Buffer{0x88, 0xa8, 0, 1, 0x81, 0, 0, 2});
+            word(ethernet, ipv6 ? EtherTypeIpv6 : EtherTypeIpv4);
             for (const auto& piece : pieces)
-                engine.packet(piece, PacketKind::Ip, 1000000);
+                if (seed % 2)
+                    engine.packet(concat({ethernet, piece}), PacketKind::Ethernet, 1000000);
+                else
+                    engine.packet(piece, PacketKind::Ip, 1000000);
             require(!observations.empty() && observations.back().clientHello && counters.malformed == 0,
                 "Out-of-order IP fragments lost the TLS hello");
             engine.expire(40000000, true);
@@ -1122,6 +1130,14 @@ void networkCoverage()
     engine.packet(migratedIp, PacketKind::Ip, 2000000);
     require(observations.back().flowId == original.flowId && observations.back().quicPaths.size() == 2,
         "A visible QUIC CID failed to link a changed UDP tuple");
+
+    // An unrecognized Handshake packet can precede a recognizable short header in the same datagram.
+    Buffer coalesced{0xe0, 0, 0, 0, 1, 1, 0xaa, 0, 20};
+    coalesced.resize(coalesced.size() + 20);
+    append(coalesced, shortPacket);
+    engine.packet(ipTransport(coalesced, false), PacketKind::Ip, 3000000);
+    require(observations.back().flowId == original.flowId && observations.back().quicPaths.size() == 3 &&
+        observations.back().quicPaths.back().packets == 1, "Coalesced QUIC path evidence was lost or duplicated");
     engine.expire(40000000, true);
     require(counters.bufferedBytes == 0, "QUIC path tracking leaked its budget");
 }

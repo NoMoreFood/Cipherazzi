@@ -139,6 +139,8 @@ def main():
         "short-interface": section() + block(1, bytes(4)),
         "short-packet": prefix + block(6, bytes(16)),
         "timestamp-overflow": section() + interface(resolution=0) + packet(capture.packets[0], 0xFFFFFFFFFFFFFFFF),
+        "past-calendar": section() + interface(offset=-62135596801) + packet(capture.packets[0], 0),
+        "future-calendar": prefix + packet(capture.packets[0], 253402300800000000),
         "binary-overflow": section() + interface(resolution=128) + packet(capture.packets[0], 0xFFFFFFFFFFFFFFFF),
         "offset-overflow": section() + interface(offset=0x7FFFFFFFFFFFFFFF) + packet(capture.packets[0], 0),
     }

@@ -41,7 +41,8 @@ size_t FlowHash::operator()(const FlowKey& key) const noexcept
     uint64_t hash = Fnv1a64OffsetBasis;
     for (const auto* endpoint : {&key.a, &key.b})
     {
-        for (const auto byte : endpoint->address)
+        const Bytes address = endpoint->address;
+        for (const auto byte : endpoint->family == 4 ? address.first(4) : address)
             hash = (hash ^ byte) * Fnv1a64Prime;
         hash = (hash ^ endpoint->port) * Fnv1a64Prime;
         hash = (hash ^ endpoint->family) * Fnv1a64Prime;

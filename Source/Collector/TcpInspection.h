@@ -15,14 +15,16 @@ public:
     enum class Result { Unchanged, Updated, Complete, Unrecognized, Malformed, Limited };
     TcpInspection(const FlowKey& key, uint64_t id, int64_t timestampUs,
         bool raw, bool http);
-    Result feed(const TransportPacket& packet, int64_t timestampUs, size_t budget);
+    [[nodiscard]] Result feed(const TransportPacket& packet, int64_t timestampUs, size_t budget);
     void finishSamples();
     bool expired(int64_t timestampUs) const;
-    size_t memory() const;
+    void measure();
+    size_t retainedBytes{};
     Observation observation;
 
 private:
-    bool applyApplication(int frameDirection, const FramedMessage& framed, int64_t timestampUs, bool& updated);
+    [[nodiscard]] bool applyApplication(int frameDirection, const FramedMessage& framed,
+        int64_t timestampUs, bool& updated);
     FlowKey key_;
     bool rawEnabled_{}, httpEnabled_{};
     TcpStream streams[2];

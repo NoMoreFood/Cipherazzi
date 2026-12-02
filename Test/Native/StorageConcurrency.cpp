@@ -299,6 +299,12 @@ void captureQueueConcurrency()
     // Burst packets wrap both rings while a slower consumer checks every byte and the original ordering.
     PacketQueue queue(64, 32768);
     constexpr int64_t count = 20000;
+    auto packetSize = [](int64_t index)
+    {
+        // Alternate ACK bursts that fill the slot ring with payloads that exhaust the byte ring first.
+        return index % 512 < 256 ? size_t{54} :
+            static_cast<size_t>(54 + index * 7919 % (PacketMonitorCaptureLimit - 53));
+    };
     std::atomic<bool> cancel{};
     std::atomic<size_t> full{};
     std::jthread producer([&]
@@ -306,7 +312,7 @@ void captureQueueConcurrency()
         Buffer bytes(PacketMonitorCaptureLimit);
         for (int64_t index = 0; index < count && !cancel; ++index)
         {
-            const auto length = static_cast<size_t>(54 + index * 7919 % (PacketMonitorCaptureLimit - 53));
+            const auto length = packetSize(index);
             std::fill_n(bytes.begin(), length, static_cast<uint8_t>(index));
             while (!cancel && !queue.push(Bytes(bytes).first(length), PacketKind::Ethernet, index))
             {
@@ -322,7 +328,7 @@ void captureQueueConcurrency()
         {
             const auto packet = queue.take(std::chrono::seconds(5));
             require(packet && packet->timestamp == index && packet->kind == PacketKind::Ethernet &&
-                packet->bytes.size() == static_cast<size_t>(54 + index * 7919 % (PacketMonitorCaptureLimit - 53)),
+                packet->bytes.size() == packetSize(index),
                 "Packet queue lost ordering, length, or metadata");
             require(std::ranges::all_of(packet->bytes, [index](uint8_t value)
             {
@@ -331,8 +337,18 @@ void captureQueueConcurrency()
             queue.release();
         }
         require(full != 0, "Packet queue test did not exercise backpressure");
-        queue.wake();
-        require(!queue.take(std::chrono::milliseconds(1)), "Packet queue stop signal created a packet");
+
+        // A producer can publish and stop between a consumer timeout and its shutdown check.
+        require(!queue.take(std::chrono::milliseconds(1)), "Unexpected packet before shutdown");
+        const Buffer last{1, 2, 3};
+        require(queue.push(last, PacketKind::Ip, count), "Final packet could not be queued");
+        queue.finish();
+        require(!queue.drained(), "A timeout hid the last packet at shutdown");
+        const auto packet = queue.take(std::chrono::seconds(1));
+        require(packet && packet->timestamp == count && std::ranges::equal(packet->bytes, last),
+            "Shutdown lost the last packet");
+        queue.release();
+        require(!queue.take(std::chrono::seconds(1)) && queue.drained(), "Shutdown did not drain the queue");
     }
     catch (...)
     {

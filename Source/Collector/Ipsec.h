@@ -32,7 +32,7 @@ private:
         uint32_t sequence{};
         int64_t published{};
     };
-    void publish(const Key& key, Flow& flow, const std::function<void(Observation)>& sink);
+    static void publish(const Key& key, Flow& flow, const std::function<void(Observation)>& sink);
     Counters& counters_;
     std::map<Key, Flow> flows_;
 };
