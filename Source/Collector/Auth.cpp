@@ -11,25 +11,37 @@ namespace Cipherazzi
 namespace AuthDetail
 {
 
-// Only definite lengths and single-byte tags are accepted; `whole` receives the full element. DER lengths must be
-// minimally encoded, which the BER that LDAP uses does not require.
+// DER requires minimal lengths. LDAP accepts the BER long form even for short values.
+bool definiteLength(Bytes input, size_t& header, size_t& length, bool minimal, size_t maxBytes, bool* incomplete)
+{
+    header = 2;
+    length = input[1];
+    if (!(length & 0x80))
+        return true;
+    const size_t count = length & 0x7f;
+    if (!count || count > maxBytes)
+        return false;
+    header += count;
+    if (input.size() < header)
+    {
+        if (incomplete)
+            *incomplete = true;
+        return false;
+    }
+    if (minimal && !input[2])
+        return false;
+    length = 0;
+    for (size_t index = 2; index < header; ++index)
+        length = (length << 8) | input[index];
+    return !minimal || length >= 128;
+}
+
+// Only definite lengths and single-byte tags are accepted; `whole` receives the full element.
 bool derRead(Bytes& input, uint8_t& tag, Bytes& value, Bytes* whole = nullptr, bool minimal = true)
 {
-    if (input.size() < 2 || (input[0] & 0x1f) == 0x1f)
+    size_t length, header;
+    if (input.size() < 2 || (input[0] & 0x1f) == 0x1f || !definiteLength(input, header, length, minimal, 4, nullptr))
         return false;
-    size_t length = input[1], header = 2;
-    if (length & 0x80)
-    {
-        const size_t count = length & 0x7f;
-        if (!count || count > 4 || input.size() < 2 + count || (minimal && !input[2]))
-            return false;
-        length = 0;
-        for (size_t index = 0; index < count; ++index)
-            length = (length << 8) | input[2 + index];
-        if (minimal && length < 128)
-            return false;
-        header += count;
-    }
     if (length > input.size() - header)
         return false;
     tag = input[0];
@@ -276,11 +288,10 @@ bool preauthentication(Bytes element, Json& names, Visit&& visit)
     names = Json::array();
     while (!content.empty())
     {
-        uint8_t tag;
         Bytes entry, value;
         Members data;
         int64_t type;
-        if (names.size() == 32 || !derRead(content, tag, entry) || tag != 0x30 || !derMembers(entry, data) ||
+        if (names.size() == 32 || !derExpect(content, 0x30, entry) || !derMembers(entry, data) ||
             !data.integer(1, type) || !data.get(2, 0x04, value) || !visit(type, value))
             return false;
         names.push_back(preauthName(type));
@@ -423,15 +434,14 @@ bool kerberosError(Bytes element, Json& fields, Bytes* errorData = nullptr)
                 if (!derOnly(value, 0x30, list)) return false;
                 while (!list.empty())
                 {
-                    uint8_t tag;
                     Bytes entry;
                     Members item;
                     int64_t etype;
-                    if (supported.size() == 32 || !derRead(list, tag, entry) || tag != 0x30 ||
+                    if (supported.size() == 32 || !derExpect(list, 0x30, entry) ||
                         !derMembers(entry, item) || !item.integer(0, etype) || etype < INT32_MIN || etype > INT32_MAX)
                         return false;
                     const auto label = etypeName(etype);
-                    if (std::find(supported.begin(), supported.end(), label) == supported.end())
+                    if (!std::ranges::contains(supported.elements(), Json(label)))
                         supported.push_back(label);
                 }
                 return true;
@@ -486,7 +496,7 @@ constexpr uint8_t NegoExOid[] = {0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02,
 template <size_t N>
 bool sameOid(Bytes value, const uint8_t (&known)[N])
 {
-    return value.size() == N && std::equal(value.begin(), value.end(), known);
+    return std::ranges::equal(value, known);
 }
 
 bool oidName(Bytes oid, std::string& name)
@@ -750,9 +760,8 @@ bool iakerbToken(Bytes content, bool response, Json& found)
         return kerberosToken(content, response, found);
     content = content.subspan(2);
     Bytes header, realm, cookie;
-    uint8_t tag;
     Members members;
-    if (!derRead(content, tag, header) || tag != 0x30 || !derMembers(header, members) ||
+    if (!derExpect(content, 0x30, header) || !derMembers(header, members) ||
         !members.get(1, 0x0c, realm) || realm.size() > 256 ||
         std::ranges::any_of(realm, [](uint8_t value) { return value < 0x20 || value > 0x7e; }) ||
         (members.has(2) && !members.get(2, 0x04, cookie)))
@@ -916,29 +925,10 @@ size_t kerberosMessageSize(Bytes prefix, bool* incomplete)
 {
     if (prefix.size() < 2 || !isKerberosTag(prefix[0]))
         return 0;
-    size_t length = prefix[1], header = 2;
-    if (length & 0x80)
-    {
-        // Three length bytes describe messages beyond 64 KiB; the caller bounds the total it will buffer.
-        const size_t count = length & 0x7f;
-        if (!count || count > 3)
-            return 0;
-        if (prefix.size() < 2 + count)
-        {
-            if (incomplete)
-                *incomplete = true;
-            return 0;
-        }
-        if (!prefix[2])
-            return 0;
-        length = 0;
-        for (size_t index = 0; index < count; ++index)
-            length = (length << 8) | prefix[2 + index];
-        if (length < 128)
-            return 0;
-        header += count;
-    }
-    return header + length;
+
+    // Three length bytes describe messages beyond 64 KiB; the caller bounds the total it will buffer.
+    size_t length, header;
+    return definiteLength(prefix, header, length, true, 3, incomplete) ? header + length : 0;
 }
 
 bool parseKerberos(Bytes message, Json& fields)
@@ -1011,9 +1001,8 @@ bool parsePasswordChange(Bytes message, Json& fields)
     else
     {
         // An unauthenticated failure states its result code in clear; the accompanying text is not retained.
-        Bytes remaining = protectedPart, value, data;
-        uint8_t tag;
-        if (!derRead(remaining, tag, value) || !remaining.empty() || tag != 0x7e || !kerberosError(value, found, &data))
+        Bytes value, data;
+        if (!derOnly(protectedPart, 0x7e, value) || !kerberosError(value, found, &data))
             return false;
         Json out = Json::object();
         if (data.size() >= 2)
@@ -1055,7 +1044,7 @@ bool digestMd5Directives(Bytes credentials, bool client, Json& fields)
         if (text.empty())
             break;
         const auto equal = text.find('=');
-        if (equal == text.npos || equal == 0 || equal > 32)
+        if (equal == 0 || equal > 32)
             return false;
         const auto key = text.substr(0, equal);
         if (std::ranges::any_of(key, [](char value) { return (value < 'a' || value > 'z') && value != '-'; }))
@@ -1094,7 +1083,7 @@ bool digestMd5Directives(Bytes credentials, bool client, Json& fields)
         {
             const auto end = text.find(',');
             value = text.substr(0, end);
-            text.remove_prefix(end == text.npos ? text.size() : end);
+            text.remove_prefix(value.size());
         }
         if (value.size() > 256 || std::ranges::any_of(value,
             [](char letter) { return letter < 0x20 || letter > 0x7e; }))
@@ -1153,26 +1142,16 @@ size_t ldapMessageSize(Bytes prefix, bool* incomplete)
         return 0;
     if (prefix.size() < 2)
         return more();
-    size_t length = prefix[1], header = 2;
-    if (length & 0x80)
-    {
-        const size_t count = length & 0x7f;
-        if (!count || count > 4)
-            return 0;
-        if (prefix.size() < 2 + count)
-            return more();
-        length = 0;
-        for (size_t index = 0; index < count; ++index)
-            length = (length << 8) | prefix[2 + index];
-        header += count;
-    }
+    size_t length, header;
+    if (!definiteLength(prefix, header, length, false, 4, incomplete))
+        return 0;
     if ((prefix.size() > header && prefix[header] != 0x02) ||
         (prefix.size() > header + 1 && (!prefix[header + 1] || prefix[header + 1] > 4)))
         return 0;
     if (prefix.size() < header + 2 || prefix.size() <= header + 2 + prefix[header + 1])
         return more();
     const size_t id = prefix[header + 1];
-    return length >= id + 4 && std::ranges::find(operations, prefix[header + 2 + id]) != std::end(operations) ?
+    return length >= id + 4 && std::ranges::contains(operations, prefix[header + 2 + id]) ?
         header + length : 0;
 }
 

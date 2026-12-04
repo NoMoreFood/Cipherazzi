@@ -181,7 +181,7 @@ bool smbLegacy(Bytes bytes, Json& fields)
                 ++position;
             const auto name = data.subspan(start, position - start);
             if (position == data.size() || name.empty() || name.size() > 64 ||
-                std::any_of(name.begin(), name.end(), [](uint8_t value) { return value < 32 || value > 126; }))
+                std::ranges::any_of(name, [](uint8_t value) { return value < 32 || value > 126; }))
                 return false;
             dialects.push_back(std::string(name.begin(), name.end()));
             const auto& dialect = dialects.back().string();
@@ -450,7 +450,7 @@ bool smbNegotiate(Bytes bytes, bool response, Json& fields)
         const auto type = little16(bytes, contextOffset);
         const auto length = little16(bytes, contextOffset + 2);
         if (little32(bytes, contextOffset + 4) || length > bytes.size() - contextOffset - 8 ||
-            std::ranges::find(seen, type) != seen.end())
+            std::ranges::contains(seen, type))
             return false;
         seen.push_back(type);
         const auto data = bytes.subspan(contextOffset + 8, length);
@@ -468,7 +468,7 @@ bool smbNegotiate(Bytes bytes, bool response, Json& fields)
             for (size_t item = 0; item < count; ++item)
             {
                 const auto id = hex16(little16(data, headerSize + item * 2));
-                if (type == 7 && std::find(algorithms.begin(), algorithms.end(), id) != algorithms.end())
+                if (type == 7 && std::ranges::contains(algorithms.elements(), Json(id)))
                     return false;
                 algorithms.push_back(id);
             }
@@ -516,7 +516,7 @@ bool smb(Bytes bytes, Json& fields, bool& limited)
         fields["smb_encrypted_transform_observed"] = true;
         return true;
     }
-    if (bytes[0] != 0xfe || bytes.size() < 64 || little16(bytes, 4) != 64)
+    if (bytes[0] != 0xfe || bytes.size() < Smb2HeaderBytes || little16(bytes, 4) != Smb2HeaderBytes)
         return false;
 
     // The signed flag establishes framing evidence without asserting cryptographic verification.
@@ -541,10 +541,10 @@ bool parseSmb(Bytes bytes, Json& fields, bool& limited)
 {
     // Compound command offsets are relative to each SMB header; publish evidence only after every part is valid.
     Json parsed = Json::object();
-    for (size_t count = 0; count < 64; ++count)
+    for (size_t count = 0; count < MaximumSmbCommands; ++count)
     {
-        const size_t next = bytes.size() >= 64 && bytes[0] == 0xfe ? little32(bytes, 20) : 0;
-        if (next && (next < 64 || next % 8 || next >= bytes.size()))
+        const size_t next = bytes.size() >= Smb2HeaderBytes && bytes[0] == 0xfe ? little32(bytes, 20) : 0;
+        if (!validNextCommand(next, bytes.size()))
             return false;
         Json part = Json::object();
         if (!smb(next ? bytes.first(next) : bytes, part, limited))

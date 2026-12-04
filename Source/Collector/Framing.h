@@ -9,7 +9,7 @@
 
 namespace Cipherazzi
 {
-bool parseSmb(Bytes bytes, Json& fields, bool& limited);
+[[nodiscard]] bool parseSmb(Bytes bytes, Json& fields, bool& limited);
 
 // Derives the outcomes that depend on both peers' messages from a connection's merged evidence.
 void resolveNegotiation(Json& fields);
@@ -44,7 +44,7 @@ class FramedStream
 {
 public:
     using Sink = std::function<bool(const FramedMessage&)>;
-    bool feed(Bytes bytes, const Sink& sink);
+    [[nodiscard]] bool feed(Bytes bytes, const Sink& sink);
     FramedStream() = default;
     void configurePort(uint16_t port) { servicePort_ = port; }
     size_t memory() const
@@ -108,7 +108,7 @@ public:
         FramedStream(http_, database_, smbPipes_, 1, secondPort, firstPort)} {}
     FramedConnection(const FramedConnection&) = delete;
     FramedConnection& operator=(const FramedConnection&) = delete;
-    bool feed(int direction, Bytes bytes, const Sink& sink);
+    [[nodiscard]] bool feed(int direction, Bytes bytes, const Sink& sink);
     bool finished() const { return streams_[0].finished() && streams_[1].finished(); }
     bool limited() const { return streams_[0].limited() || streams_[1].limited(); }
     bool tunnel() const { return http_.upgrade == HttpState::Upgrade::Tunnel; }

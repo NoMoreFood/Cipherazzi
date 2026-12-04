@@ -9,13 +9,13 @@ namespace Cipherazzi
 size_t kerberosMessageSize(Bytes prefix, bool* incomplete = nullptr);
 
 // One DER-encoded Kerberos message; evidence is published only after the whole message is valid.
-bool parseKerberos(Bytes message, Json& fields);
+[[nodiscard]] bool parseKerberos(Bytes message, Json& fields);
 
 // Size declared by a Kerberos change-password message (RFC 3244) read from its first bytes; zero if implausible.
 size_t passwordMessageSize(Bytes prefix, bool* incomplete = nullptr);
 
 // One change-password request or reply; the new password and the result of a completed change stay encrypted.
-bool parsePasswordChange(Bytes message, Json& fields);
+[[nodiscard]] bool parsePasswordChange(Bytes message, Json& fields);
 
 // An SMB2 security buffer (SPNEGO, Kerberos, or NTLMSSP); undecodable tokens are flagged, never fatal.
 void parseSecurityBuffer(Bytes buffer, bool response, Json& fields);
@@ -32,7 +32,7 @@ struct LdapMessageInfo
 };
 
 // One LDAP message. Bind and StartTLS exchanges yield evidence; every other operation is valid and yields none.
-bool parseLdap(Bytes message, Json& fields, LdapMessageInfo* info = nullptr,
+[[nodiscard]] bool parseLdap(Bytes message, Json& fields, LdapMessageInfo* info = nullptr,
     uint32_t expectedStartTlsId = 0);
 
 // How a SASL security layer protects the buffer that begins with these bytes, its four-byte length included:

@@ -31,8 +31,7 @@ bool validToken(std::string_view value)
 {
     return !value.empty() && std::all_of(value.begin(), value.end(), [](unsigned char ch)
     {
-        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-            std::string_view("!#$%&'*+-.^_`|~").find(ch) != std::string_view::npos;
+        return lowerTokenChar(ch) || (ch >= 'A' && ch <= 'Z');
     });
 }
 
@@ -48,7 +47,7 @@ std::string_view trim(std::string_view text)
 std::vector<uint8_t> decodeBase64(std::string_view value)
 {
     // Validate complete base64 groups and their padding before decoding.
-    if (value.empty() || value.size() > 32768 || value.size() % 4 == 1)
+    if (value.empty() || value.size() > MaximumHttpHeaders || value.size() % 4 == 1)
         return {};
     std::string padded(value);
     padded.append((4 - padded.size() % 4) % 4, '=');
@@ -178,9 +177,9 @@ CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort)
 
 bool parseHttp2Settings(Bytes bytes, Http2Settings& settings)
 {
-    if (bytes.size() % 6)
+    if (bytes.size() % Http2SettingBytes)
         return false;
-    for (size_t offset = 0; offset < bytes.size(); offset += 6)
+    for (size_t offset = 0; offset < bytes.size(); offset += Http2SettingBytes)
     {
         const auto id = be16(bytes, offset);
         const auto value = be32(bytes, offset + 2);
@@ -217,8 +216,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
 {
     const auto text = view(header);
     const auto firstEnd = text.find("\r\n");
-    if (firstEnd == std::string_view::npos || firstEnd > 8192 || header.size() > 32768 ||
-        !text.ends_with("\r\n\r\n"))
+    if (firstEnd == std::string_view::npos || firstEnd > MaximumTextLine ||
+        header.size() > MaximumHttpHeaders || !text.ends_with("\r\n\r\n"))
         return false;
     const auto first = text.substr(0, firstEnd);
     const bool response = first.starts_with("HTTP/1.");
@@ -377,7 +376,7 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
 bool parseMailLine(Bytes bytes, CleartextProtocol protocol, unsigned& authStep, Json& fields)
 {
     const auto line = trim(view(bytes));
-    if (line.empty() || line.size() > 8192)
+    if (line.empty() || line.size() > MaximumTextLine)
         return false;
 
     const auto plainField = protocol == CleartextProtocol::Smtp ? "smtp_auth_plain_observed" :

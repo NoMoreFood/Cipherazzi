@@ -13,12 +13,17 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
 {
     if (finished_)
         return true;
-    if (!identified_ && buffer_.empty() && !bytes.empty() &&
-        ((bytes[0] < 32 && bytes[0] != '\r' && bytes[0] != '\n') || bytes[0] > 126))
+
+    // Release pre-banner and packet storage as soon as this direction is done.
+    auto finish = [&]
     {
         finished_ = true;
+        std::vector<uint8_t>().swap(buffer_);
         return true;
-    }
+    };
+    auto bannerByte = [](uint8_t value) { return value == '\r' || (value >= 32 && value <= 126); };
+    if (!identified_ && buffer_.empty() && !bytes.empty() && bytes[0] != '\n' && !bannerByte(bytes[0]))
+        return finish();
     if (buffer_.size() + bytes.size() > 131072)
     {
         limited_ = true;
@@ -33,15 +38,8 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
         const auto start = buffer_.begin() + consumed;
         const auto end = std::find(start, buffer_.end(), '\n');
         const size_t length = static_cast<size_t>(end - start);
-        if (std::any_of(start, end, [](uint8_t value)
-        {
-            return value != '\r' && (value < 32 || value > 126);
-        }) || length > 254 || scanned_ + length > 8192)
-        {
-            finished_ = true;
-            std::vector<uint8_t>().swap(buffer_);
-            return true;
-        }
+        if (!std::all_of(start, end, bannerByte) || length > 254 || scanned_ + length > 8192)
+            return finish();
         if (end == buffer_.end())
             break;
         std::string line(start, end);
@@ -51,13 +49,10 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
         scanned_ += length + 1;
         if (!line.starts_with("SSH-"))
             continue;
-        if ((!line.starts_with("SSH-2.0-") && !line.starts_with("SSH-1.99-")) ||
-            line.size() <= (line.starts_with("SSH-2.0-") ? 8 : 9) || line.contains('\r'))
-        {
-            finished_ = true;
-            std::vector<uint8_t>().swap(buffer_);
-            return true;
-        }
+        constexpr std::string_view current = "SSH-2.0-", compatible = "SSH-1.99-";
+        const auto prefix = line.starts_with(current) ? current : compatible;
+        if (!line.starts_with(prefix) || line.size() <= prefix.size() || line.contains('\r'))
+            return finish();
         identified_ = true;
         SshMessage message;
         message.type = SshMessage::Type::Banner;
@@ -93,7 +88,7 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
                 if (size > 8192 || size > payload.size() - offset || (index < 8 && !size))
                     return false;
                 const auto names = payload.subspan(offset, size);
-                if (std::any_of(names.begin(), names.end(), [](uint8_t value) { return value < 33 || value > 126; }))
+                if (std::ranges::any_of(names, [](uint8_t value) { return value < 33 || value > 126; }))
                     return false;
                 auto& value = message.algorithms[index];
                 value.assign(names.begin(), names.end());
@@ -104,7 +99,8 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
             if (offset + 5 != payload.size() || payload[offset] > 1 || be32(payload, offset + 1))
                 return false;
             kexInit_ = true;
-            message.speculative = guessNext_ = payload[offset] != 0;
+            guessNext_ = payload[offset] != 0;
+            message.speculative = guessNext_;
             sink(message);
         }
         else if (!speculative && payload[0] == 21)
@@ -114,7 +110,7 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
             SshMessage message;
             message.type = SshMessage::Type::NewKeys;
             sink(message);
-            finished_ = true;
+            return finish();
         }
         else if (kexInit_ && (payload[0] == 31 || payload[0] == 33))
         {
@@ -125,14 +121,10 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
             sink(message);
         }
         else if (payload[0] == 1)
-            finished_ = true;
+            return finish();
         consumed += length + 4;
-        if (finished_)
-            break;
     }
     buffer_.erase(buffer_.begin(), buffer_.begin() + consumed);
-    if (finished_)
-        std::vector<uint8_t>().swap(buffer_);
     return true;
 }
 
@@ -274,7 +266,7 @@ void applyHostKey(Observation::Ssh& ssh, Bytes reply)
         }
         Bytes authorityType, signingType, signingValue;
         if (!takeString(authority, authorityType) || authority.empty() ||
-            text(authorityType).find("-cert-") != std::string::npos ||
+            text(authorityType).contains("-cert-") ||
             !takeString(certificateSignature, signingType) ||
             !takeString(certificateSignature, signingValue) || signingValue.empty() || !certificateSignature.empty())
             return;
@@ -332,7 +324,7 @@ void applySsh(Observation& observation, int peer, const SshMessage& message)
         const auto allowed = "," + server + ",";
         while (std::getline(offered, name, ','))
             if (name != "ext-info-c" && name != "ext-info-s" && !name.starts_with("kex-strict-") &&
-                allowed.find("," + name + ",") != std::string::npos)
+                allowed.contains("," + name + ","))
                 return name;
         return std::string{};
     };

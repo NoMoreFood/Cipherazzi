@@ -16,6 +16,12 @@ namespace Cipherazzi
 namespace FramingDetail
 {
 constexpr size_t FramingLimit = 262144;
+
+auto lineEnd(Bytes bytes)
+{
+    constexpr std::array<uint8_t, 2> endOfLine{'\r', '\n'};
+    return std::ranges::search(bytes, endOfLine).begin();
+}
 constexpr char NoResponse[] = "not a challenge response";
 
 bool rdp(Bytes bytes, Json& fields)
@@ -72,7 +78,7 @@ bool rdp(Bytes bytes, Json& fields)
 
     // The correlation structure follows the request rather than replacing its trailing negotiation fields.
     if (payload.size() != 36 || payload[0] != 6 || payload[1] || little16(payload, 2) != 36 ||
-        std::any_of(payload.begin() + 20, payload.end(), [](uint8_t value) { return value != 0; }))
+        std::ranges::any_of(payload.subspan(20), [](uint8_t value) { return value != 0; }))
         return false;
     fields["rdp_correlation_id"] = hex(payload.subspan(4, 16));
     return true;
@@ -197,7 +203,7 @@ bool rdpMcs(Bytes bytes, bool request, Json& fields)
     // Servers disagree about the connectPDU length, so only the block length bounds the user data.
     constexpr std::array<uint8_t, 7> gcc{0, 5, 0, 0x14, 0x7c, 0, 1};
     size_t length{};
-    if (userData.size() < gcc.size() || !std::equal(gcc.begin(), gcc.end(), userData.begin()))
+    if (!std::ranges::starts_with(userData, gcc))
         return true;
     userData = userData.subspan(gcc.size());
     if (!perLength(userData, length))
@@ -205,7 +211,7 @@ bool rdpMcs(Bytes bytes, bool request, Json& fields)
     if (request)
     {
         constexpr std::array<uint8_t, 12> header{0, 8, 0, 0x10, 0, 1, 0xc0, 0, 'D', 'u', 'c', 'a'};
-        if (userData.size() < header.size() || !std::equal(header.begin(), header.end(), userData.begin()))
+        if (!std::ranges::starts_with(userData, header))
             return true;
         userData = userData.subspan(header.size());
     }
@@ -236,31 +242,33 @@ bool rdpMcs(Bytes bytes, bool request, Json& fields)
         if (seen)
             return false;
         seen = true;
+        static constexpr std::pair<uint32_t, const char*> methods[]{
+            {0, "None"}, {1, "RC4 40-bit"}, {2, "RC4 128-bit"}, {8, "RC4 56-bit"}, {16, "FIPS 3DES"}};
         if (request)
         {
             if (size != 8 && size != 12)
                 return false;
-            const auto methods = little32(block, 4);
+            auto remaining = little32(block, 4);
             Json names = Json::array();
-            for (const auto& [flag, name] : {std::pair{0x01u, "RC4 40-bit"}, {0x02u, "RC4 128-bit"},
-                {0x08u, "RC4 56-bit"}, {0x10u, "FIPS 3DES"}})
-                if (methods & flag)
+            for (const auto& [flag, name] : methods)
+                if (remaining & flag)
+                {
                     names.push_back(name);
-            if (methods & ~0x1bu)
-                names.push_back(hex32(methods & ~0x1bu));
+                    remaining &= ~flag;
+                }
+            if (remaining)
+                names.push_back(hex32(remaining));
             fields["rdp_client_encryption_methods"] = std::move(names);
             continue;
         }
         if (size < 12)
             return false;
         const auto method = little32(block, 4), level = little32(block, 8);
-        const uint32_t methods[]{0, 1, 2, 8, 0x10};
-        const char* const methodNames[]{"None", "RC4 40-bit", "RC4 128-bit", "RC4 56-bit", "FIPS 3DES"};
         const char* const levelNames[]{"None", "Low", "Client compatible", "High", "FIPS"};
-        const auto found = std::find(std::begin(methods), std::end(methods), method);
-        fields["rdp_server_encryption_method"] = found == std::end(methods) ? hex32(method) :
-            methodNames[found - std::begin(methods)];
-        fields["rdp_server_encryption_level"] = level < 5 ? std::string(levelNames[level]) : hex32(level);
+        const auto found = std::ranges::find(methods, method, &std::pair<uint32_t, const char*>::first);
+        fields["rdp_server_encryption_method"] = found == std::end(methods) ? hex32(method) : found->second;
+        fields["rdp_server_encryption_level"] = level < std::size(levelNames) ?
+            std::string(levelNames[level]) : hex32(level);
 
         // Enhanced security reports no encryption and carries neither a server random nor a certificate.
         if (!method && !level)
@@ -295,7 +303,7 @@ bool rdpSecurityExchange(Bytes bytes, Json& fields)
 
     // The client random is RSA encrypted; only the public packet shape and ciphertext length are retained.
     if (userData.size() < 48 || little16(userData, 2) || little32(userData, 4) != userData.size() - 8 ||
-        std::any_of(userData.end() - 8, userData.end(), [](uint8_t byte) { return byte != 0; }))
+        std::ranges::any_of(userData.last(8), [](uint8_t byte) { return byte != 0; }))
         return false;
     fields["rdp_client_security_exchange_observed"] = true;
     fields["rdp_encrypted_client_random_bytes"] = userData.size() - 16;
@@ -479,9 +487,9 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
     };
     if (database_)
         return database_->feed(bytes, databaseSink);
+    const auto iwarpSink = [&](const Json& fields) { return sink({FramedMessage::Kind::Smb, {}, fields}); };
     if (iwarp_)
-        return iwarp_->feed(
-            bytes, [&](const Json& fields) { return sink({FramedMessage::Kind::Smb, {}, fields}); });
+        return iwarp_->feed(bytes, iwarpSink);
     const auto httpSink = [&](const Json& fields) { return sink({FramedMessage::Kind::Http, {}, fields}); };
     if (http2_)
         return http2_->feed(bytes, httpSink);
@@ -498,27 +506,32 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
     }
     buffer_.insert(buffer_.end(), bytes.begin(), bytes.end());
 
+    // Keep the source bytes alive until the receiving parser has consumed its view.
+    auto releaseBuffer = [&](bool valid)
+    {
+        std::vector<uint8_t>().swap(buffer_);
+        return valid;
+    };
+
     // The client preface or an accepted h2c upgrade establishes binary HTTP framing in both directions.
     if (http_ && (mode_ == Mode::Probe || (mode_ == Mode::Text && textProtocol_ == CleartextProtocol::Http &&
             !textBodyRemaining_ && !textChunked_)))
     {
-        constexpr std::string_view preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
         const std::string_view prefix(reinterpret_cast<const char*>(buffer_.data()),
-            std::min(buffer_.size(), preface.size()));
-        if (http_->http2Client < 0 && !prefix.empty() && preface.starts_with(prefix))
+            std::min(buffer_.size(), Http2Preface.size()));
+        if (http_->http2Client < 0 && !prefix.empty() && Http2Preface.starts_with(prefix))
         {
-            if (buffer_.size() < preface.size())
+            if (buffer_.size() < Http2Preface.size())
                 return true;
             http_->http2Client = httpDirection_;
         }
         if (http_->http2Client >= 0)
         {
             http2_ = std::make_unique<Http2Stream>(*http_, httpDirection_);
-            const bool valid = http2_->feed(buffer_, httpSink);
-            std::vector<uint8_t>().swap(buffer_);
-            return valid;
+            return releaseBuffer(http2_->feed(buffer_, httpSink));
         }
-        if (mode_ == Mode::Probe && buffer_.size() >= 9 && buffer_[3] == 4 && !(buffer_[4] & 1) &&
+        if (mode_ == Mode::Probe && buffer_.size() >= Http2HeaderBytes && buffer_[3] == 4 &&
+            !(buffer_[4] & 1) &&
             !(buffer_[5] & 127) && !buffer_[6] && !buffer_[7] && !buffer_[8])
             return true;
     }
@@ -536,9 +549,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         if (databaseState_->kind != DatabaseNegotiation::Kind::None)
         {
             database_ = std::make_unique<DatabaseStream>(*databaseState_, databaseDirection_);
-            const bool valid = database_->feed(buffer_, databaseSink);
-            std::vector<uint8_t>().swap(buffer_);
-            return valid;
+            return releaseBuffer(database_->feed(buffer_, databaseSink));
         }
     }
 
@@ -553,23 +564,18 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             if (buffer_.size() < 20)
                 return true;
             iwarp_ = std::make_unique<IwarpStream>();
-            const bool valid = iwarp_->feed(
-                buffer_, [&](const Json& fields) { return sink({FramedMessage::Kind::Smb, {}, fields}); });
-            std::vector<uint8_t>().swap(buffer_);
-            return valid;
+            return releaseBuffer(iwarp_->feed(buffer_, iwarpSink));
         }
     }
     auto handoffTls = [&](Bytes remaining)
     {
         mode_ = Mode::Direct;
-        const bool valid = remaining.empty() || sink({FramedMessage::Kind::Tls, remaining, {}});
-        std::vector<uint8_t>().swap(buffer_);
-        return valid;
+        return releaseBuffer(remaining.empty() || sink({FramedMessage::Kind::Tls, remaining, {}}));
     };
     const bool textPrefix = !buffer_.empty() &&
         (std::isalpha(buffer_[0]) || buffer_[0] == '+' || buffer_[0] == '*' ||
             (buffer_[0] >= '2' && buffer_[0] <= '5'));
-    const bool tlsPrefix = buffer_.size() >= 3 && buffer_[0] >= 20 && buffer_[0] <= 23 && buffer_[1] == 3;
+    const bool tlsPrefix = buffer_.size() >= 3 && isTlsRecordType(buffer_[0]) && buffer_[1] == 3;
     if (mode_ == Mode::Probe && databaseState_ && buffer_.size() < 8 && !tlsPrefix)
         return true;
     if (mode_ == Mode::Probe && !buffer_.empty() && buffer_[0] != 0 && buffer_[0] != 3 &&
@@ -585,7 +591,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         {
             // The same connection can upgrade to TLS after a text protocol's STARTTLS command.
             if (!textBodyRemaining_ && !textChunked_ && !textAuthStep_ && pending.size() >= 2 &&
-                ((pending[0] >= 20 && pending[0] <= 23 && pending[1] == 3) || (pending[0] & 0x80)))
+                ((isTlsRecordType(pending[0]) && pending[1] == 3) || (pending[0] & 0x80)))
                 return handoffTls(pending);
             if (textBodyRemaining_)
             {
@@ -615,11 +621,10 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                     textChunkCrLf_ = false;
                     continue;
                 }
-                constexpr std::array<uint8_t, 2> endOfLine{'\r', '\n'};
-                const auto end = std::search(pending.begin(), pending.end(), endOfLine.begin(), endOfLine.end());
+                const auto end = lineEnd(pending);
                 if (end == pending.end())
                 {
-                    if (pending.size() > 8192)
+                    if (pending.size() > MaximumTextLine)
                         return false;
                     break;
                 }
@@ -648,11 +653,10 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             if (textProtocol_ == CleartextProtocol::Http)
             {
                 constexpr std::array<uint8_t, 4> endOfHeaders{'\r', '\n', '\r', '\n'};
-                const auto end = std::search(pending.begin(), pending.end(), endOfHeaders.begin(),
-                    endOfHeaders.end());
+                const auto end = std::ranges::search(pending, endOfHeaders).begin();
                 if (end == pending.end())
                 {
-                    if (pending.size() > 32768)
+                    if (pending.size() > MaximumHttpHeaders)
                     {
                         limited_ = true;
                         return false;
@@ -660,7 +664,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                     break;
                 }
                 const size_t size = end - pending.begin() + endOfHeaders.size();
-                if (size > 32768)
+                if (size > MaximumHttpHeaders)
                 {
                     limited_ = true;
                     return false;
@@ -707,10 +711,8 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                         if (http_->upgradeSettings)
                             http_->settings[httpDirection_] = *http_->upgradeSettings;
                         http2_ = std::make_unique<Http2Stream>(*http_, httpDirection_);
-                        const bool valid = sink(message) &&
-                            http2_->feed(Bytes(buffer_).subspan(consumed), httpSink);
-                        std::vector<uint8_t>().swap(buffer_);
-                        return valid;
+                        return releaseBuffer(sink(message) &&
+                            http2_->feed(Bytes(buffer_).subspan(consumed), httpSink));
                     }
                     if (http_)
                         http_->upgrade = HttpState::Upgrade::Other;
@@ -721,11 +723,10 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             }
             else
             {
-                constexpr std::array<uint8_t, 2> endOfLine{'\r', '\n'};
-                const auto end = std::search(pending.begin(), pending.end(), endOfLine.begin(), endOfLine.end());
+                const auto end = lineEnd(pending);
                 if (end == pending.end())
                 {
-                    if (pending.size() > 8192)
+                    if (pending.size() > MaximumTextLine)
                     {
                         limited_ = true;
                         return false;
@@ -748,10 +749,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             if (!message.fields.empty() && !sink(message))
                 return false;
             if (mode_ == Mode::Finished)
-            {
-                std::vector<uint8_t>().swap(buffer_);
-                return true;
-            }
+                return releaseBuffer(true);
             continue;
         }
         if (mode_ == Mode::Probe)
@@ -774,7 +772,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                 mode_ = Mode::Ldap;
             else if (pending[0] == 5 && pending[1] == 0 && (pending[2] == 11 || pending[2] == 14))
             {
-                if (pending.size() < 16)
+                if (pending.size() < RpcHeaderBytes)
                     break;
                 mode_ = Mode::Rpc;
             }
@@ -801,14 +799,12 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             }
             else if (be16(pending, 0) >= 14 && (pending[2] >> 3 == 7 || pending[2] >> 3 == 8))
                 mode_ = Mode::OpenVpn;
-            else if (textPrefix && pending.size() <= 8192 &&
-                std::string_view(reinterpret_cast<const char*>(pending.data()), pending.size()).find("\r\n") ==
-                    std::string_view::npos)
+            else if (textPrefix && pending.size() <= MaximumTextLine && lineEnd(pending) == pending.end())
                 break;
             else
                 return handoffTls(pending);
         }
-        if (mode_ == Mode::Tds && pending[0] >= 20 && pending[0] <= 23 && pending[1] == 3)
+        if (mode_ == Mode::Tds && isTlsRecordType(pending[0]) && pending[1] == 3)
         {
             if (!tdsMessage_.empty())
                 return false;
@@ -858,22 +854,19 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             if (!message.fields.empty() && !sink(message))
                 return false;
             if (mode_ == Mode::Finished)
-            {
-                std::vector<uint8_t>().swap(buffer_);
-                return true;
-            }
+                return releaseBuffer(true);
             consumed += size;
             continue;
         }
-        if (mode_ == Mode::Rpc && pending.size() < 16)
+        if (mode_ == Mode::Rpc && pending.size() < RpcHeaderBytes)
             break;
         const size_t length = mode_ == Mode::OpenVpn ? be16(pending, 0) + 2 :
             mode_ == Mode::Smb ? (static_cast<size_t>(pending[1]) << 16) + be16(pending, 2) + 4 :
             mode_ == Mode::Kerberos ? static_cast<size_t>(be32(pending, 0)) + 4 :
-            mode_ == Mode::Rpc ? (pending[4] == 0x10 ? little16(pending, 8) : be16(pending, 8)) :
+            mode_ == Mode::Rpc ? rpcLength(pending) :
             be16(pending, 2);
         const size_t minimum = mode_ == Mode::OpenVpn ? 3 : mode_ == Mode::Smb ? 4 :
-            mode_ == Mode::Kerberos ? 6 : mode_ == Mode::Rpc ? 16 : 8;
+            mode_ == Mode::Kerberos ? 6 : mode_ == Mode::Rpc ? RpcHeaderBytes : 8;
         if (length < minimum || length > FramingLimit)
         {
             limited_ = length > FramingLimit;
@@ -916,7 +909,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                     {
                         const auto start = offset;
                         if (offset == length || pending[offset++] != 32 || length - offset < 33 ||
-                            std::any_of(pending.begin() + offset, pending.begin() + offset + 32,
+                            std::ranges::any_of(pending.subspan(offset, 32),
                                 [](uint8_t value) { return value < 'A' || value > 'P'; }))
                             return false;
                         offset += 32;
@@ -936,8 +929,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                 if (pending[0] == 0x83 || pending[0] == 0x84)
                 {
                     mode_ = Mode::Finished;
-                    std::vector<uint8_t>().swap(buffer_);
-                    return true;
+                    return releaseBuffer(true);
                 }
                 continue;
             }
@@ -1009,15 +1001,13 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             const bool responseToken = pending[0] == 4 && !tdsTls_ &&
                 (!tdsMessage_.empty() ? tdsLoginResponseToken(tdsMessage_[0]) :
                     !payload.empty() && tdsLoginResponseToken(payload[0]));
-            const bool tlsRecord = !tdsTls_ && !login && !continuation && !responseToken &&
-                !payload.empty() && payload[0] >= 20 && payload[0] <= 23;
+            const bool unclassified = !tdsTls_ && !login && !continuation && !responseToken;
+            const bool tlsRecord = unclassified && !payload.empty() && isTlsRecordType(payload[0]);
             if (tdsMessage_.empty() && ((tdsLoginSeen_ && !continuation) ||
-                (tdsPreloginSeen_ && !tdsTls_ && !login && !continuation && !responseToken && !tlsRecord) ||
-                (tdsSspiMessages_ && !tdsTls_ && !login && !continuation && !responseToken && !tlsRecord)))
+                ((tdsPreloginSeen_ || tdsSspiMessages_) && unclassified && !tlsRecord)))
             {
                 mode_ = Mode::Finished;
-                std::vector<uint8_t>().swap(buffer_);
-                return true;
+                return releaseBuffer(true);
             }
             if ((pending[0] != 0x12 && pending[0] != 4 && !login && !continuation) ||
                 pending[7] || (pending[1] & ~0x1b))
@@ -1088,15 +1078,12 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         if (!sink(message))
             return false;
         if (mode_ == Mode::Finished)
-        {
-            std::vector<uint8_t>().swap(buffer_);
-            return true;
-        }
+            return releaseBuffer(true);
         consumed += length;
     }
     buffer_.erase(buffer_.begin(), buffer_.begin() + consumed);
     if (mode_ == Mode::Tds && (tdsLoginSeen_ || tdsSspiMessages_) && buffer_.empty())
-        std::vector<uint8_t>().swap(buffer_);
+        return releaseBuffer(true);
     return true;
 }
 

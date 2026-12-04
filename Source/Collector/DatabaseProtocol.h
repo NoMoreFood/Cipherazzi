@@ -21,7 +21,7 @@ public:
     using Sink = std::function<bool(Bytes, const Json&, bool)>;
     DatabaseStream(DatabaseNegotiation& negotiation, int direction) : state_(negotiation), direction_(direction) {}
     static DatabaseNegotiation::Kind recognizes(Bytes bytes);
-    bool feed(Bytes bytes, const Sink& sink);
+    [[nodiscard]] bool feed(Bytes bytes, const Sink& sink);
     size_t memory() const { return sizeof(*this) + buffer_.capacity(); }
     bool limited() const { return limited_; }
     bool finished() const { return state_.finished; }

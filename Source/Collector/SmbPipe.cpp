@@ -34,22 +34,34 @@ SmbPipeInspection::Pipe* SmbPipeInspection::pipe(uint64_t session, uint32_t tree
 {
     if (file.size() != 16)
         return nullptr;
-    const auto found = std::find_if(pipes_.begin(), pipes_.end(), [&](const Pipe& item)
+    const auto found = std::ranges::find_if(pipes_, [&](const Pipe& item)
     {
         return !item.legacy && item.session == session && item.tree == tree &&
-            std::equal(item.file.begin(), item.file.end(), file.begin());
+            std::ranges::equal(item.file, file);
     });
     return found == pipes_.end() ? nullptr : &*found;
 }
 
 SmbPipeInspection::Pipe* SmbPipeInspection::legacyPipe(uint16_t user, uint16_t tree, uint16_t file)
 {
-    const auto found = std::find_if(pipes_.begin(), pipes_.end(), [&](const Pipe& item)
+    const auto found = std::ranges::find_if(pipes_, [&](const Pipe& item)
     {
         return item.legacy && item.session == user && item.tree == tree &&
             little16(item.file, 0) == file;
     });
     return found == pipes_.end() ? nullptr : &*found;
+}
+
+void SmbPipeInspection::addPipe(Pipe pipe)
+{
+    if (pipes_.size() == MaxPipes)
+    {
+        forgetPending(pipes_.front());
+        for (const auto& rpc : pipes_.front().rpc)
+            rpcBytes_ -= rpc.size();
+        pipes_.erase(pipes_.begin());
+    }
+    pipes_.push_back(std::move(pipe));
 }
 
 void SmbPipeInspection::forgetPending(const Pipe& pipe)
@@ -85,21 +97,22 @@ void SmbPipeInspection::append(Pipe& pipe, int direction, Bytes bytes, Json& fie
     if (direction < 0 || direction > 1 || pipe.disabled[direction] || bytes.empty())
         return;
     auto& rpc = pipe.rpc[direction];
-    if (bytes.size() > MaxRpcBytes - rpcBytes_)
+    auto disable = [&]
     {
         rpcBytes_ -= rpc.size();
         std::vector<uint8_t>().swap(rpc);
         pipe.disabled[direction] = true;
-        return;
-    }
+    };
+    if (bytes.size() > MaxRpcBytes - rpcBytes_)
+        return disable();
     rpc.insert(rpc.end(), bytes.begin(), bytes.end());
     rpcBytes_ += bytes.size();
-    while (rpc.size() >= 16)
+    while (rpc.size() >= RpcHeaderBytes)
     {
-        if (rpc[0] != 5 || rpc[1] != 0 || (rpc[4] != 0x10 && rpc[4] != 0))
+        if (!validRpcHeader(rpc))
             break;
-        const size_t length = rpc[4] == 0x10 ? little16(rpc, 8) : be16(rpc, 8);
-        if (length < 16)
+        const size_t length = rpcLength(rpc);
+        if (length < RpcHeaderBytes)
             break;
         if (rpc.size() < length)
             return;
@@ -121,11 +134,8 @@ void SmbPipeInspection::append(Pipe& pipe, int direction, Bytes bytes, Json& fie
         rpc.erase(rpc.begin(), rpc.begin() + length);
         rpcBytes_ -= length;
     }
-    if (rpc.size() < 16)
-        return;
-    rpcBytes_ -= rpc.size();
-    std::vector<uint8_t>().swap(rpc);
-    pipe.disabled[direction] = true;
+    if (rpc.size() >= RpcHeaderBytes)
+        disable();
 }
 
 void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
@@ -137,6 +147,11 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
         return;
     }
 
+    auto hasTree = [&](uint64_t session, uint32_t tree)
+    {
+        return std::ranges::any_of(trees_,
+            [&](const Tree& item) { return item.session == session && item.id == tree; });
+    };
     auto dropTree = [&](uint64_t session, uint32_t tree)
     {
         std::erase_if(trees_, [&](const Tree& item) { return item.session == session && item.id == tree; });
@@ -146,16 +161,31 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
         recountRpcBytes();
     };
 
+    auto dropPipe = [&](uint64_t session, uint32_t tree, const auto& file)
+    {
+        std::erase_if(pipes_, [&](const Pipe& item)
+        {
+            return !item.legacy && item.session == session && item.tree == tree && item.file == file;
+        });
+        recountRpcBytes();
+    };
+
     // Every command in a compound has its own SMB2 header, and offsets are relative to that header.
-    for (size_t count = 0; count < 64 && message.size() >= 64; ++count)
+    for (size_t count = 0; count < MaximumSmbCommands && message.size() >= Smb2HeaderBytes; ++count)
     {
         if (message[0] != 0xfe || message[1] != 'S' || message[2] != 'M' || message[3] != 'B' ||
-            little16(message, 4) != 64)
+            little16(message, 4) != Smb2HeaderBytes)
             return;
         const size_t next = little32(message, 20);
-        if (next && (next < 64 || next % 8 || next >= message.size()))
+        if (!validNextCommand(next, message.size()))
             return;
         const Bytes part = next ? message.first(next) : message;
+
+        // For variable-length commands the structure size includes the first byte of the variable buffer.
+        auto hasStructure = [&](uint16_t size)
+        {
+            return part.size() >= Smb2HeaderBytes + (size & ~1u) && little16(part, Smb2HeaderBytes) == size;
+        };
         const uint16_t command = little16(part, 12);
         const uint32_t flags = little32(part, 16);
         const bool response = (flags & 1) != 0, related = (flags & 4) != 0;
@@ -168,38 +198,37 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
         {
             if (!response)
             {
-                if (command == 2 && part.size() >= 68 && little16(part, 64) == 4)
+                if (command == 2 && hasStructure(4))
                 {
                     std::erase_if(trees_, [&](const Tree& item) { return item.session == session; });
                     std::erase_if(pending_, [&](const Pending& item) { return item.session == session; });
                     std::erase_if(pipes_, [&](const Pipe& item) { return !item.legacy && item.session == session; });
                     recountRpcBytes();
                 }
-                else if (command == 4 && part.size() >= 68 && little16(part, 64) == 4)
+                else if (command == 4 && hasStructure(4))
                     dropTree(session, tree);
                 else
                 {
                     Pending pending{session, messageId, tree, {}, static_cast<uint8_t>(command), direction};
                     bool keep = false;
-                    if (command == 3 && part.size() >= 72 && little16(part, 64) == 9)
+                    if (command == 3 && hasStructure(9))
                     {
                         const auto name = content(part, little16(part, 68), little16(part, 70), 72);
                         keep = !name.empty() && name.size() % 2 == 0;
                     }
-                    else if (command == 5 && part.size() >= 120 && little16(part, 64) == 57)
+                    else if (command == 5 && hasStructure(57))
                     {
                         const auto name = content(part, little16(part, 108), little16(part, 110), 120);
                         keep = !name.empty() && name.size() % 2 == 0 &&
-                            std::any_of(trees_.begin(), trees_.end(),
-                                [&](const Tree& item) { return item.session == session && item.id == tree; });
+                            hasTree(session, tree);
                     }
-                    else if (command == 8 && part.size() >= 112 && little16(part, 64) == 49 &&
+                    else if (command == 8 && hasStructure(49) &&
                         little32(part, 100) == 0 && pipe(session, tree, part.subspan(80, 16)))
                     {
                         pending.file = fileId(part, 80);
                         keep = true;
                     }
-                    else if (command == 9 && part.size() >= 112 && little16(part, 64) == 49 &&
+                    else if (command == 9 && hasStructure(49) &&
                         little32(part, 96) == 0)
                     {
                         if (auto* opened = pipe(session, tree, part.subspan(80, 16)))
@@ -208,7 +237,7 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
                             append(*opened, direction, data, fields);
                         }
                     }
-                    else if (command == 11 && part.size() >= 120 && little16(part, 64) == 57 &&
+                    else if (command == 11 && hasStructure(57) &&
                         little32(part, 68) == 0x0011c017)
                     {
                         if (auto* opened = pipe(session, tree, part.subspan(72, 16)))
@@ -223,18 +252,12 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
                             }
                         }
                     }
-                    else if (command == 6 && part.size() >= 88 && little16(part, 64) == 24)
+                    else if (command == 6 && hasStructure(24))
                     {
                         const auto file = fileId(part, 72);
-                        std::erase_if(pipes_,
-                            [&](const Pipe& item)
-                            {
-                                return !item.legacy && item.session == session && item.tree == tree &&
-                                    item.file == file;
-                            });
+                        dropPipe(session, tree, file);
                         std::erase_if(pending_, [&](const Pending& item)
                             { return item.session == session && item.tree == tree && item.file == file; });
-                        recountRpcBytes();
                     }
                     if (keep)
                     {
@@ -251,7 +274,7 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
             }
             else if (status != 0x00000103)
             {
-                const auto matched = std::find_if(pending_.begin(), pending_.end(), [&](const Pending& item)
+                const auto matched = std::ranges::find_if(pending_, [&](const Pending& item)
                 {
                     return item.session == session && item.message == messageId && item.command == command &&
                         item.direction != direction;
@@ -260,8 +283,7 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
                 {
                     const Pending pending = *matched;
                     pending_.erase(matched);
-                    if (status == 0 && command == 3 && tree && part.size() >= 80 &&
-                        little16(part, 64) == 16)
+                    if (status == 0 && command == 3 && tree && hasStructure(16))
                     {
                         dropTree(session, tree);
                         if (part[66] == 2)
@@ -271,33 +293,19 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
                             trees_.push_back({session, tree});
                         }
                     }
-                    else if (status == 0 && command == 5 && part.size() >= 152 && little16(part, 64) == 89 &&
-                        std::any_of(trees_.begin(), trees_.end(),
-                            [&](const Tree& item) { return item.session == session && item.id == pending.tree; }))
+                    else if (status == 0 && command == 5 && hasStructure(89) &&
+                        hasTree(session, pending.tree))
                     {
                         const auto file = fileId(part, 128);
-                        if (!std::all_of(file.begin(), file.end(), [](uint8_t byte) { return byte == 0xff; }))
+                        if (!std::ranges::all_of(file, [](uint8_t byte) { return byte == 0xff; }))
                         {
                             if (auto* opened = pipe(session, pending.tree, file))
                                 forgetPending(*opened);
-                            std::erase_if(pipes_,
-                                [&](const Pipe& item)
-                                {
-                                    return !item.legacy && item.session == session && item.tree == pending.tree &&
-                                        item.file == file;
-                                });
-                            recountRpcBytes();
-                            if (pipes_.size() == MaxPipes)
-                            {
-                                forgetPending(pipes_.front());
-                                for (const auto& rpc : pipes_.front().rpc)
-                                    rpcBytes_ -= rpc.size();
-                                pipes_.erase(pipes_.begin());
-                            }
-                            pipes_.push_back({session, pending.tree, file});
+                            dropPipe(session, pending.tree, file);
+                            addPipe({session, pending.tree, file});
                         }
                     }
-                    else if (status == 0 && command == 8 && part.size() >= 80 && little16(part, 64) == 17 &&
+                    else if (status == 0 && command == 8 && hasStructure(17) &&
                         little32(part, 76) == 0)
                     {
                         if (auto* opened = pipe(session, pending.tree, pending.file))
@@ -306,9 +314,9 @@ void SmbPipeInspection::feed(Bytes message, int direction, Json& fields)
                             append(*opened, direction, data, fields);
                         }
                     }
-                    else if (status == 0 && command == 11 && part.size() >= 112 && little16(part, 64) == 49 &&
+                    else if (status == 0 && command == 11 && hasStructure(49) &&
                         little32(part, 68) == 0x0011c017 &&
-                        std::equal(pending.file.begin(), pending.file.end(), part.begin() + 72))
+                        pending.file == fileId(part, 72))
                     {
                         if (auto* opened = pipe(session, pending.tree, pending.file))
                         {
@@ -354,12 +362,34 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
         recountRpcBytes();
     };
 
+    auto dropFile = [&](uint16_t fid)
+    {
+        dropPipes([&](const Pipe& item)
+        {
+            return item.session == user && item.tree == tree && little16(item.file, 0) == fid;
+        });
+    };
+    auto knownTree = [&]
+    {
+        return std::ranges::any_of(legacyTrees_,
+            [&](const LegacyTree& item) { return item.user == user && item.id == tree; });
+    };
     auto dropLegacyTree = [&](uint16_t owner, uint16_t tid)
     {
         std::erase_if(legacyTrees_, [&](const LegacyTree& item) { return item.user == owner && item.id == tid; });
         std::erase_if(legacyPending_,
             [&](const LegacyPending& item) { return item.user == owner && item.tree == tid; });
         dropPipes([&](const Pipe& item) { return item.session == owner && item.tree == tid; });
+    };
+
+    auto appendData = [&](uint16_t fid, size_t offset, size_t length)
+    {
+        const Bytes data = content(message, offset, length, dataStart);
+        auto* opened = legacyPipe(user, tree, fid);
+        if (!opened || data.empty())
+            return false;
+        append(*opened, direction, data, fields);
+        return true;
     };
 
     // Pair replies by process and multiplex ID, then scope handles to the returned user and tree IDs.
@@ -382,11 +412,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
             const uint16_t fid = little16(words, 0);
             std::erase_if(legacyPending_,
                 [&](const LegacyPending& item) { return item.user == user && item.tree == tree && item.file == fid; });
-            dropPipes([&](const Pipe& item)
-            {
-                return item.session == user && item.tree == tree &&
-                    little16(item.file, 0) == fid;
-            });
+            dropFile(fid);
             return;
         }
 
@@ -397,9 +423,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
             pending.disconnectTree = (little16(words, 4) & 1) != 0;
             keep = little16(words, 6) <= dataLength;
         }
-        else if (command == 0xa2 && words.size() == 48 &&
-            std::any_of(legacyTrees_.begin(), legacyTrees_.end(),
-                [&](const LegacyTree& item) { return item.user == user && item.id == tree; }))
+        else if (command == 0xa2 && words.size() == 48 && knownTree())
             keep = little16(words, 5) && little16(words, 5) <= dataLength;
         else if (command == 0x2e && (words.size() == 20 || words.size() == 24))
         {
@@ -410,9 +434,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
         {
             const uint16_t fid = little16(words, 4);
             const size_t length = size_t(little16(words, 18)) << 16 | little16(words, 20);
-            const Bytes data = content(message, little16(words, 22), length, dataStart);
-            if (auto* opened = legacyPipe(user, tree, fid); opened && data.size() == length && length)
-                append(*opened, direction, data, fields);
+            appendData(fid, little16(words, 22), length);
         }
         else if (command == 0x25 && words.size() == 32 &&
             little16(words, 0) == 0 && little16(words, 18) == 0 &&
@@ -420,14 +442,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
             little16(words, 2) == little16(words, 22))
         {
             pending.file = little16(words, 30);
-            const size_t length = little16(words, 22);
-            const Bytes data = content(message, little16(words, 24), length, dataStart);
-            if (auto* opened = legacyPipe(user, tree, pending.file); opened &&
-                data.size() == length && length)
-            {
-                append(*opened, direction, data, fields);
-                keep = true;
-            }
+            keep = appendData(pending.file, little16(words, 24), little16(words, 22));
         }
         if (keep)
         {
@@ -443,7 +458,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
         return;
     }
 
-    const auto matched = std::find_if(legacyPending_.begin(), legacyPending_.end(), [&](const LegacyPending& item)
+    const auto matched = std::ranges::find_if(legacyPending_, [&](const LegacyPending& item)
     {
         return item.process == process && item.message == mid && item.command == command &&
             item.direction != direction;
@@ -470,37 +485,22 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
         legacyTrees_.push_back({user, tree});
     }
     else if (command == 0xa2 && (words.size() == 68 || words.size() == 84) && user == pending.user &&
-        tree == pending.tree &&
-        std::any_of(legacyTrees_.begin(), legacyTrees_.end(),
-            [&](const LegacyTree& item) { return item.user == user && item.id == tree; }) &&
-        (little16(words, 63) == 1 || little16(words, 63) == 2))
+        tree == pending.tree && knownTree() && (little16(words, 63) == 1 || little16(words, 63) == 2))
     {
         const uint16_t fid = little16(words, 5);
         if (auto* opened = legacyPipe(user, tree, fid))
             forgetPending(*opened);
-        dropPipes([&](const Pipe& item)
-        {
-            return item.session == user && item.tree == tree &&
-                little16(item.file, 0) == fid;
-        });
-        if (pipes_.size() == MaxPipes)
-        {
-            forgetPending(pipes_.front());
-            pipes_.erase(pipes_.begin());
-        }
+        dropFile(fid);
         std::array<uint8_t, 16> file{};
         file[0] = static_cast<uint8_t>(fid);
         file[1] = static_cast<uint8_t>(fid >> 8);
-        pipes_.push_back({user, tree, file, true});
-        recountRpcBytes();
+        addPipe({user, tree, file, true});
     }
     else if (command == 0x2e && words.size() == 24 &&
         user == pending.user && tree == pending.tree)
     {
         const size_t length = size_t(little16(words, 14)) << 16 | little16(words, 10);
-        const Bytes data = content(message, little16(words, 12), length, dataStart);
-        if (auto* opened = legacyPipe(user, tree, pending.file); opened && data.size() == length && length)
-            append(*opened, direction, data, fields);
+        appendData(pending.file, little16(words, 12), length);
     }
     else if (command == 0x25 && words.size() == 20 &&
         user == pending.user && tree == pending.tree && little16(words, 0) == 0 &&
@@ -508,9 +508,7 @@ void SmbPipeInspection::feedLegacy(Bytes message, int direction, Json& fields)
         little16(words, 16) == 0 && words[18] == 0)
     {
         const size_t length = little16(words, 12);
-        const Bytes data = content(message, little16(words, 14), length, dataStart);
-        if (auto* opened = legacyPipe(user, tree, pending.file); opened && data.size() == length && length)
-            append(*opened, direction, data, fields);
+        appendData(pending.file, little16(words, 14), length);
     }
 }
 }

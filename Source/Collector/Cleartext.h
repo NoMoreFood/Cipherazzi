@@ -4,6 +4,9 @@
 
 namespace Cipherazzi
 {
+inline constexpr size_t MaximumTextLine = 8192;
+inline constexpr size_t MaximumHttpHeaders = 32768;
+
 inline constexpr uint16_t PortFtp = 21;
 inline constexpr uint16_t PortSmtp = 25;
 inline constexpr uint16_t PortPop3 = 110;
@@ -20,7 +23,15 @@ constexpr bool isCleartextServicePort(uint16_t port) noexcept
         port == PortSmtps || port == PortSubmission || port == PortFtps || port == PortImaps || port == PortPop3s;
 }
 
+constexpr bool lowerTokenChar(unsigned char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+        std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(ch)) != std::string_view::npos;
+}
+
 enum class HttpMethod : uint8_t { Other, Head, Connect };
+inline constexpr std::string_view Http2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+inline constexpr size_t Http2HeaderBytes = 9, Http2SettingBytes = 6;
 struct Http2Settings
 {
     uint32_t headerTable{4096}, frameLimit{16384};

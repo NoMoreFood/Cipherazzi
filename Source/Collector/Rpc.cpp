@@ -54,11 +54,11 @@ static const char* authLevel(uint8_t level)
 bool parseRpcBind(Bytes pdu, Json& fields)
 {
     // A complete version 5.0 PDU has a 16-byte common header; only bind requests have the context-list body.
-    if (pdu.size() < 16 || pdu[0] != 5 || pdu[1] != 0 || (pdu[4] != 0x10 && pdu[4] != 0))
+    if (!validRpcHeader(pdu))
         return false;
     const bool little = pdu[4] == 0x10;
-    const size_t length = rpc16(pdu, 8, little), authLength = rpc16(pdu, 10, little);
-    if (length != pdu.size() || authLength > length - 16)
+    const size_t length = rpcLength(pdu), authLength = rpc16(pdu, 10, little);
+    if (length != pdu.size() || authLength > length - RpcHeaderBytes)
         return false;
     if (pdu[2] != 11 && pdu[2] != 14)
         return true;

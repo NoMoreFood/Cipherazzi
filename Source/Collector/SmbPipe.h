@@ -7,6 +7,12 @@
 
 namespace Cipherazzi
 {
+inline constexpr size_t Smb2HeaderBytes = 64, MaximumSmbCommands = 64;
+[[nodiscard]] constexpr bool validNextCommand(size_t next, size_t available)
+{
+    return !next || (next >= Smb2HeaderBytes && next % 8 == 0 && next < available);
+}
+
 // Tracks verified SMB named-pipe handles and reads complete DCE/RPC PDUs from their byte streams.
 class SmbPipeInspection
 {
@@ -63,6 +69,7 @@ private:
 
     Pipe* pipe(uint64_t session, uint32_t tree, Bytes file);
     Pipe* legacyPipe(uint16_t user, uint16_t tree, uint16_t file);
+    void addPipe(Pipe pipe);
     void forgetPending(const Pipe& pipe);
     void append(Pipe& pipe, int direction, Bytes bytes, Json& fields);
     void feedLegacy(Bytes message, int direction, Json& fields);
