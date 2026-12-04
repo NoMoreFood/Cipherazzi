@@ -25,12 +25,20 @@ $configuration = Join-Path $testRoot 'Collector.json'
 $installed = $false
 New-Item -ItemType Directory -Path $resultRoot | Out-Null
 New-Item -ItemType Directory -Path $testRoot | Out-Null
-function Run-Collector([string]$Arguments, [string]$Label)
+function Run-Collector([string]$Arguments, [string]$Label, [string]$ExpectedError)
 {
     $process = Start-Process -FilePath (Join-Path $testRoot 'Cipherazzi.Collector.exe') -ArgumentList $Arguments `
         -WorkingDirectory $testRoot -WindowStyle Hidden -Wait -PassThru `
         -RedirectStandardOutput "$resultRoot/$Label.stdout" -RedirectStandardError "$resultRoot/$Label.stderr"
-    if ($process.ExitCode) { throw (Get-Content "$resultRoot/$Label.stderr" -Raw) }
+    if ($ExpectedError)
+    {
+        $stderr = Get-Content -LiteralPath "$resultRoot/$Label.stderr" -Raw
+        if (!$process.ExitCode -or !$stderr -or !$stderr.Contains($ExpectedError))
+        {
+            throw "Collector did not reject $Label as expected (exit $($process.ExitCode)): $stderr"
+        }
+    }
+    elseif ($process.ExitCode) { throw (Get-Content "$resultRoot/$Label.stderr" -Raw) }
 }
 function Send-Http
 {
@@ -66,16 +74,32 @@ try
     @{ db = 'disabled.db'; 'no-http' = $true; 'endpoint-only' = $true; 'endpoint-directory' = 'Endpoint';
         'no-process' = $true } |
         ConvertTo-Json | Set-Content -LiteralPath $configuration -Encoding UTF8
-    Run-Collector '--install --config Collector.json' 'install'
+    $installArguments = '--install --config Collector.json'
+    $dll = Join-Path $testRoot 'CipherazziLoopback/WinDivert.dll'
+    $original = [IO.File]::ReadAllBytes($dll)
+    try
+    {
+        [IO.File]::WriteAllBytes($dll, [byte[]]::new($original.Length))
+        Run-Collector $installArguments 'modified loopback DLL' 'Loopback capture package verification failed'
+        if ((Get-Service Cipherazzi -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $image) -or
+            (Test-Path -LiteralPath $package) -or (Test-Path -LiteralPath $journal))
+        {
+            throw 'The rejected package changed the installed service or its files.'
+        }
+    }
+    finally { [IO.File]::WriteAllBytes($dll, $original) }
+    Run-Collector $installArguments 'install'
     $installed = $true
+    Run-Collector $installArguments 'reinstall'
     $service = Get-CimInstance Win32_Service -Filter "Name='Cipherazzi'"
     if (!$service.PathName.Contains('--config') -or !$service.PathName.Contains($configuration))
     {
         throw 'The service did not preserve the absolute configuration path.'
     }
-    if (!(Test-Path -LiteralPath "$package/WinDivert.dll"))
+    if (!(Test-Path -LiteralPath "$package/WinDivert.dll") -or
+        (Get-FileHash -LiteralPath "$package/WinDivert.dll").Hash -ne (Get-FileHash -LiteralPath $dll).Hash)
     {
-        throw 'The installed package cannot support enabling loopback in the configuration.'
+        throw 'The installed loopback DLL differs from the bundled DLL.'
     }
     Send-Http
     Stop-Service Cipherazzi
@@ -116,7 +140,11 @@ catch
 }
 finally
 {
-    if ($installed) { Run-Collector '--uninstall' 'uninstall' }
+    $service = Get-CimInstance Win32_Service -Filter "Name='Cipherazzi'"
+    if ($installed -or ($service -and $service.PathName.Contains($configuration)))
+    {
+        Run-Collector '--uninstall' 'uninstall'
+    }
     Get-ChildItem -LiteralPath $testRoot -File | Where-Object Extension -In '.db', '.json' |
         Copy-Item -Destination $resultRoot
     if (Test-Path -LiteralPath "$journal/service.log")

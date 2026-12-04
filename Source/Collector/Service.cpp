@@ -1,5 +1,6 @@
 #include "Service.h"
 #include "Capture.h"
+#include "Crypto.h"
 #include "../Shared/FileSecurity.h"
 
 #include <windows.h>
@@ -8,6 +9,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -39,6 +41,20 @@ static constexpr DWORD RestartDelaySecondMs = 15000;
 static constexpr DWORD RestartDelayThirdMs = 60000;
 static constexpr DWORD FailureResetPeriodSeconds = 86400;
 
+struct LoopbackFile
+{
+    const wchar_t* name;
+    DWORD size;
+    std::string_view digest;
+};
+
+// These hashes pin the files from the WinDivert archive verified by Build/Restore.ps1.
+constexpr LoopbackFile LoopbackFiles[]{
+    {L"WinDivert.dll", 47616, "c1e060ee19444a259b2162f8af0f3fe8c4428a1c6f694dce20de194ac8d7d9a2"},
+    {L"WinDivert64.sys", 94144, "8da085332782708d8767bcace5327a6ec7283c17cfb85e40b03cd2323a90ddc2"},
+    {L"LICENSE", 61349, "14a0cb5214d536e4fdae6aa3f5696f981eeda106cd026e9794bba489ee79d628"}
+};
+
 std::filesystem::path executable(bool installed)
 {
     std::wstring buffer(MaximumExtendedPathChars, L'\0');
@@ -50,6 +66,49 @@ std::filesystem::path executable(bool installed)
 }
 
 using FileSecurity::protect;
+
+std::vector<uint8_t> readLoopbackFile(const std::filesystem::path& path, const LoopbackFile& expected)
+{
+    const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(raw != INVALID_HANDLE_VALUE, "Open loopback capture package file");
+    const Handle file(raw, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    require(GetFileInformationByHandle(file.get(), &info), "Inspect loopback capture package file");
+
+    // Keep the verified bytes so installation never reopens the source by name.
+    std::vector<uint8_t> bytes(expected.size);
+    DWORD read = 0;
+    if (GetFileType(file.get()) != FILE_TYPE_DISK ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh != 0 || info.nFileSizeLow != expected.size ||
+        !ReadFile(file.get(), bytes.data(), expected.size, &read, nullptr) || read != expected.size ||
+        sha256(bytes) != expected.digest)
+        throw std::runtime_error("Loopback capture package verification failed for " + utf8(expected.name));
+    return bytes;
+}
+
+void installLoopbackFile(const std::filesystem::path& path, Bytes bytes, SECURITY_ATTRIBUTES& security)
+{
+    // Publish the complete file atomically in the protected destination directory.
+    auto temporary = path;
+    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64()) + L".tmp";
+    const auto raw = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, &security, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    require(raw != INVALID_HANDLE_VALUE, "Stage loopback package file");
+    std::unique_ptr<const wchar_t, decltype(&DeleteFileW)> staged(temporary.c_str(), DeleteFileW);
+    Handle file(raw, CloseHandle);
+    const auto size = static_cast<DWORD>(bytes.size());
+    DWORD written = 0;
+    require(WriteFile(file.get(), bytes.data(), size, &written, nullptr), "Write staged loopback package file");
+    if (written != size)
+        throw std::runtime_error("Could not write the complete loopback package file");
+    require(FlushFileBuffers(file.get()), "Flush staged loopback package file");
+    file.reset();
+    require(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_WRITE_THROUGH),
+        "Install verified loopback package file");
+    static_cast<void>(staged.release());
+}
 
 std::wstring quote(const std::wstring& value)
 {
@@ -340,8 +399,7 @@ void installService(const std::vector<std::wstring>& arguments)
     const bool loopback = std::ranges::find(arguments, L"--config") != arguments.end() ||
         (std::ranges::find(arguments, L"--endpoint-only") == arguments.end() &&
             std::ranges::find(arguments, L"--no-loopback") == arguments.end());
-    const std::array<std::wstring_view, 3> packageFiles{L"WinDivert.dll", L"WinDivert64.sys", L"LICENSE"};
-    std::vector<std::filesystem::path> packageCopied;
+    std::array<std::vector<uint8_t>, std::size(LoopbackFiles)> package;
 
     // Validate the capture package before changing the installed service or its files.
     if (loopback)
@@ -350,45 +408,18 @@ void installService(const std::vector<std::wstring>& arguments)
         if (sourceAttributes == INVALID_FILE_ATTRIBUTES || !(sourceAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
             sourceAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
             throw std::runtime_error("The loopback capture package must be an ordinary directory");
-        for (const auto name : packageFiles)
-        {
-            const auto input = packageSource / name, output = packageDestination / name;
-            const auto attributes = GetFileAttributesW(input.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES || attributes &
-                (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
-                throw std::runtime_error("The complete CipherazziLoopback package is required beside the collector");
-            const auto installed = GetFileAttributesW(output.c_str());
-            if (installed != INVALID_FILE_ATTRIBUTES && (installed &
-                (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) || !sameImage(input, output)))
-                throw std::runtime_error("A different loopback capture package is installed; it was left intact");
-        }
-        const auto attributes = GetFileAttributesW(packageDestination.c_str());
-        if (attributes != INVALID_FILE_ATTRIBUTES &&
-            (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-            throw std::runtime_error("The installed loopback package directory is not an ordinary directory");
+        for (size_t index = 0; index < package.size(); ++index)
+            package[index] = readLoopbackFile(packageSource / LoopbackFiles[index].name, LoopbackFiles[index]);
     }
-    auto copyPackage = [&]
-    {
-        if (!loopback)
-            return;
-        std::filesystem::create_directory(packageDestination);
-        protect(packageDestination, true);
-        for (const auto name : packageFiles)
-        {
-            const auto input = packageSource / name, output = packageDestination / name;
-            if (!std::filesystem::exists(output))
-            {
-                require(CopyFileW(input.c_str(), output.c_str(), TRUE), "Install loopback capture package");
-                packageCopied.push_back(output);
-            }
-            protect(output, false);
-        }
-    };
+
+    // Check whether this is a fresh install or a retry of the same configuration.
     std::wstring command = quote(destination.wstring()) + L" --service";
     for (const auto& argument : arguments)
         command += L" " + quote(argument);
     Manager service(OpenServiceW(manager.get(), Name, SERVICE_ALL_ACCESS), CloseServiceHandle);
-    if (service)
+    const bool existingService = bool(service);
+    bool existingImage = false;
+    if (existingService)
     {
         const auto buffer = configuration(service.get());
         const auto* config = reinterpret_cast<const QUERY_SERVICE_CONFIGW*>(buffer.data());
@@ -396,23 +427,68 @@ void installService(const std::vector<std::wstring>& arguments)
             _wcsicmp(config->lpServiceStartName, L"LocalSystem") != 0 || !sameImage(source, destination))
             throw std::runtime_error("Cipherazzi is already installed; "
                 "uninstall before replacing its binary or options");
-        copyPackage();
-        start(service.get());
-        std::cout << "Cipherazzi is already installed and running.\n";
-        return;
     }
-    require(GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST, "Inspect existing service");
-    const bool exists = std::filesystem::exists(destination);
-    if (exists && !sameImage(source, destination))
-        throw std::runtime_error("System32 already contains a different Cipherazzi.Collector.exe; it was left intact");
-    const auto directory = serviceDatabase().parent_path();
-    FileSecurity::prepareJournalDirectory(directory);
+    else
+    {
+        require(GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST, "Inspect existing service");
+        existingImage = std::filesystem::exists(destination);
+        if (existingImage && !sameImage(source, destination))
+            throw std::runtime_error("System32 already contains a different Cipherazzi.Collector.exe; "
+                "it was left intact");
+    }
+
     std::filesystem::path staged;
     bool copied = false;
+    bool packageCreated = false;
+    std::vector<std::filesystem::path> packageCopied;
+    packageCopied.reserve(package.size());
     try
     {
-        copyPackage();
-        if (!exists)
+        // Reuse only protected, verified files and roll back newly published files on failure.
+        if (loopback)
+        {
+            PSECURITY_DESCRIPTOR raw = nullptr;
+            require(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)", SDDL_REVISION_1, &raw, nullptr),
+                "Build loopback package permissions");
+            std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+            SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), raw, FALSE};
+            packageCreated = CreateDirectoryW(packageDestination.c_str(), &security) != FALSE;
+            if (!packageCreated)
+            {
+                require(GetLastError() == ERROR_ALREADY_EXISTS, "Create loopback package directory");
+                const auto attributes = GetFileAttributesW(packageDestination.c_str());
+                if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
+                    throw std::runtime_error("The installed loopback package path must be a directory");
+                FileSecurity::requireAdministrativeOwner(packageDestination);
+                FileSecurity::requireAdministrativeWrites(packageDestination);
+            }
+            for (size_t index = 0; index < package.size(); ++index)
+            {
+                const auto& expected = LoopbackFiles[index];
+                auto output = packageDestination / expected.name;
+                if (GetFileAttributesW(output.c_str()) != INVALID_FILE_ATTRIBUTES)
+                {
+                    FileSecurity::requireAdministrativeOwner(output);
+                    FileSecurity::requireAdministrativeWrites(output);
+                    readLoopbackFile(output, expected);
+                }
+                else
+                {
+                    require(GetLastError() == ERROR_FILE_NOT_FOUND, "Inspect installed loopback package file");
+                    installLoopbackFile(output, package[index], security);
+                    packageCopied.push_back(std::move(output));
+                }
+            }
+        }
+        if (existingService)
+        {
+            start(service.get());
+            std::cout << "Cipherazzi is already installed and running.\n";
+            return;
+        }
+        FileSecurity::prepareJournalDirectory(serviceDatabase().parent_path());
+        if (!existingImage)
         {
             wchar_t temporary[MAX_PATH]{};
             require(GetTempFileNameW(destination.parent_path().c_str(), L"CZA", 0, temporary) != 0,
@@ -450,7 +526,7 @@ void installService(const std::vector<std::wstring>& arguments)
     }
     catch (...)
     {
-        if (service)
+        if (service && !existingService)
         {
             stop(service.get());
             require(DeleteService(service.get()), "Roll back service registration");
@@ -462,7 +538,7 @@ void installService(const std::vector<std::wstring>& arguments)
             removeImage(destination);
         for (const auto& path : packageCopied)
             removeImage(path);
-        if (!packageCopied.empty())
+        if (packageCreated)
             RemoveDirectoryW(packageDestination.c_str());
         throw;
     }
@@ -498,8 +574,8 @@ void uninstallService()
     }
     removeImage(destination);
     const auto package = destination.parent_path() / L"CipherazziLoopback";
-    for (const auto name : {L"WinDivert.dll", L"WinDivert64.sys", L"LICENSE"})
-        removeImage(package / name);
+    for (const auto& file : LoopbackFiles)
+        removeImage(package / file.name);
     RemoveDirectoryW(package.c_str());
     std::cout << "Cipherazzi service and installed executable removed. Capture databases and logs were preserved.\n";
 }

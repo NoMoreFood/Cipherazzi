@@ -79,14 +79,14 @@ inline void requireAdministrativeOwner(const std::filesystem::path& path)
     PSECURITY_DESCRIPTOR raw = nullptr;
     const auto attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-        throw std::runtime_error("Existing journal paths must be ordinary files and directories");
+        throw std::runtime_error("Existing paths must be ordinary files and directories");
     const auto error = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
         nullptr, nullptr, nullptr, &raw);
     std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
     if (error || !owner ||
         (!IsWellKnownSid(owner, WinBuiltinAdministratorsSid) && !IsWellKnownSid(owner, WinLocalSystemSid)))
-        throw std::runtime_error("The existing journal directory holds an item that Administrators do not own. "
-            "Remove it or assign it to Administrators, then install again");
+        throw std::runtime_error("An existing path must be owned by Administrators or SYSTEM. "
+            "Remove it or change its owner and try again");
 }
 
 inline void requireAdministrativeWrites(const std::filesystem::path& path)
@@ -97,7 +97,7 @@ inline void requireAdministrativeWrites(const std::filesystem::path& path)
         nullptr, nullptr, &acl, nullptr, &raw);
     std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
     if (error || !acl)
-        throw std::runtime_error("Could not verify existing journal permissions");
+        throw std::runtime_error("Could not verify permissions on an existing path");
 
     // Preserve private credential ACLs while rejecting items an ordinary account can modify or replace.
     constexpr ACCESS_MASK writes = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
@@ -105,7 +105,7 @@ inline void requireAdministrativeWrites(const std::filesystem::path& path)
     for (DWORD index = 0; index < acl->AceCount; ++index)
     {
         void* rawAce = nullptr;
-        require(GetAce(acl, index, &rawAce) != FALSE, "Read journal permissions");
+        require(GetAce(acl, index, &rawAce) != FALSE, "Read permissions");
         const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
         if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE)
             continue;
@@ -113,7 +113,7 @@ inline void requireAdministrativeWrites(const std::filesystem::path& path)
             !IsWellKnownSid(const_cast<DWORD*>(&ace->SidStart), WinBuiltinAdministratorsSid) &&
             !IsWellKnownSid(const_cast<DWORD*>(&ace->SidStart), WinLocalSystemSid)))
             throw std::runtime_error(
-                "Existing journal items must grant write access only to Administrators and SYSTEM");
+                "Existing paths must grant write access only to Administrators and SYSTEM");
     }
 }
 

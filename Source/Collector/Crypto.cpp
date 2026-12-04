@@ -121,7 +121,7 @@ std::string sha256(Bytes bytes)
     DWORD size = static_cast<DWORD>(digest.size());
     if (!CryptHashCertificate2(L"SHA256", 0, nullptr, bytes.data(), static_cast<DWORD>(bytes.size()),
         digest.data(), &size))
-        throw std::runtime_error("Could not hash public certificate data");
+        throw std::runtime_error("Could not compute SHA-256");
     return hex(digest);
 }
 
