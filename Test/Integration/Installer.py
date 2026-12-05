@@ -4,6 +4,7 @@ import ctypes
 import hashlib
 import itertools
 import json
+import mmap
 import struct
 from pathlib import Path
 from ctypes import wintypes
@@ -162,6 +163,13 @@ def verify(package, payload, output):
                     and sequence["PrepareJournalDirectory"][0] == "$CaptureDirectory=3",
                     "Existing journal contents must be validated before directory permissions change")
         for label, component in [("Collector", "CollectorService"), ("Relay", "Relay"), ("Publisher", "Publisher")]:
+            verify = f"Verify{label}Files"
+            condition, order = sequence[verify]
+            kind, binary, entry = actions[verify]
+            assert_true(sequence["InstallFiles"][1] < order < sequence["InstallServices"][1]
+                        and condition == f"${component}=3" and int(kind) & 0xC01 == 0xC01
+                        and binary == "InstallerActions" and entry == "VerifyServiceFiles",
+                        f"{label} paths must be checked before service registration")
             condition, order = sequence[f"Configure{label}Recovery"]
             assert_true(sequence["InstallServices"][1] < order < sequence["StartServices"][1]
                         and condition == f"${component}=3",
@@ -200,6 +208,12 @@ def verify(package, payload, output):
         assert_true(not any(name.split("|")[-1].endswith(".db") for name, _, _ in files),
                     "Capture journals must not be managed installer payload")
         report["payload_files"] = list(locations.values())
+
+    # The bundled Viewer must recognize the exact Collector shipped with it, after any code signing.
+    digest = hashlib.sha256((payload / "Cipherazzi.Collector.exe").read_bytes()).hexdigest().upper().encode("ascii")
+    with (payload / "Cipherazzi.Viewer.exe").open("rb") as image:
+        with mmap.mmap(image.fileno(), 0, access=mmap.ACCESS_READ) as viewer:
+            assert_true(viewer.find(digest) >= 0, "The Viewer does not contain the packaged Collector hash")
 
     previous_ui = set_internal_ui(2, None)
     try:

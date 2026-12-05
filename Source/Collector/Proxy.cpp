@@ -1,4 +1,5 @@
 #include "Proxy.h"
+#include "Loopback.h"
 #include "Model.h"
 #include "Processes.h"
 #include "ProxyRouting.h"
@@ -22,7 +23,6 @@
 #include <charconv>
 #include <condition_variable>
 #include <deque>
-#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -643,7 +643,7 @@ struct Proxy::Impl
     Proxy& proxy;
     Processes* processes;
 
-    HMODULE module{};
+    LoopbackLibrary library;
     HANDLE divert{};
     decltype(&WinDivertOpen) wdOpen{};
     decltype(&WinDivertRecvEx) wdRecv{};
@@ -679,7 +679,7 @@ struct Proxy::Impl
         Processes* attribution)
         : ca(authority), options(std::move(opts)), targets(std::move(selected)), sink(std::move(callback)),
           proxy(owner), processes(attribution) {}
-    ~Impl() { stop(); if (module) FreeLibrary(module); if (winsock) WSACleanup(); }
+    ~Impl() { stop(); if (winsock) WSACleanup(); }
 
     void start()
     {
@@ -689,15 +689,8 @@ struct Proxy::Impl
         winsock = true;
 
         // Load WinDivert from the packaged loopback capture folder.
-        std::wstring exe(MaximumExtendedPathChars, L'\0');
-        auto len = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
-        if (!len || len >= exe.size())
-            throw std::runtime_error("Could not locate the proxy capture package");
-        exe.resize(len);
-        auto path = std::filesystem::path(exe).parent_path() / L"CipherazziLoopback" / L"WinDivert.dll";
-        module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module)
-            throw std::runtime_error("Loopback capture package is unavailable; restore CipherazziLoopback");
+        const auto exe = collectorPath();
+        const auto module = library.load(exe);
         auto load = [&](auto& fn, const char* name)
         {
             fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(GetProcAddress(module, name));
@@ -738,7 +731,7 @@ struct Proxy::Impl
         }
         if (listen(listener, SOMAXCONN) != 0)
             throw std::runtime_error("Failed to listen on proxy port");
-        proxyListenerFirewall(firewallRule, exe, proxyPort, true);
+        proxyListenerFirewall(firewallRule, exe.native(), proxyPort, true);
 
         // Clients that check revocation fetch the proxy's certificate revocation list from this listener.
         ca.setRevocationUrl("http://127.0.0.1:" + std::to_string(proxyPort) + "/ca.crl");

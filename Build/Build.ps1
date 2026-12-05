@@ -39,6 +39,12 @@ Write-Host "Building Cipherazzi $ProductVersion ($Configuration, signing $cipher
     /p:PreferredToolArchitecture=x64 /p:CL_MPCount=1
 if ($LASTEXITCODE) { throw 'The solution build failed.' }
 
+# Keep the local Viewer layout identical to portable capture, including the matching native configuration.
+$cipherViewer = Join-Path $PSScriptRoot "Temp/managed/bin/Cipherazzi.Viewer/$Configuration"
+$cipherNative = Join-Path $PSScriptRoot "Temp/bin/$Configuration"
+Copy-Item -LiteralPath "$cipherNative/Cipherazzi.Collector.exe" -Destination $cipherViewer -Force
+Copy-Item -LiteralPath "$cipherNative/CipherazziLoopback" -Destination $cipherViewer -Recurse -Force
+
 # Run local data checks by default; visual checks also require an interactive Windows desktop.
 if (!$SkipTests)
 {

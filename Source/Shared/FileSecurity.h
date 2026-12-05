@@ -10,10 +10,27 @@
 
 namespace Cipherazzi::FileSecurity
 {
+using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+
 inline void require(bool success, const char* operation)
 {
     if (!success)
         throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
+}
+
+// Hold the directory without delete sharing while its children are opened by name.
+inline Handle pinDirectory(const std::filesystem::path& directory)
+{
+    const auto raw = CreateFileW(directory.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(raw != INVALID_HANDLE_VALUE, "Open protected directory");
+    Handle handle(raw, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    require(GetFileInformationByHandle(raw, &info), "Inspect protected directory");
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        throw std::runtime_error("A protected directory must be an ordinary directory");
+    return handle;
 }
 
 // Replaces an ordinary file's or directory's permissions with a protected list built from an SDDL string.
@@ -79,14 +96,59 @@ inline void requireAdministrativeOwner(const std::filesystem::path& path)
     PSECURITY_DESCRIPTOR raw = nullptr;
     const auto attributes = GetFileAttributesW(path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-        throw std::runtime_error("Existing journal paths must be ordinary files and directories");
+        throw std::runtime_error("Existing paths must be ordinary files and directories");
     const auto error = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
         nullptr, nullptr, nullptr, &raw);
     std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
     if (error || !owner ||
         (!IsWellKnownSid(owner, WinBuiltinAdministratorsSid) && !IsWellKnownSid(owner, WinLocalSystemSid)))
-        throw std::runtime_error("The existing journal directory holds an item that Administrators do not own. "
-            "Remove it or assign it to Administrators, then install again");
+        throw std::runtime_error("An existing path must be owned by Administrators or SYSTEM. "
+            "Remove it or change its owner and try again");
+}
+
+enum class AccessScope { Private, Service, Ancestor };
+
+inline bool trustedPrincipal(PSID sid, AccessScope scope)
+{
+    if (!sid)
+        return false;
+    if (IsWellKnownSid(sid, WinBuiltinAdministratorsSid) || IsWellKnownSid(sid, WinLocalSystemSid))
+        return true;
+    if (scope == AccessScope::Private)
+        return false;
+
+    // Program Files grants Windows Modules Installer inherited control of installed components.
+    static const auto installer = []
+    {
+        PSID value = nullptr;
+        require(ConvertStringSidToSidW(L"S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+            &value), "Resolve TrustedInstaller");
+        return std::unique_ptr<void, decltype(&LocalFree)>(value, LocalFree);
+    }();
+    return EqualSid(sid, installer.get()) != FALSE;
+}
+
+inline void checkWriters(PACL acl, AccessScope scope)
+{
+    // Parents must prevent replacement. Only the application folder and its files must also prevent additions.
+    constexpr ACCESS_MASK replace = FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
+    constexpr ACCESS_MASK modify = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
+        GENERIC_WRITE;
+    const auto writes = scope == AccessScope::Ancestor ? replace : replace | modify;
+    if (!acl)
+        throw std::runtime_error("Could not verify permissions on an existing path");
+    for (DWORD index = 0; index < acl->AceCount; ++index)
+    {
+        void* rawAce = nullptr;
+        require(GetAce(acl, index, &rawAce) != FALSE, "Read permissions");
+        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
+        if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE ||
+            (scope != AccessScope::Private && (ace->Header.AceFlags & INHERIT_ONLY_ACE)))
+            continue;
+        if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE ||
+            ((ace->Mask & writes) && !trustedPrincipal(const_cast<DWORD*>(&ace->SidStart), scope)))
+            throw std::runtime_error("The path grants non-administrative write or replacement access");
+    }
 }
 
 inline void requireAdministrativeWrites(const std::filesystem::path& path)
@@ -96,25 +158,37 @@ inline void requireAdministrativeWrites(const std::filesystem::path& path)
     const auto error = GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
         nullptr, nullptr, &acl, nullptr, &raw);
     std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
-    if (error || !acl)
-        throw std::runtime_error("Could not verify existing journal permissions");
+    if (error)
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Read permissions");
+    checkWriters(acl, AccessScope::Private);
+}
 
-    // Preserve private credential ACLs while rejecting items an ordinary account can modify or replace.
-    constexpr ACCESS_MASK writes = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES |
-        FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
-    for (DWORD index = 0; index < acl->AceCount; ++index)
-    {
-        void* rawAce = nullptr;
-        require(GetAce(acl, index, &rawAce) != FALSE, "Read journal permissions");
-        const auto* ace = static_cast<const ACCESS_ALLOWED_ACE*>(rawAce);
-        if (ace->Header.AceType == ACCESS_DENIED_ACE_TYPE)
-            continue;
-        if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE || ((ace->Mask & writes) &&
-            !IsWellKnownSid(const_cast<DWORD*>(&ace->SidStart), WinBuiltinAdministratorsSid) &&
-            !IsWellKnownSid(const_cast<DWORD*>(&ace->SidStart), WinLocalSystemSid)))
-            throw std::runtime_error(
-                "Existing journal items must grant write access only to Administrators and SYSTEM");
-    }
+inline void requireServiceAccess(HANDLE file, bool ancestor = false)
+{
+    PSID owner = nullptr;
+    PACL acl = nullptr;
+    PSECURITY_DESCRIPTOR raw = nullptr;
+    const auto error = GetSecurityInfo(file, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        &owner, nullptr, &acl, nullptr, &raw);
+    std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+    const auto scope = ancestor ? AccessScope::Ancestor : AccessScope::Service;
+    if (error || !trustedPrincipal(owner, scope))
+        throw std::runtime_error("Service files and folders must have an administrative owner");
+    checkWriters(acl, scope);
+}
+
+inline Handle openServiceFile(const std::filesystem::path& path)
+{
+    const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    require(raw != INVALID_HANDLE_VALUE, "Open service file");
+    Handle file(raw, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (GetFileType(raw) != FILE_TYPE_DISK || !GetFileInformationByHandle(raw, &info) ||
+        info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        throw std::runtime_error("Service files must be ordinary files");
+    requireServiceAccess(raw);
+    return file;
 }
 
 inline void prepareJournalDirectory(const std::filesystem::path& directory)

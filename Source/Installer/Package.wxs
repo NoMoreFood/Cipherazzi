@@ -21,6 +21,16 @@
     <CustomAction Id="SetJournalDirectory" Property="PrepareJournalDirectory" Value="[DATADIR]" />
     <CustomAction Id="PrepareJournalDirectory" BinaryRef="InstallerActions" DllEntry="PrepareJournalDirectory"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SetCollectorFiles" Property="VerifyCollectorFiles"
+                  Value="[#CollectorExe]|[LOOPBACKFOLDER]WinDivert.dll|[LOOPBACKFOLDER]WinDivert64.sys" />
+    <CustomAction Id="VerifyCollectorFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SetRelayFiles" Property="VerifyRelayFiles" Value="[#RelayExe]" />
+    <CustomAction Id="VerifyRelayFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="SetPublisherFiles" Property="VerifyPublisherFiles" Value="[#PublisherExe]" />
+    <CustomAction Id="VerifyPublisherFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
+                  Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="SetCollectorRecovery" Property="ConfigureCollectorRecovery" Value="Cipherazzi" />
     <CustomAction Id="ConfigureCollectorRecovery" BinaryRef="InstallerActions" DllEntry="ConfigureServiceRecovery"
                   Execute="deferred" Impersonate="no" Return="check" />
@@ -142,7 +152,7 @@
                       Remove="uninstall" Wait="yes" />
     </Component>
     <Component Id="Publisher" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
-      <File Source="$(var.PayloadDirectory)/Cipherazzi.Publisher.exe" KeyPath="yes" />
+      <File Id="PublisherExe" Source="$(var.PayloadDirectory)/Cipherazzi.Publisher.exe" KeyPath="yes" />
       <RegistryValue Root="HKLM" Key="Software\Cipherazzi" Name="PublisherConfig" Type="string"
                      Value="[PUBLISHERCONFIG]" />
       <RegistryValue Root="HKLM" Key="Software\Cipherazzi" Name="PublisherInstaller" Type="string"
@@ -232,6 +242,12 @@
     <InstallExecuteSequence>
       <Custom Action="SetJournalDirectory" Before="PrepareJournalDirectory" Condition="$CaptureDirectory=3" />
       <Custom Action="PrepareJournalDirectory" Before="CreateFolders" Condition="$CaptureDirectory=3" />
+      <Custom Action="SetCollectorFiles" After="InstallFiles" Condition="$CollectorService=3" />
+      <Custom Action="VerifyCollectorFiles" After="SetCollectorFiles" Condition="$CollectorService=3" />
+      <Custom Action="SetRelayFiles" After="VerifyCollectorFiles" Condition="$Relay=3" />
+      <Custom Action="VerifyRelayFiles" After="SetRelayFiles" Condition="$Relay=3" />
+      <Custom Action="SetPublisherFiles" After="VerifyRelayFiles" Condition="$Publisher=3" />
+      <Custom Action="VerifyPublisherFiles" After="SetPublisherFiles" Condition="$Publisher=3" />
       <Custom Action="SetCollectorRecovery" After="InstallServices" Condition="$CollectorService=3" />
       <Custom Action="ConfigureCollectorRecovery" After="SetCollectorRecovery" Condition="$CollectorService=3" />
       <Custom Action="SetRelayRecovery" After="ConfigureCollectorRecovery" Condition="$Relay=3" />

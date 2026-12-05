@@ -40,6 +40,41 @@ extern "C" __declspec(dllexport) UINT __stdcall PrepareJournalDirectory(MSIHANDL
     }
 }
 
+extern "C" __declspec(dllexport) UINT __stdcall VerifyServiceFiles(MSIHANDLE installation)
+{
+    // Refuse service locations that allow replacement without changing permissions on custom folders.
+    try
+    {
+        const auto value = Cipherazzi::Installer::data(installation);
+        std::wstring_view paths = value;
+        while (!paths.empty())
+        {
+            const auto separator = paths.find(L'|');
+            const std::filesystem::path file(paths.substr(0, separator));
+            if (!file.is_absolute())
+                throw std::runtime_error("Service files require an absolute installation path");
+            auto directory = file.parent_path();
+            for (;;)
+            {
+                const auto handle = Cipherazzi::FileSecurity::pinDirectory(directory);
+                Cipherazzi::FileSecurity::requireServiceAccess(handle.get(), directory != file.parent_path());
+                if (directory == directory.root_path())
+                    break;
+                directory = directory.parent_path();
+            }
+            Cipherazzi::FileSecurity::openServiceFile(file);
+            if (separator == std::wstring_view::npos)
+                break;
+            paths.remove_prefix(separator + 1);
+        }
+        return ERROR_SUCCESS;
+    }
+    catch (const std::exception& error)
+    {
+        return Cipherazzi::Installer::failure(installation, error);
+    }
+}
+
 extern "C" __declspec(dllexport) UINT __stdcall ConfigureServiceRecovery(MSIHANDLE installation)
 {
     // Configure handled-error recovery during installation; workers need no service configuration rights.

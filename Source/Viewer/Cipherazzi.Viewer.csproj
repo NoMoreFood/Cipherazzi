@@ -14,5 +14,6 @@
     <Using Include="Cipherazzi.Data" />
     <Using Include="System.Data.Common" />
     <InternalsVisibleTo Include="Cipherazzi.UiTests" />
+    <AssemblyMetadata Include="CollectorSha256" Value="$(CollectorSha256)" Condition="'$(CollectorSha256)' != ''" />
   </ItemGroup>
 </Project>

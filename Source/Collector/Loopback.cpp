@@ -1,4 +1,5 @@
 #include "Loopback.h"
+#include "Crypto.h"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -11,11 +12,60 @@ namespace Cipherazzi
 {
 static_assert(LoopbackCaptureLimit == WINDIVERT_MTU_MAX && sizeof(WINDIVERT_ADDRESS) == 80);
 
+std::vector<uint8_t> readLoopbackFile(const std::filesystem::path& path, const LoopbackFile& expected,
+    FileSecurity::Handle* retained)
+{
+    const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    FileSecurity::require(raw != INVALID_HANDLE_VALUE, "Open loopback capture package file");
+    FileSecurity::Handle file(raw, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    FileSecurity::require(GetFileInformationByHandle(file.get(), &info), "Inspect loopback capture package file");
+
+    // Keep the verified bytes so installation never reopens the source by name.
+    std::vector<uint8_t> bytes(expected.size);
+    DWORD read = 0;
+    if (GetFileType(file.get()) != FILE_TYPE_DISK ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        info.nFileSizeHigh != 0 || info.nFileSizeLow != expected.size ||
+        !ReadFile(file.get(), bytes.data(), expected.size, &read, nullptr) || read != expected.size ||
+        sha256(bytes) != expected.digest)
+        throw std::runtime_error("Loopback capture package verification failed for " + utf8(expected.name));
+    if (retained)
+        *retained = std::move(file);
+    return bytes;
+}
+
+std::filesystem::path collectorPath()
+{
+    std::wstring executable(MaximumExtendedPathChars, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size())
+        throw std::runtime_error("Could not locate the collector executable");
+    executable.resize(length);
+    return executable;
+}
+
+HMODULE LoopbackLibrary::load(const std::filesystem::path& executable)
+{
+    // Keep the verified library and driver read-locked for every capture that uses them.
+    const auto directory = std::filesystem::canonical(executable.parent_path()) / L"CipherazziLoopback";
+    directory_ = FileSecurity::pinDirectory(directory);
+    const auto path = directory / LoopbackFiles[0].name;
+    readLoopbackFile(path, LoopbackFiles[0], &library_);
+    readLoopbackFile(directory / LoopbackFiles[1].name, LoopbackFiles[1], &driver_);
+    module_.reset(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+    if (!module_)
+        throw std::runtime_error("Loopback capture package is unavailable; restore CipherazziLoopback "
+            "beside the collector or select --no-loopback");
+    return module_.get();
+}
+
 struct LoopbackCapture::Impl
 {
     Sink sink;
     Counters& counters;
-    HMODULE module{};
+    LoopbackLibrary library;
     HANDLE handle{};
     decltype(&WinDivertOpen) open{};
     decltype(&WinDivertRecvEx) receive{};
@@ -27,26 +77,12 @@ struct LoopbackCapture::Impl
     std::thread reader;
 
     Impl(Sink output, Counters& stats) : sink(std::move(output)), counters(stats) {}
-    ~Impl()
-    {
-        stop();
-        if (module)
-            FreeLibrary(module);
-    }
+    ~Impl() { stop(); }
 
     void start()
     {
         // Load only the packaged capture library and its system dependencies.
-        std::wstring executable(MaximumExtendedPathChars, L'\0');
-        const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-        if (!length || length >= executable.size())
-            throw std::runtime_error("Could not locate the loopback capture package");
-        executable.resize(length);
-        const auto path = std::filesystem::path(executable).parent_path() / L"CipherazziLoopback" / L"WinDivert.dll";
-        module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!module)
-            throw std::runtime_error("Loopback capture package is unavailable; restore CipherazziLoopback "
-                "beside the collector or select --no-loopback");
+        const auto module = library.load(collectorPath());
         auto load = [&](auto& function, const char* name)
         {
             function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(GetProcAddress(module, name));

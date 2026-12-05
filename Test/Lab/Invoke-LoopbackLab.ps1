@@ -3,11 +3,6 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'LabSession.ps1')
 $cipherRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
-$cipherPrincipal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
-if (!$cipherPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
-{
-    throw 'Loopback verification requires an elevated console for Hyper-V lab access and signed-driver activation.'
-}
 $cipherPayload = Join-Path $cipherRoot 'Build/Output'
 $cipherPublishingTests = Join-Path $cipherRoot 'Build/Temp/Work/loopback-lab-runner/Publishing.exe'
 foreach ($cipherInput in @($cipherPublishingTests, (Join-Path $cipherPayload 'Cipherazzi.Collector.exe'),
@@ -38,6 +33,11 @@ try
     $cipherStartedVm = $opened.Started
     Invoke-Command -Session $cipherSession -ArgumentList $cipherGuestRun -ScriptBlock {
         param($cipherGuestRun)
+        $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+        {
+            throw 'The guest account must be an administrator to activate the signed loopback driver.'
+        }
         if (Get-Process Cipherazzi.Collector -ErrorAction SilentlyContinue)
         {
             throw 'A lab collector is already running.'
@@ -62,7 +62,8 @@ try
     $cipherOpenSsl = Join-Path $cipherRoot 'Build/Temp/Work/lab-payload/openssl/openssl.exe'
     if (!(Test-Path -LiteralPath $cipherOpenSsl)) { $cipherOpenSsl = (Get-Command openssl.exe).Source }
     $certProcess = Start-Process -FilePath $cipherOpenSsl -ArgumentList @('req', '-x509', '-newkey', 'rsa:2048',
-        '-nodes', '-days', '1', '-subj', '/CN=loopback.lab', '-keyout', "$Output/key.pem", '-out', "$Output/cert.pem") `
+        '-nodes', '-days', '1', '-subj', '/CN=loopback.lab', '-keyout', ('"{0}/key.pem"' -f $Output),
+        '-out', ('"{0}/cert.pem"' -f $Output)) `
         -WindowStyle Hidden -PassThru -Wait -RedirectStandardError "$Output/certificate.stderr"
     if ($certProcess.ExitCode) { throw 'Loopback certificate generation failed.' }
     Copy-Item -LiteralPath "$Output/key.pem", "$Output/cert.pem" -Destination $cipherGuestRun -ToSession $cipherSession
@@ -115,6 +116,6 @@ finally
         Remove-PSSession $cipherSession
     }
     Remove-Item -LiteralPath "$Output/key.pem" -ErrorAction SilentlyContinue
-    if ($cipherStartedVm) { Stop-VM -Id $cipherLab.id -Shutdown }
+    if ($cipherStartedVm) { Stop-VM -VM $cipherVm }
 }
 Write-Output "Loopback lab verification completed: $Output"

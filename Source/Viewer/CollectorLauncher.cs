@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
@@ -195,17 +197,11 @@ internal static class CollectorLauncher
         return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    // The collector ships beside the viewer; a source build keeps it in the native output folder.
+    // Use the paired Collector or the standalone service installation.
     public static string? Locate()
     {
-        var beside = AppContext.BaseDirectory;
-        return new[]
-        {
-            beside,
-            Path.GetFullPath(Path.Combine(beside, "..", "..", "..", "..", "bin", "Release")),
-            Path.GetFullPath(Path.Combine(beside, "..", "..", "..", "..", "bin", "Debug")),
-            Environment.SystemDirectory
-        }.Select(directory => Path.Combine(directory, ProcessName + ".exe")).FirstOrDefault(File.Exists);
+        return new[] { AppContext.BaseDirectory, Environment.SystemDirectory }
+            .Select(directory => Path.Combine(directory, ProcessName + ".exe")).FirstOrDefault(File.Exists);
     }
 
     // The user cancelling elevation throws a Win32Exception with Cancelled as its native error.
@@ -213,6 +209,15 @@ internal static class CollectorLauncher
     {
         if (options.Validate() is { } problem)
             throw new ArgumentException(problem);
+
+        // Keep the packaged executable open without write or delete sharing through the elevation prompt.
+        using var image = File.OpenRead(collector);
+        var expected = typeof(CollectorLauncher).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(item => item.Key == "CollectorSha256")?.Value;
+        if (expected is not null && !string.Equals(Path.GetDirectoryName(image.Name), Environment.SystemDirectory,
+            StringComparison.OrdinalIgnoreCase) && Convert.ToHexString(SHA256.HashData(image)) != expected)
+            throw new InvalidDataException("Use the Collector packaged with this Viewer.");
+
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(options.Journal))!);
         var start = new ProcessStartInfo(collector)
         {
