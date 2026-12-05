@@ -1,7 +1,6 @@
 #include "Hpack.h"
 
 #include <algorithm>
-#include <limits>
 
 namespace Cipherazzi
 {
@@ -139,27 +138,8 @@ constexpr auto Tree = []
 
 bool integer(Bytes& input, unsigned prefix, uint32_t& result)
 {
-    if (input.empty())
-        return false;
-    const uint32_t mask = (uint32_t{1} << prefix) - 1;
-    result = input.front() & mask;
-    input = input.subspan(1);
-    if (result != mask)
-        return true;
-
     // All used lengths, indices, and settings fit in 32 bits; reject continuation overflow.
-    for (unsigned shift = 0; shift <= 28 && !input.empty(); shift += 7)
-    {
-        const auto byte = input.front();
-        input = input.subspan(1);
-        const uint32_t value = byte & 127;
-        if (value > (std::numeric_limits<uint32_t>::max() - result) >> shift)
-            return false;
-        result += value << shift;
-        if (!(byte & 128))
-            return true;
-    }
-    return false;
+    return prefixedInteger<32>(input, prefix, result) == 1;
 }
 }
 
@@ -190,7 +170,7 @@ void HpackDecoder::evict(size_t maximum)
     while (tableBytes_ > maximum)
     {
         const auto& field = table_.back();
-        tableBytes_ -= field.first.size() + field.second.size() + 32;
+        tableBytes_ -= HpackDetail::entrySize(field);
         memory_ -= allocation(field);
         table_.pop_back();
     }
@@ -198,7 +178,7 @@ void HpackDecoder::evict(size_t maximum)
 
 bool HpackDecoder::add(Field field)
 {
-    const size_t size = field.first.size() + field.second.size() + 32;
+    const size_t size = HpackDetail::entrySize(field);
     if (size > capacity_)
     {
         evict(0);

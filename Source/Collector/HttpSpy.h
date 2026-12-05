@@ -32,7 +32,7 @@ inline bool credentialHeader(std::string_view lowerName)
     constexpr std::string_view names[]{"authorization", "proxy-authorization", "proxy-authenticate", "cookie",
         "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token", "x-session-token",
         "x-csrf-token", "x-xsrf-token", "x-amz-security-token"};
-    return std::ranges::find(names, lowerName) != std::end(names);
+    return std::ranges::contains(names, lowerName);
 }
 
 // Counts for the store's session row, in order: HTTPS connections, decoded, without secrets, unsupported, failed,
@@ -43,6 +43,7 @@ using HttpSpyStatistics = std::function<std::array<uint64_t, 7>()>;
 // cleartext HTTP. A connection that could not be decoded is reported with the reason and no messages.
 struct HttpExchange
 {
+    static constexpr size_t ContentTypeLimit = 256;
     uint64_t flowId{};
     uint32_t sequence{};
     bool ownersOnly{};
@@ -55,11 +56,16 @@ struct HttpExchange
     std::string requestHeaders, responseHeaders;
     std::vector<uint8_t> requestBody, responseBody;
     uint64_t requestBytes{}, responseBytes{};
+    HttpExchange pendingSnapshot() const;
+    void addBody(int direction, Bytes bytes, size_t limit);
     size_t memory() const;
 };
 
 namespace HttpSpyDetail
 {
+void unfoldHeaders(std::string& head);
+std::string_view trimmed(std::string_view value);
+std::string lowered(std::string_view value);
 void addHeader(std::string& text, std::string_view name, std::string_view value, const HttpSpyOptions& options);
 void addBody(std::vector<uint8_t>& body, uint64_t& total, Bytes bytes, size_t limit);
 }
@@ -102,7 +108,7 @@ public:
     HttpSpyFlow& operator=(const HttpSpyFlow&) = delete;
 
     // Returns false once the connection holds nothing more to decode.
-    bool feed(const TransportPacket& packet, int64_t timestampUs, size_t budget);
+    [[nodiscard]] bool feed(const TransportPacket& packet, int64_t timestampUs, size_t budget);
     void tick(int64_t timestampUs);
     void finish(int64_t timestampUs, std::string_view reason);
     bool active() const;
@@ -111,8 +117,8 @@ public:
 
 private:
     enum class Phase : uint8_t { Sniff, Tls, Plain, Done };
-    bool consume(int direction, Bytes bytes, int64_t timestampUs);
-    bool sniff(int direction, Bytes bytes, int64_t timestampUs);
+    [[nodiscard]] bool consume(int direction, Bytes bytes, int64_t timestampUs);
+    [[nodiscard]] bool sniff(int direction, Bytes bytes, int64_t timestampUs);
     bool plain(int direction, Bytes bytes, int64_t timestampUs);
     void conclude(int64_t timestampUs, std::string note, bool graceful = false);
     HttpSpy& owner_;

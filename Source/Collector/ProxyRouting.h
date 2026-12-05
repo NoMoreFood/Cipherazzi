@@ -250,7 +250,7 @@ class FlowTable
 {
 public:
     // Admission is bounded; a connection that finds the table full is left uninspected.
-    bool add(Endpoint client, FlowEntry entry)
+    [[nodiscard]] bool add(Endpoint client, FlowEntry entry)
     {
         std::lock_guard lock(mutex_);
         const auto key = pack(client, entry.server);
@@ -265,7 +265,7 @@ public:
     }
 
     // A connection handler holds its entry so that a long idle period cannot expire it.
-    std::optional<FlowEntry> lookup(Endpoint client, Endpoint server, bool hold = false)
+    [[nodiscard]] std::optional<FlowEntry> lookup(Endpoint client, Endpoint server, bool hold = false)
     {
         std::lock_guard lock(mutex_);
         if (auto it = entries_.find(pack(client, server)); it != entries_.end())

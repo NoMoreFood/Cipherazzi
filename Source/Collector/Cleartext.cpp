@@ -29,7 +29,7 @@ bool equalsIgnoreCase(std::string_view text, std::string_view name)
 
 bool validToken(std::string_view value)
 {
-    return !value.empty() && std::all_of(value.begin(), value.end(), [](unsigned char ch)
+    return !value.empty() && std::ranges::all_of(value, [](unsigned char ch)
     {
         return lowerTokenChar(ch) || (ch >= 'A' && ch <= 'Z');
     });
@@ -168,7 +168,7 @@ CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort)
     if (starts(line, "TYPE ") || starts(line, "PASV\r\n") || starts(line, "EPSV\r\n"))
         return CleartextProtocol::Ftp;
     const auto space = line.find(' ');
-    if (space != std::string_view::npos && space <= 32 &&
+    if (space <= 32 &&
         (starts(line.substr(space + 1), "LOGIN ") || starts(line.substr(space + 1), "AUTHENTICATE ") ||
             starts(line.substr(space + 1), "STARTTLS\r\n")))
         return CleartextProtocol::Imap;
@@ -194,6 +194,33 @@ bool parseHttp2Settings(Bytes bytes, Http2Settings& settings)
     return true;
 }
 
+int httpStatusCode(std::string_view digits)
+{
+    if (digits.size() != 3 || digits[0] < '1' || digits[0] > '5' || digits[1] < '0' || digits[1] > '9' ||
+        digits[2] < '0' || digits[2] > '9')
+        return 0;
+    return (digits[0] - '0') * 100 + (digits[1] - '0') * 10 + digits[2] - '0';
+}
+
+int http1Status(std::string_view line)
+{
+    if (!line.starts_with("HTTP/1.") || line.size() < 12 || (line[7] != '0' && line[7] != '1') ||
+        line[8] != ' ' || (line.size() > 12 && line[12] != ' '))
+        return 0;
+    return httpStatusCode(line.substr(9, 3));
+}
+
+bool parseHttpContentLength(std::string_view value, size_t& length, bool& seen)
+{
+    size_t parsed{};
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || (seen && length != parsed))
+        return false;
+    length = parsed;
+    seen = true;
+    return true;
+}
+
 bool parseHttpTransferEncoding(std::string_view value, bool& chunked)
 {
     // Only a final chunked coding supplies a reusable message boundary.
@@ -216,14 +243,13 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
 {
     const auto text = view(header);
     const auto firstEnd = text.find("\r\n");
-    if (firstEnd == std::string_view::npos || firstEnd > MaximumTextLine ||
+    if (firstEnd > MaximumTextLine ||
         header.size() > MaximumHttpHeaders || !text.ends_with("\r\n\r\n"))
         return false;
     const auto first = text.substr(0, firstEnd);
     const bool response = first.starts_with("HTTP/1.");
-    if (response && (firstEnd < 12 || (text[7] != '0' && text[7] != '1') || text[8] != ' ' ||
-        text[9] < '1' || text[9] > '5' || text[10] < '0' || text[10] > '9' ||
-        text[11] < '0' || text[11] > '9' || (firstEnd > 12 && text[12] != ' ')))
+    const auto status = response ? http1Status(first) : 0;
+    if (response && !status)
         return false;
     std::string_view method, host, upgrade;
     if (!response)
@@ -233,18 +259,17 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
 
         // Require a complete request line before treating arbitrary text as HTTP; targets are never retained.
         const auto space = first.find(' ');
-        if (space == std::string_view::npos || space > 32 || !validToken(first.substr(0, space)) ||
+        if (space > 32 || !validToken(first.substr(0, space)) ||
             (!first.ends_with(" HTTP/1.0") && !first.ends_with(" HTTP/1.1")) || first.size() <= space + 10)
             return false;
         method = first.substr(0, space);
         const auto target = first.substr(space + 1, first.size() - space - 10);
-        if (std::any_of(target.begin(), target.end(), [](unsigned char ch) { return ch <= 32 || ch == 127; }))
+        if (std::ranges::any_of(target, [](unsigned char ch) { return ch <= 32 || ch == 127; }))
             return false;
     }
-    const bool tunnel = response && responseTo == HttpMethod::Connect &&
-        text[9] == '2';
+    const bool tunnel = responseTo == HttpMethod::Connect && status >= 200 && status < 300;
     const bool noBody = response && (responseTo == HttpMethod::Head || tunnel ||
-        text[9] == '1' || text.substr(9, 3) == "204" || text.substr(9, 3) == "304");
+        status < 200 || status == 204 || status == 304);
     size_t position = firstEnd + 2;
     bool lengthSeen = false, transferSeen = false;
     bodyLength = 0;
@@ -258,11 +283,10 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
             break;
         const auto line = text.substr(position, end - position);
         const auto colon = line.find(':');
-        if (colon == std::string_view::npos || colon > 128 || !validToken(line.substr(0, colon)))
+        if (colon > 128 || !validToken(line.substr(0, colon)))
             return false;
         const auto name = line.substr(0, colon), value = trim(line.substr(colon + 1));
-        if (std::any_of(
-                value.begin(), value.end(), [](unsigned char ch) { return (ch < 32 && ch != '\t') || ch == 127; }))
+        if (std::ranges::any_of(value, invalidHttpFieldByte))
             return false;
         if (!response && equalsIgnoreCase(name, "Host"))
         {
@@ -279,8 +303,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
                     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") != std::string_view::npos)
                 return false;
             std::string encoded(value);
-            std::replace(encoded.begin(), encoded.end(), '-', '+');
-            std::replace(encoded.begin(), encoded.end(), '_', '/');
+            std::ranges::replace(encoded, '-', '+');
+            std::ranges::replace(encoded, '_', '/');
             const auto decoded = decodeBase64(encoded);
             Http2Settings settings;
             if ((!value.empty() && decoded.empty()) || !parseHttp2Settings(decoded, settings))
@@ -306,7 +330,7 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
                 const auto token = value.size() > size ? trim(value.substr(size + 1)) : std::string_view{};
                 const auto basicDecoded = basic && !challenge ? decodeBase64(token) : std::vector<uint8_t>{};
                 const bool valid = challenge || (basic ?
-                    std::find(basicDecoded.begin(), basicDecoded.end(), ':') != basicDecoded.end() :
+                    std::ranges::contains(basicDecoded, ':') :
                     !token.empty());
                 if (valid)
                 {
@@ -325,13 +349,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
         }
         else if (!noBody && equalsIgnoreCase(name, "Content-Length"))
         {
-            size_t parsed{};
-            const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
-            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() ||
-                (lengthSeen && bodyLength != parsed))
+            if (!parseHttpContentLength(value, bodyLength, lengthSeen))
                 return false;
-            bodyLength = parsed;
-            lengthSeen = true;
         }
         else if (!noBody && equalsIgnoreCase(name, "Transfer-Encoding"))
         {
@@ -351,9 +370,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
         Json::array({response ? first.substr(0, 8) : first.substr(first.size() - 8)});
     if (response)
     {
-        fields["http_status_codes"] = Json::array({
-            (text[9] - '0') * 100 + (text[10] - '0') * 10 + text[11] - '0'});
-        if (text.substr(9, 3) == "101")
+        fields["http_status_codes"] = Json::array({status});
+        if (status == 101)
         {
             fields["http_upgrade_observed"] = true;
             if (!upgrade.empty() && upgrade.size() <= 128 &&

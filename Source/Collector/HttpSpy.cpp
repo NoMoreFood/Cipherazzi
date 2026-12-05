@@ -12,6 +12,27 @@
 
 namespace Cipherazzi
 {
+HttpExchange HttpExchange::pendingSnapshot() const
+{
+    auto snapshot = *this;
+    snapshot.state = "pending";
+    return snapshot;
+}
+
+void HttpExchange::addBody(int direction, Bytes bytes, size_t limit)
+{
+    auto& body = direction ? responseBody : requestBody;
+    auto& total = direction ? responseBytes : requestBytes;
+    HttpSpyDetail::addBody(body, total, bytes, limit);
+}
+
+void HttpSpyDetail::addBody(std::vector<uint8_t>& body, uint64_t& total, Bytes bytes, size_t limit)
+{
+    total += bytes.size();
+    if (body.size() < limit)
+        body.insert(body.end(), bytes.begin(), bytes.begin() + std::min(bytes.size(), limit - body.size()));
+}
+
 size_t HttpExchange::memory() const
 {
     return sizeof(*this) + transport.capacity() + scheme.capacity() + version.capacity() + method.capacity() +
@@ -44,6 +65,15 @@ struct HttpContext
         exchange.host = tls && !tls->serverName().empty() ? tls->serverName() : tunnelHost;
         return exchange;
     }
+    void partial(HttpExchange& exchange, bool responseStarted, int64_t timestampUs, std::string_view note)
+    {
+        exchange.endedUs = timestampUs;
+        exchange.state = "partial";
+        exchange.note = !note.empty() ? std::string(note) : responseStarted ?
+            "The connection ended before the response was complete." : "No response was observed.";
+        emit(std::move(exchange));
+    }
+
     void emit(HttpExchange exchange)
     {
         emitted = true;
@@ -62,8 +92,8 @@ public:
 
 namespace HttpSpyDetail
 {
-constexpr size_t MaximumHead = 65536, MaximumFrame = 1 << 20, MaximumStreams = 256, MaximumPipeline = 128;
-constexpr std::string_view Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+constexpr auto Http2Request = Http2Preface.substr(0, Http2Preface.find("\r\n"));
+constexpr size_t MaximumFrame = 1 << 20, MaximumStreams = 256, MaximumPipeline = 128;
 
 std::string lowered(std::string_view value)
 {
@@ -82,6 +112,30 @@ std::string_view trimmed(std::string_view value)
     return value;
 }
 
+void unfoldHeaders(std::string& head)
+{
+    // Normalize obsolete HTTP/1 continuations before classifying a field or forwarding its value.
+    const auto first = head.find("\r\n", head.find_first_not_of("\r\n"));
+    if (first == std::string::npos)
+        return;
+    std::string joined;
+    size_t start = 0;
+    for (auto end = head.find("\r\n", first + 2); end != std::string::npos; end = head.find("\r\n", end + 2))
+    {
+        if (end + 2 == head.size() || (head[end + 2] != ' ' && head[end + 2] != '\t'))
+            continue;
+        joined.append(head, start, end - start).push_back(' ');
+        start = end + 3;
+        while (start < head.size() && (head[start] == ' ' || head[start] == '\t'))
+            ++start;
+    }
+    if (start)
+    {
+        joined.append(head, start, std::string::npos);
+        head.swap(joined);
+    }
+}
+
 void addHeader(std::string& text, std::string_view name, std::string_view value, const HttpSpyOptions& options)
 {
     text.append(name).append(": ");
@@ -90,13 +144,6 @@ void addHeader(std::string& text, std::string_view name, std::string_view value,
     else
         text.append(value);
     text.append("\r\n");
-}
-
-void addBody(std::vector<uint8_t>& body, uint64_t& total, Bytes bytes, size_t limit)
-{
-    total += bytes.size();
-    if (body.size() < limit)
-        body.insert(body.end(), bytes.begin(), bytes.begin() + std::min(bytes.size(), limit - body.size()));
 }
 
 struct Field
@@ -109,18 +156,19 @@ bool matches(std::string_view data, std::string_view token)
     return data.size() >= token.size() ? data.starts_with(token) : token.starts_with(data);
 }
 
-// Whether the start of a client stream is an HTTP request line or the HTTP/2 preface: 1 yes, 0 not yet, -1 no.
-int requestStart(Bytes bytes)
+enum class RequestStart { Unknown, Incomplete, Http1, Http2 };
+RequestStart requestStart(Bytes bytes)
 {
     const std::string_view data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    int result = -1;
-    for (const std::string_view token : {"GET ", "POST ", "PUT ", "HEAD ", "DELETE ", "OPTIONS ", "PATCH ", "CONNECT ",
-        "TRACE ", "PRI * HTTP/2.0"})
+    auto result = RequestStart::Unknown;
+    constexpr std::string_view methods[]{"GET ", "POST ", "PUT ", "HEAD ", "DELETE ", "OPTIONS ", "PATCH ",
+        "CONNECT ", "TRACE ", Http2Request};
+    for (const auto token : methods)
         if (matches(data, token))
         {
             if (data.size() >= token.size())
-                return 1;
-            result = 0;
+                return token == Http2Request ? RequestStart::Http2 : RequestStart::Http1;
+            result = RequestStart::Incomplete;
         }
     return result;
 }
@@ -152,10 +200,10 @@ private:
         std::string buffer;
         uint64_t remaining{};
     };
-    bool head(int direction, std::string text, int64_t timestampUs);
-    bool request(std::string_view line, const std::vector<Field>& fields, const std::string& headers,
+    bool head(int direction, std::string_view view, int64_t timestampUs);
+    bool request(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
         int64_t timestampUs);
-    bool response(std::string_view line, const std::vector<Field>& fields, const std::string& headers,
+    bool response(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
         int64_t timestampUs);
     void body(int direction, Bytes bytes);
     void end(int direction, int64_t timestampUs);
@@ -166,7 +214,7 @@ private:
     Pending* requesting_{};
     bool stopped_{};
     bool chunked_{}, hasLength_{};
-    uint64_t length_{};
+    size_t length_{};
 };
 
 bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
@@ -184,18 +232,19 @@ bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
             const auto terminator = stream.buffer.find("\r\n\r\n", old >= 3 ? old - 3 : 0);
             if (terminator == std::string::npos)
             {
-                if (stream.buffer.size() > MaximumHead)
+                if (stream.buffer.size() > MaximumHttpHeadBytes)
                     return false;
                 bytes = {};
                 break;
             }
-            if (terminator > MaximumHead)
+            if (terminator > MaximumHttpHeadBytes)
                 return false;
             bytes = bytes.subspan(terminator + 4 - old);
             stream.buffer.resize(terminator);
             auto text = std::move(stream.buffer);
             stream.buffer.clear();
-            if (!head(direction, std::move(text), timestampUs))
+            unfoldHeaders(text);
+            if (!head(direction, text, timestampUs))
                 return false;
             break;
         }
@@ -243,7 +292,7 @@ bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
             bytes = bytes.subspan(count + (newline ? 1 : 0));
             if (!newline)
             {
-                if (stream.buffer.size() > MaximumHead)
+                if (stream.buffer.size() > MaximumHttpHeadBytes)
                     return false;
                 break;
             }
@@ -270,9 +319,8 @@ bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
     return true;
 }
 
-bool Http1Parser::head(int direction, std::string text, int64_t timestampUs)
+bool Http1Parser::head(int direction, std::string_view view, int64_t timestampUs)
 {
-    auto view = std::string_view(text);
     while (!view.empty() && (view.front() == '\r' || view.front() == '\n'))
         view.remove_prefix(1);
     if (view.empty())
@@ -301,13 +349,8 @@ bool Http1Parser::head(int direction, std::string text, int64_t timestampUs)
         const auto name = lowered(field.name);
         if (name == "content-length")
         {
-            uint64_t length{};
-            const auto parsed = std::from_chars(field.value.data(), field.value.data() + field.value.size(), length);
-            if (parsed.ec != std::errc{} || parsed.ptr != field.value.data() + field.value.size() ||
-                (hasLength_ && length_ != length))
+            if (!parseHttpContentLength(field.value, length_, hasLength_))
                 return false;
-            length_ = length;
-            hasLength_ = true;
         }
         else if (name == "transfer-encoding")
         {
@@ -318,11 +361,11 @@ bool Http1Parser::head(int direction, std::string text, int64_t timestampUs)
     }
     if (transfer && (hasLength_ || (direction == 0 && !chunked_)))
         return false;
-    return direction == 0 ? request(line, fields, headers, timestampUs) :
-        response(line, fields, headers, timestampUs);
+    return direction == 0 ? request(line, fields, std::move(headers), timestampUs) :
+        response(line, fields, std::move(headers), timestampUs);
 }
 
-bool Http1Parser::request(std::string_view line, const std::vector<Field>& fields, const std::string& headers,
+bool Http1Parser::request(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
     int64_t timestampUs)
 {
     const auto first = line.find(' '), last = line.rfind(' ');
@@ -337,7 +380,7 @@ bool Http1Parser::request(std::string_view line, const std::vector<Field>& field
     exchange.version = std::string(line.substr(last + 1));
     exchange.method = std::string(line.substr(0, first));
     exchange.target = std::string(trimmed(line.substr(first + 1, last - first - 1)));
-    exchange.requestHeaders = headers;
+    exchange.requestHeaders = std::move(headers);
     for (const auto& field : fields)
         if (lowered(field.name) == "host")
             exchange.host = std::string(field.value);
@@ -360,19 +403,15 @@ bool Http1Parser::request(std::string_view line, const std::vector<Field>& field
     return true;
 }
 
-bool Http1Parser::response(std::string_view line, const std::vector<Field>& fields, const std::string& headers,
+bool Http1Parser::response(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
     int64_t timestampUs)
 {
-    int status = 0;
-    if (!line.starts_with("HTTP/1.") || line.size() < 12 || line[8] != ' ' ||
-        (line[7] != '0' && line[7] != '1') || line[9] < '1' || line[9] > '5' ||
-        line[10] < '0' || line[10] > '9' || line[11] < '0' || line[11] > '9' ||
-        (line.size() > 12 && line[12] != ' '))
+    const auto status = http1Status(line);
+    if (!status)
         return false;
-    status = (line[9] - '0') * 100 + (line[10] - '0') * 10 + line[11] - '0';
 
     // Interim responses precede the final one for the same request.
-    if (status >= 100 && status < 200 && status != 101)
+    if (status < 200 && status != 101)
         return true;
     if (pending_.empty())
         return false;
@@ -380,7 +419,7 @@ bool Http1Parser::response(std::string_view line, const std::vector<Field>& fiel
     auto& exchange = item.exchange;
     exchange.status = status;
     exchange.reason = line.size() > 13 ? std::string(trimmed(line.substr(13))) : std::string{};
-    exchange.responseHeaders = headers;
+    exchange.responseHeaders = std::move(headers);
     exchange.responseStartUs = timestampUs;
     item.responseStarted = true;
     std::string upgrade;
@@ -388,7 +427,7 @@ bool Http1Parser::response(std::string_view line, const std::vector<Field>& fiel
     {
         const auto name = lowered(field.name);
         if (name == "content-type")
-            exchange.contentType = std::string(field.value.substr(0, 256));
+            exchange.contentType = std::string(field.value.substr(0, HttpExchange::ContentTypeLimit));
         else if (name == "upgrade")
             upgrade = std::string(field.value);
     }
@@ -432,10 +471,7 @@ void Http1Parser::body(int direction, Bytes bytes)
     auto* item = direction == 0 ? requesting_ : pending_.empty() ? nullptr : &pending_.front();
     if (!item)
         return;
-    if (direction == 0)
-        addBody(item->exchange.requestBody, item->exchange.requestBytes, bytes, options_.bodyBytes);
-    else
-        addBody(item->exchange.responseBody, item->exchange.responseBytes, bytes, options_.bodyBytes);
+    item->exchange.addBody(direction, bytes, options_.bodyBytes);
 }
 
 void Http1Parser::end(int direction, int64_t timestampUs)
@@ -448,11 +484,7 @@ void Http1Parser::end(int direction, int64_t timestampUs)
         requesting_->exchange.requestEndUs = timestampUs;
         requesting_->requestDone = true;
         if (!requesting_->responseStarted)
-        {
-            auto snapshot = requesting_->exchange;
-            snapshot.state = "pending";
-            context_.emit(std::move(snapshot));
-        }
+            context_.emit(requesting_->exchange.pendingSnapshot());
         requesting_ = nullptr;
         return;
     }
@@ -475,13 +507,7 @@ void Http1Parser::finish(int64_t timestampUs, bool graceful, std::string_view no
     if (graceful && streams_[1].phase == Stream::Phase::Close && !pending_.empty())
         end(1, timestampUs);
     for (auto& item : pending_)
-    {
-        item.exchange.endedUs = timestampUs;
-        item.exchange.state = "partial";
-        item.exchange.note = !note.empty() ? std::string(note) : item.responseStarted ?
-            "The connection ended before the response was complete." : "No response was observed.";
-        context_.emit(std::move(item.exchange));
-    }
+        context_.partial(item.exchange, item.responseStarted, timestampUs, note);
     pending_.clear();
     requesting_ = nullptr;
 }
@@ -493,7 +519,7 @@ public:
     explicit Http2Parser(HttpContext& context) : context_(context), options_(context.owner.options())
     {
         for (auto& direction : directions_)
-            direction.decoder.setTableLimit(262144);
+            direction.decoder.setTableLimit(MaximumFieldSectionBytes);
     }
     bool feed(int direction, Bytes bytes, int64_t timestampUs) override;
     void finish(int64_t timestampUs, bool graceful, std::string_view note) override;
@@ -519,7 +545,7 @@ private:
     struct Stream
     {
         HttpExchange exchange;
-        bool requestDone{}, responseStarted{};
+        bool responseStarted{};
     };
     bool frame(int direction, uint8_t type, uint8_t flags, uint32_t stream, Bytes payload, int64_t timestampUs);
     bool headers(int direction, int64_t timestampUs);
@@ -538,26 +564,26 @@ bool Http2Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
     if (direction == 0 && !side.prefaceSeen)
     {
         const std::string_view data(reinterpret_cast<const char*>(side.buffer.data()), side.buffer.size());
-        if (!matches(data, Preface))
+        if (!matches(data, Http2Preface))
             return false;
-        if (data.size() < Preface.size())
+        if (data.size() < Http2Preface.size())
             return true;
         side.prefaceSeen = true;
-        offset = Preface.size();
+        offset = Http2Preface.size();
     }
-    while (side.buffer.size() - offset >= 9)
+    while (side.buffer.size() - offset >= Http2HeaderBytes)
     {
-        const Bytes header(side.buffer.data() + offset, 9);
-        const size_t length = (size_t{header[0]} << 16) | (size_t{header[1]} << 8) | header[2];
+        const Bytes header(side.buffer.data() + offset, Http2HeaderBytes);
+        const size_t length = be24(header, 0);
         if (length > MaximumFrame)
             return false;
-        if (side.buffer.size() - offset < 9 + length)
+        if (side.buffer.size() - offset < Http2HeaderBytes + length)
             break;
         const auto stream = be32(header, 5) & 0x7fffffff;
-        if (!frame(direction, header[3], header[4], stream, Bytes(side.buffer.data() + offset + 9, length),
-            timestampUs))
+        if (!frame(direction, header[3], header[4], stream,
+            Bytes(side.buffer.data() + offset + Http2HeaderBytes, length), timestampUs))
             return false;
-        offset += 9 + length;
+        offset += Http2HeaderBytes + length;
     }
     side.buffer.erase(side.buffer.begin(), side.buffer.begin() + static_cast<ptrdiff_t>(offset));
     return true;
@@ -597,10 +623,7 @@ bool Http2Parser::frame(int direction, uint8_t type, uint8_t flags, uint32_t str
         if (const auto found = streams_.find(stream); found != streams_.end())
         {
             auto& exchange = found->second.exchange;
-            if (direction == 0)
-                addBody(exchange.requestBody, exchange.requestBytes, payload, options_.bodyBytes);
-            else
-                addBody(exchange.responseBody, exchange.responseBytes, payload, options_.bodyBytes);
+            exchange.addBody(direction, payload, options_.bodyBytes);
             if (flags & 1)
                 end(direction, stream, timestampUs);
         }
@@ -617,7 +640,7 @@ bool Http2Parser::frame(int direction, uint8_t type, uint8_t flags, uint32_t str
             side.blockFlags = flags;
             side.promise = type == 5;
         }
-        if (payload.size() > 262144 - side.block.size())
+        if (payload.size() > MaximumFieldSectionBytes - side.block.size())
             return false;
         side.block.insert(side.block.end(), payload.begin(), payload.end());
         side.continuing = !(flags & 4);
@@ -647,7 +670,7 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
     {
         fields.emplace_back(name, value);
         return true;
-    }, 512, 262144))
+    }, MaximumFieldCount, MaximumFieldSectionBytes))
         return false;
     side.block.clear();
     if (side.promise)
@@ -670,7 +693,7 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
         }
         addHeader(text, name, value, options_);
         if (name == "content-type")
-            contentType = value.substr(0, 256);
+            contentType = value.substr(0, HttpExchange::ContentTypeLimit);
     }
     auto found = streams_.find(id);
     if (direction == 0)
@@ -690,7 +713,7 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
                 exchange.host = authority;
             if (!scheme.empty())
                 exchange.scheme = scheme;
-            exchange.requestHeaders = text;
+            exchange.requestHeaders = std::move(text);
             found = streams_.emplace(id, std::move(stream)).first;
         }
         else
@@ -706,7 +729,7 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
             stream.responseStarted = true;
             stream.exchange.status = status;
             stream.exchange.responseStartUs = timestampUs;
-            stream.exchange.responseHeaders = text;
+            stream.exchange.responseHeaders = std::move(text);
             stream.exchange.contentType = contentType;
         }
         else
@@ -726,13 +749,8 @@ void Http2Parser::end(int direction, uint32_t id, int64_t timestampUs)
     if (direction == 0)
     {
         stream.exchange.requestEndUs = timestampUs;
-        stream.requestDone = true;
         if (!stream.responseStarted)
-        {
-            auto snapshot = stream.exchange;
-            snapshot.state = "pending";
-            context_.emit(std::move(snapshot));
-        }
+            context_.emit(stream.exchange.pendingSnapshot());
         return;
     }
     stream.exchange.endedUs = timestampUs;
@@ -744,13 +762,7 @@ void Http2Parser::end(int direction, uint32_t id, int64_t timestampUs)
 void Http2Parser::finish(int64_t timestampUs, bool, std::string_view note)
 {
     for (auto& [id, stream] : streams_)
-    {
-        stream.exchange.endedUs = timestampUs;
-        stream.exchange.state = "partial";
-        stream.exchange.note = !note.empty() ? std::string(note) : stream.responseStarted ?
-            "The connection ended before the response was complete." : "No response was observed.";
-        context_.emit(std::move(stream.exchange));
-    }
+        context_.partial(stream.exchange, stream.responseStarted, timestampUs, note);
     streams_.clear();
 }
 }
@@ -896,9 +908,9 @@ bool HttpSpyFlow::sniff(int direction, Bytes bytes, int64_t timestampUs)
         return consume(direction, data, timestampUs);
     }
     const auto start = requestStart(sniffed_);
-    if (start < 0)
+    if (start == RequestStart::Unknown)
         return abandon();
-    if (start == 0)
+    if (start == RequestStart::Incomplete)
         return true;
     phase_ = Phase::Plain;
     const auto data = std::move(sniffed_);
@@ -916,20 +928,20 @@ bool HttpSpyFlow::plain(int direction, Bytes bytes, int64_t timestampUs)
         if (direction == 1)
         {
             early_.insert(early_.end(), bytes.begin(), bytes.end());
-            if (early_.size() > MaximumHead)
+            if (early_.size() > MaximumHttpHeadBytes)
                 conclude(timestampUs, "The server sent unexpected data before the first request.");
             return phase_ != Phase::Done;
         }
         plainSniffed_.insert(plainSniffed_.end(), bytes.begin(), bytes.end());
         const auto start = requestStart(plainSniffed_);
-        if (start == 0)
+        if (start == RequestStart::Incomplete)
             return true;
-        if (start < 0)
+        if (start == RequestStart::Unknown)
         {
             conclude(timestampUs, "The decrypted stream is not HTTP.");
             return false;
         }
-        if (plainSniffed_.size() >= 14 && std::memcmp(plainSniffed_.data(), "PRI * HTTP/2.0", 14) == 0)
+        if (start == RequestStart::Http2)
             http_ = std::make_unique<Http2Parser>(*context_);
         else
             http_ = std::make_unique<Http1Parser>(*context_);

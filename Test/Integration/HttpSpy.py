@@ -143,13 +143,13 @@ def pcap(path, packets):
 
 def http1(session, secure_name):
     """Pipelined requests, a fixed-length and a chunked response, a request body, and credential headers."""
-    session.write(0, b'GET /first?q=1 HTTP/1.1\r\nHost: ' + secure_name + b'\r\nAuthorization: Bearer hunter2\r\n'
+    session.write(0, b'GET /first?q=1 HTTP/1.1\r\nHost: ' + secure_name + b'\r\nAuthorization: Bearer\r\n\thunter2\r\n'
                   b'Cookie: sid=secret\r\nX-Csrf-Token: csrfvalue\r\nAccept: */*\r\n\r\n'
                   b'POST /submit HTTP/1.1\r\nHost: ' + secure_name + b'\r\nContent-Type: text/plain\r\n'
                   b'Content-Length: 11\r\n\r\nhello=world')
     requests = session.read(1)
     assert requests.startswith(b'GET /first') and requests.endswith(b'hello=world'), requests
-    session.write(1, b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: track=abc\r\n'
+    session.write(1, b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie:\r\n track=abc\r\n'
                   b'Content-Length: 5\r\n\r\nhello'
                   b'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n'
                   b'6\r\n{"a":1\r\n2\r\n}\n\r\n0\r\n\r\n')
@@ -328,6 +328,7 @@ def main():
     first = rows[9001][0]
     assert first['response_body'] is None and first['response_bytes'] == 5, first
     assert 'Bearer hunter2' in first['request_headers'] and 'sid=secret' in first['request_headers'], first
+    assert 'Set-Cookie: track=abc' in first['response_headers'], first
     assert 'csrfvalue' in first['request_headers'], first
 
     # Upgrade an existing message store without losing its earlier captures.

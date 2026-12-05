@@ -6,7 +6,7 @@ namespace Cipherazzi
 {
 namespace QpackDetail
 {
-constexpr size_t Limit = 262144;
+constexpr size_t Limit = MaximumFieldSectionBytes;
 // Fixed field names and values from RFC 9204, Appendix A.
 constexpr std::pair<std::string_view, std::string_view> StaticTable[]{
     {":authority", ""}, {":path", "/"}, {"age", "0"}, {"content-disposition", ""},
@@ -45,30 +45,9 @@ constexpr std::pair<std::string_view, std::string_view> StaticTable[]{
     {"x-forwarded-for", ""}, {"x-frame-options", "deny"}, {"x-frame-options", "sameorigin"}
 };
 
-// Distinguish a split instruction from an overflowing integer before changing table state.
 int integer(Bytes& input, unsigned prefix, uint64_t& value)
 {
-    if (input.empty())
-        return 0;
-    const uint64_t mask = (uint64_t{1} << prefix) - 1;
-    value = input[0] & mask;
-    input = input.subspan(1);
-    if (value < mask)
-        return 1;
-    for (unsigned shift = 0; shift <= 56; shift += 7)
-    {
-        if (input.empty())
-            return 0;
-        const auto byte = input[0];
-        input = input.subspan(1);
-        const uint64_t part = byte & 127;
-        if (part > (((uint64_t{1} << 62) - 1 - value) >> shift))
-            return -1;
-        value += part << shift;
-        if (!(byte & 128))
-            return 1;
-    }
-    return -1;
+    return HpackDetail::prefixedInteger<62>(input, prefix, value);
 }
 
 int literal(Bytes& input, unsigned prefix, std::string& value)
@@ -121,7 +100,7 @@ void QpackDecoder::evict(size_t capacity)
 {
     while (size_ > capacity)
     {
-        size_ -= table_.back().first.size() + table_.back().second.size() + 32;
+        size_ -= HpackDetail::entrySize(table_.back());
         table_.pop_back();
     }
 }
@@ -172,7 +151,7 @@ bool QpackDecoder::feed(Bytes bytes, const std::function<bool()>& inserted)
         }
         else
         {
-            const size_t size = field.first.size() + field.second.size() + 32;
+            const size_t size = HpackDetail::entrySize(field);
             if (size > capacity_ || inserts_ == (uint64_t{1} << 62) - 1)
                 return false;
             evict(capacity_ - size);
@@ -204,7 +183,7 @@ QpackDecoder::Result QpackDecoder::decode(Bytes block, std::vector<Field>& field
         uint64_t count = 0;
         if (encoded)
         {
-            const auto entries = maximum_ / 32;
+            const auto entries = maximum_ / HpackDetail::EntryOverhead;
             const auto range = 2 * entries;
             if (!range || encoded > range)
                 return Result::Invalid;
@@ -261,7 +240,7 @@ QpackDecoder::Result QpackDecoder::decode(Bytes block, std::vector<Field>& field
         if (!indexed && literal(block, 7, field.second) != 1)
             return Result::Invalid;
         total += field.first.size() + field.second.size();
-        if (total > Limit || fields.size() >= 512)
+        if (total > Limit || fields.size() >= MaximumFieldCount)
             return Result::Invalid;
         fields.push_back(std::move(field));
     }

@@ -2,6 +2,7 @@
 #include "Model.h"
 #include "Processes.h"
 #include "ProxyRouting.h"
+#include "Tls.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -87,40 +88,37 @@ static bool plausibleHost(std::string_view name)
     { return std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_'; });
 }
 
+static constexpr size_t HandshakePrefixBytes = TlsRecordHeaderBytes + TlsHandshakeHeaderBytes;
+
 // Extract the SNI hostname from a TLS ClientHello record.
-static std::string extractSni(const uint8_t* data, size_t length)
+static std::string extractSni(Bytes bytes)
 {
-    if (length < 9 || data[0] != 22 || data[5] != 1)
+    size_t offset = HandshakePrefixBytes + TlsHelloPrefixBytes;
+    if (bytes.size() <= offset || bytes[0] != TlsRecordHandshake || bytes[TlsRecordHeaderBytes] != TlsClientHello)
         return {};
-    const Bytes bytes(data, length);
-    size_t o = 5 + 4 + 2 + 32;
-    if (o + 1 > length) return {};
-    o += 1 + data[o];
-    if (o + 2 > length) return {};
-    o += 2 + be16(bytes, o);
-    if (o + 1 > length) return {};
-    o += 1 + data[o];
-    if (o + 2 > length) return {};
-    size_t extLen = be16(bytes, o);
-    o += 2;
-    size_t end = std::min(o + extLen, length);
-    while (o + 4 <= end)
+
+    // Skip the session ID, cipher suites and compression methods.
+    offset += 1 + bytes[offset];
+    if (offset + 2 > bytes.size()) return {};
+    offset += 2 + be16(bytes, offset);
+    if (offset >= bytes.size()) return {};
+    offset += 1 + bytes[offset];
+    if (offset + 2 > bytes.size()) return {};
+    const auto end = std::min(offset + 2 + be16(bytes, offset), bytes.size());
+    for (offset += 2; offset + 4 <= end;)
     {
-        uint16_t type = be16(bytes, o);
-        uint16_t len = be16(bytes, o + 2);
-        o += 4;
-        if (type == 0 && len >= 5 && o + len <= end)
+        const auto type = be16(bytes, offset);
+        const size_t length = be16(bytes, offset + 2);
+        offset += 4;
+        if (length > end - offset) break;
+        const auto value = bytes.subspan(offset, length);
+        if (type == TlsExtension::ServerName && length >= 5 && value[2] == 0)
         {
-            size_t p = o + 2;
-            if (p + 3 <= o + len && data[p] == 0)
-            {
-                uint16_t nameLen = be16(bytes, p + 1);
-                p += 3;
-                if (p + nameLen <= o + len)
-                    return {reinterpret_cast<const char*>(data + p), nameLen};
-            }
+            const auto nameLength = be16(value, 3);
+            if (5 + nameLength <= length)
+                return {reinterpret_cast<const char*>(value.data() + 5), nameLength};
         }
-        o += len;
+        offset += length;
     }
     return {};
 }
@@ -206,6 +204,28 @@ struct TlsConn
         return handshake();
     }
 
+    static constexpr ULONG ClientFlags = ISC_REQ_STREAM | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_USE_SUPPLIED_CREDS;
+    static constexpr ULONG ServerFlags = ASC_REQ_STREAM | ASC_REQ_ALLOCATE_MEMORY;
+
+    bool finishStep(SECURITY_STATUS status, const SecBuffer& out, const SecBuffer& extra, std::vector<uint8_t>& input)
+    {
+        // Send any Schannel output and release its buffer even if the socket write fails.
+        if (out.cbBuffer > 0 && out.pvBuffer)
+        {
+            const auto ok = sendAll(sock, out.pvBuffer, out.cbBuffer);
+            FreeContextBuffer(out.pvBuffer);
+            if (!ok) return false;
+        }
+
+        // A record that is only partly received stays buffered until the rest arrives.
+        if (status == SEC_E_INCOMPLETE_MESSAGE) return true;
+        if (extra.BufferType == SECBUFFER_EXTRA && extra.cbBuffer > 0)
+            input.assign(input.end() - extra.cbBuffer, input.end());
+        else
+            input.clear();
+        return true;
+    }
+
     bool handshake()
     {
         // Both TLS directions retain partial records and deliver Schannel's output before checking completion.
@@ -220,29 +240,18 @@ struct TlsConn
             DWORD outFlags = 0;
             const auto status = outbound ?
                 InitializeSecurityContextW(&cred, first ? nullptr : &ctx, target.data(),
-                    ISC_REQ_STREAM | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_USE_SUPPLIED_CREDS, 0, 0,
+                    ClientFlags, 0, 0,
                     first ? nullptr : &inDesc, 0, &ctx, &outDesc, &outFlags, nullptr) :
                 AcceptSecurityContext(&cred, first ? nullptr : &ctx, &inDesc,
-                    ASC_REQ_STREAM | ASC_REQ_ALLOCATE_MEMORY, 0, &ctx, &outDesc, &outFlags, nullptr);
+                    ServerFlags, 0, &ctx, &outDesc, &outFlags, nullptr);
             if (first) ctxOk = true;
             first = false;
-            if (out.cbBuffer > 0 && out.pvBuffer)
-            {
-                auto ok = sendAll(sock, out.pvBuffer, out.cbBuffer);
-                FreeContextBuffer(out.pvBuffer);
-                if (!ok) return false;
-            }
-
-            // A record that is only partly received stays buffered until the rest arrives.
-            if (status != SEC_E_INCOMPLETE_MESSAGE)
-            {
-                if (in[1].BufferType == SECBUFFER_EXTRA && in[1].cbBuffer > 0)
-                    enc.assign(enc.end() - in[1].cbBuffer, enc.end());
-                else
-                    enc.clear();
-            }
+            if (!finishStep(status, out, in[1], enc)) return false;
             if (status == SEC_E_OK)
-                return (encLen = enc.size(), QueryContextAttributes(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) == SEC_E_OK);
+            {
+                encLen = enc.size();
+                return QueryContextAttributes(&ctx, SECPKG_ATTR_STREAM_SIZES, &sizes) == SEC_E_OK;
+            }
             if (status != SEC_I_CONTINUE_NEEDED && status != SEC_E_INCOMPLETE_MESSAGE)
             {
                 failure = status;
@@ -274,10 +283,9 @@ struct TlsConn
         SecBufferDesc outDesc{SECBUFFER_VERSION, 1, &out};
         DWORD flags = 0;
         const auto status = outbound ?
-            InitializeSecurityContextW(&cred, &ctx, nullptr, ISC_REQ_STREAM | ISC_REQ_ALLOCATE_MEMORY |
-                ISC_REQ_USE_SUPPLIED_CREDS, 0, 0, nullptr, 0, &ctx, &outDesc, &flags, nullptr) :
-            AcceptSecurityContext(&cred, &ctx, nullptr, ASC_REQ_STREAM | ASC_REQ_ALLOCATE_MEMORY, 0, &ctx,
-                &outDesc, &flags, nullptr);
+            InitializeSecurityContextW(&cred, &ctx, nullptr, ClientFlags, 0, 0, nullptr, 0, &ctx,
+                &outDesc, &flags, nullptr) :
+            AcceptSecurityContext(&cred, &ctx, nullptr, ServerFlags, 0, &ctx, &outDesc, &flags, nullptr);
         if (out.cbBuffer > 0 && out.pvBuffer)
         {
             if (status == SEC_E_OK || status == SEC_I_CONTEXT_EXPIRED)
@@ -298,21 +306,8 @@ struct TlsConn
             SecBufferDesc outDesc{SECBUFFER_VERSION, 1, &out};
             DWORD outFlags = 0;
             const auto status = InitializeSecurityContextW(&cred, &ctx, target.data(),
-                ISC_REQ_STREAM | ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_USE_SUPPLIED_CREDS, 0, 0, &inDesc, 0, &ctx,
-                &outDesc, &outFlags, nullptr);
-            if (out.cbBuffer > 0 && out.pvBuffer)
-            {
-                const auto ok = sendAll(sock, out.pvBuffer, out.cbBuffer);
-                FreeContextBuffer(out.pvBuffer);
-                if (!ok) return false;
-            }
-            if (status != SEC_E_INCOMPLETE_MESSAGE)
-            {
-                if (in[1].BufferType == SECBUFFER_EXTRA && in[1].cbBuffer > 0)
-                    input.assign(input.end() - in[1].cbBuffer, input.end());
-                else
-                    input.clear();
-            }
+                ClientFlags, 0, 0, &inDesc, 0, &ctx, &outDesc, &outFlags, nullptr);
+            if (!finishStep(status, out, in[1], input)) return false;
             if (status == SEC_E_OK)
             {
                 enc = std::move(input);
@@ -450,7 +445,7 @@ static bool headerToken(std::string_view value, std::string_view expected)
         if (first != std::string_view::npos)
         {
             token = token.substr(first, token.find_last_not_of(" \t") - first + 1);
-            if (std::equal(token.begin(), token.end(), expected.begin(), expected.end(), [](char a, char b)
+            if (std::ranges::equal(token, expected, [](char a, char b)
             { return std::tolower(static_cast<unsigned char>(a)) == b; }))
                 return true;
         }
@@ -512,25 +507,31 @@ struct ProxyHeaders
 
     bool read(TlsConn& source, size_t& remaining, std::string& wire, const HttpSpyOptions& options)
     {
-        std::string line;
-        while (readLine(source, line, &remaining))
+        const auto start = wire.size();
+        std::string part;
+        do
         {
-            wire.append(line).append("\r\n");
+            if (!readLine(source, part, &remaining))
+                return false;
+            wire.append(part).append("\r\n");
+        } while (!part.empty());
+
+        // Interpret and record the same logical fields that reach the peer.
+        HttpSpyDetail::unfoldHeaders(wire);
+        auto fields = std::string_view(wire).substr(start);
+        while (!fields.empty())
+        {
+            const auto endLine = fields.find("\r\n");
+            const auto line = fields.substr(0, endLine);
+            fields.remove_prefix(endLine + 2);
             if (line.empty())
                 return true;
             const auto colon = line.find(':');
-            if (colon == std::string::npos)
-            {
-                recorded.append(line).append("\r\n");
-                continue;
-            }
-            const auto name = std::string_view(line).substr(0, colon);
-            auto value = std::string_view(line).substr(colon + 1);
-            while (value.starts_with(' '))
-                value.remove_prefix(1);
-            auto lower = std::string(name);
-            for (auto& ch : lower)
-                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (colon == std::string_view::npos || !colon || line.starts_with(' ') || line.starts_with('\t'))
+                return false;
+            const auto name = HttpSpyDetail::trimmed(line.substr(0, colon));
+            const auto value = HttpSpyDetail::trimmed(line.substr(colon + 1));
+            const auto lower = HttpSpyDetail::lowered(name);
             if (!options.credentials && credentialHeader(lower))
                 HttpSpyDetail::addHeader(recorded, name, value, options);
             else
@@ -574,12 +575,17 @@ static bool relayBytes(TlsConn& src, TlsConn& dst, std::optional<int64_t> count,
 static bool relayChunked(TlsConn& src, TlsConn& dst,
     std::vector<uint8_t>& body, size_t limit, uint64_t& total)
 {
+    // Preserve the received framing text while forwarding CRLF-terminated lines.
+    std::string line;
+    auto relayLine = [&]
+    {
+        if (!readLine(src, line)) return false;
+        const auto raw = line + "\r\n";
+        return dst.write(raw.data(), raw.size());
+    };
     for (;;)
     {
-        std::string line;
-        if (!readLine(src, line)) return false;
-        auto raw = line + "\r\n";
-        if (!dst.write(raw.data(), raw.size())) return false;
+        if (!relayLine()) return false;
         int64_t chunkSize = 0;
         // The size may be followed by optional whitespace and chunk extensions.
         const auto end = line.data() + line.size();
@@ -593,17 +599,12 @@ static bool relayChunked(TlsConn& src, TlsConn& dst,
             // Trailer fields, if any, precede the blank line that ends the message.
             for (int trailers = 0; trailers < 100; ++trailers)
             {
-                if (!readLine(src, line)) return false;
-                raw = line + "\r\n";
-                if (!dst.write(raw.data(), raw.size())) return false;
+                if (!relayLine()) return false;
                 if (line.empty()) return true;
             }
             return false;
         }
-        if (!relayBytes(src, dst, chunkSize, body, limit, total)) return false;
-        if (!readLine(src, line)) return false;
-        raw = line + "\r\n";
-        if (!dst.write(raw.data(), raw.size())) return false;
+        if (!relayBytes(src, dst, chunkSize, body, limit, total) || !relayLine()) return false;
     }
 }
 
@@ -728,7 +729,7 @@ struct Proxy::Impl
             int boundLen = sizeof(bound);
             getsockname(listener, reinterpret_cast<sockaddr*>(&bound), &boundLen);
             proxyPort = ntohs(bound.sin6_port);
-            if (std::ranges::find(targets.ports, proxyPort) == targets.ports.end())
+            if (!std::ranges::contains(targets.ports, proxyPort))
                 break;
             closesocket(listener);
             listener = INVALID_SOCKET;
@@ -811,7 +812,7 @@ struct Proxy::Impl
         sink(std::move(exchange));
         ++proxy.exchanges;
         std::lock_guard lock(failureMutex);
-        if (std::ranges::find(recentFailures, reason) != recentFailures.end())
+        if (std::ranges::contains(recentFailures, reason))
             return;
         if (recentFailures.size() >= 16)
             recentFailures.pop_front();
@@ -837,7 +838,7 @@ struct Proxy::Impl
     }
 
     // Connects without blocking stop() for the system's full connection timeout.
-    bool connectTo(SOCKET socket, const sockaddr_storage& address)
+    bool connectTo(SOCKET socket, const sockaddr_storage& address) const
     {
         u_long nonBlocking = 1;
         if (ioctlsocket(socket, FIONBIO, &nonBlocking) != 0)
@@ -931,7 +932,7 @@ struct Proxy::Impl
                         reflect = true;
                     }
                 }
-                else if (std::ranges::find(targets.ports, destination.port) != targets.ports.end())
+                else if (std::ranges::contains(targets.ports, destination.port))
                 {
                     const bool syn = tcp->Syn && !tcp->Ack;
                     bool selected = !syn || (!upstreamPorts.active(source) && !bypass.contains(destination));
@@ -1069,7 +1070,7 @@ struct Proxy::Impl
         setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&timeout), sizeof(timeout));
         std::string request;
         char buffer[RevocationBufferBytes];
-        while (request.size() < MaximumRevocationRequestBytes && request.find("\r\n\r\n") == std::string::npos)
+        while (request.size() < MaximumRevocationRequestBytes && !request.contains("\r\n\r\n"))
         {
             const auto received = recv(socket, buffer, sizeof(buffer), 0);
             if (received <= 0)
@@ -1118,7 +1119,6 @@ struct Proxy::Impl
         // Keep the original records for a raw splice, including ClientHellos split across TLS records.
         constexpr size_t MaximumTlsPlaintextRecordBytes = 16384;
         constexpr size_t MaximumClientHelloBytes = 65536;
-        constexpr size_t HandshakePrefixBytes = TlsRecordHeaderBytes + TlsHandshakeHeaderBytes;
         std::vector<uint8_t> hello, handshake(TlsRecordHeaderBytes);
         bool tls = true;
         do
@@ -1139,7 +1139,7 @@ struct Proxy::Impl
             if (recv(clientSock, reinterpret_cast<char*>(hello.data() + offset), int(size), MSG_WAITALL) != size)
                 return;
             handshake.insert(handshake.end(), hello.begin() + offset, hello.end());
-            if (handshake.size() >= HandshakePrefixBytes && handshake[TlsRecordHeaderBytes] != 1)
+            if (handshake.size() >= HandshakePrefixBytes && handshake[TlsRecordHeaderBytes] != TlsClientHello)
             {
                 tls = false;
                 break;
@@ -1147,7 +1147,7 @@ struct Proxy::Impl
         } while (handshake.size() < HandshakePrefixBytes || handshake.size() < HandshakePrefixBytes +
             be24(handshake, TlsRecordHeaderBytes + 1));
         handshake[0] = TlsRecordHandshake;
-        auto sni = extractSni(handshake.data(), handshake.size());
+        auto sni = extractSni(handshake);
         if (!plausibleHost(sni))
             sni = serverEp.text();
         for (auto& c : sni) c = char(std::tolower(static_cast<unsigned char>(c)));

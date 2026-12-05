@@ -1,7 +1,7 @@
 #include "Http3.h"
+#include "Cleartext.h"
 
 #include <algorithm>
-#include <charconv>
 #include <set>
 #include <stdexcept>
 
@@ -13,6 +13,16 @@ constexpr size_t Limit = 262144, MaximumStreams = 256;
 using QuicDetail::MaximumOffset;
 constexpr std::string_view CanceledPush = "The HTTP/3 push was canceled.";
 using QuicDetail::quicInteger;
+constexpr bool unidirectional(uint64_t id) { return (id & 2) != 0; }
+
+// Client request IDs end in 00. Use 01 for the exchange shared by a promise and its push stream.
+constexpr uint64_t pushExchangeKey(uint64_t pushId) { return (pushId << 2) | 1; }
+constexpr bool isPushExchange(uint64_t key) { return (key & 3) == 1; }
+
+constexpr uint64_t DataFrame = 0, HeadersFrame = 1, CancelPush = 3, SettingsFrame = 4, PushPromise = 5;
+constexpr uint64_t GoAway = 7, MaxPushId = 0xd;
+constexpr bool hasFields(uint64_t type) { return type == HeadersFrame || type == PushPromise; }
+constexpr bool buffered(uint64_t type) { return hasFields(type) || type == CancelPush || type == SettingsFrame; }
 }
 using namespace Http3Detail;
 
@@ -36,7 +46,7 @@ void Http3Flow::hello(const Hello& hello)
         random_ = hello.random;
         haveClient_ = true;
         base_.host = hello.sni;
-        offered_ |= hello.alpn.find("h3") != std::string::npos;
+        offered_ |= hello.alpn.contains("h3");
         if (offered_ && !counted_)
         {
             ++owner_.tlsFlows;
@@ -55,7 +65,7 @@ Http3Flow::Protection Http3Flow::protect(Bytes secret, bool header) const
     const auto key = TlsDetail::expandLabel(sha384, secret, QuicDetail::label(version_, "key"), length);
     const auto iv = TlsDetail::expandLabel(sha384, secret, QuicDetail::label(version_, "iv"), 12);
     result.secret.assign(secret.begin(), secret.end());
-    std::copy(iv.begin(), iv.end(), result.iv.begin());
+    std::ranges::copy(iv, result.iv.begin());
     result.aead = Aead(cipher_ == TlsDetail::ChaCha20Poly1305 ? Aead::Kind::ChaCha : Aead::Kind::AesGcm, key);
     if (header)
     {
@@ -323,17 +333,17 @@ bool Http3Flow::reassemble(Stream& stream, uint64_t offset, Bytes bytes, bool fi
 bool Http3Flow::handshake(Stream& stream, int direction)
 {
     size_t consumed = 0;
-    while (stream.buffer.size() - consumed >= 4)
+    while (stream.buffer.size() - consumed >= TlsHandshakeHeaderBytes)
     {
         const Bytes bytes = Bytes(stream.buffer).subspan(consumed);
         const size_t length = be24(bytes, 1);
         if (length > Limit)
             return false;
-        if (bytes.size() < length + 4)
+        if (bytes.size() < length + TlsHandshakeHeaderBytes)
             break;
-        if (direction == 1 && bytes[0] == 8)
+        if (direction == 1 && bytes[0] == TlsEncryptedExtensions)
         {
-            const auto message = bytes.subspan(4, length);
+            const auto message = bytes.subspan(TlsHandshakeHeaderBytes, length);
             if (earlyAccepted_.has_value() || message.size() < 2 || be16(message, 0) != message.size() - 2)
                 return false;
             size_t offset = 2;
@@ -350,13 +360,13 @@ bool Http3Flow::handshake(Stream& stream, int direction)
                     return false;
                 const auto value = message.subspan(offset, size);
                 offset += size;
-                if (type == 42)
+                if (type == TlsExtension::EarlyData)
                 {
                     if (early || !value.empty())
                         return false;
                     early = true;
                 }
-                else if (type == 16)
+                else if (type == TlsExtension::Alpn)
                 {
                     if (alpn || value.size() < 3 || be16(value, 0) != value.size() - 2 ||
                         value[2] != value.size() - 3)
@@ -375,7 +385,7 @@ bool Http3Flow::handshake(Stream& stream, int direction)
                 return true;
             }
         }
-        consumed += length + 4;
+        consumed += length + TlsHandshakeHeaderBytes;
     }
     stream.buffer.erase(stream.buffer.begin(), stream.buffer.begin() + consumed);
     return true;
@@ -383,6 +393,7 @@ bool Http3Flow::handshake(Stream& stream, int direction)
 
 bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestampUs)
 {
+    using namespace QuicFrame;
     size_t offset = 0, count = 0;
     auto read = [&](uint64_t& value) { return quicInteger(bytes, offset, value); };
     auto openStream = [&](uint64_t id) -> Stream*
@@ -395,129 +406,130 @@ bool Http3Flow::frames(Bytes bytes, int direction, Epoch epoch, int64_t timestam
     };
     while (offset < bytes.size() && !done_)
     {
-        uint64_t type{}, a{}, b{}, c{};
-        if (++count > 8192 || !read(type))
+        uint64_t type{};
+        if (++count > MaximumFramesPerPacket || !read(type))
             return false;
-        if (epoch == Epoch::Handshake && type != 0 && type != 1 && type != 2 && type != 3 && type != 6 && type != 0x1c)
+        const bool probe = isProbeOrPadding(type);
+        if (epoch == Epoch::Handshake && !probe && !isAck(type) && type != CryptoData && type != TransportClose)
             return false;
-        if (epoch == Epoch::Early && (type == 2 || type == 3 || type == 6 || type == 7 ||
-            type == 0x19 || type == 0x1b || type == 0x1e))
+        if (epoch == Epoch::Early && (isAck(type) || type == CryptoData || type == NewToken ||
+            type == RetireConnectionId || type == PathResponse || type == HandshakeDone))
             return false;
-        if (type == 0 || type == 1 || type == 0x1e)
+        if (probe || type == HandshakeDone)
             continue;
-        if (type == 2 || type == 3)
+        if (isAck(type))
         {
-            if (!QuicDetail::readAck(bytes, offset, type == 3))
+            if (!QuicDetail::readAck(bytes, offset, type))
                 return false;
         }
-        else if (type == 6)
+        else if (type == CryptoData)
         {
-            if (!read(a) || !read(b) || b > bytes.size() - offset)
+            uint64_t position{}, length{};
+            if (!read(position) || !read(length) || length > bytes.size() - offset)
                 return false;
-            if (epoch == Epoch::Handshake && (!reassemble(sides_[direction].crypto, a, bytes.subspan(offset,
-                static_cast<size_t>(b)), false) || !handshake(sides_[direction].crypto, direction)))
+            auto& crypto = sides_[direction].crypto;
+            const auto payload = bytes.subspan(offset, static_cast<size_t>(length));
+            if (epoch == Epoch::Handshake && (!reassemble(crypto, position, payload, false) ||
+                !handshake(crypto, direction)))
                 return false;
-            offset += static_cast<size_t>(b);
+            offset += payload.size();
         }
-        else if (type >= 8 && type <= 15)
+        else if (type >= StreamFirst && type <= StreamLast)
         {
-            if (epoch == Epoch::Handshake || !read(a) || ((type & 4) && !read(b)))
+            uint64_t id{}, position{};
+            if (!read(id) || ((type & HasOffset) && !read(position)))
                 return false;
-            c = bytes.size() - offset;
-            if ((type & 2) && !read(c))
+            uint64_t length = bytes.size() - offset;
+            if (((type & HasLength) && !read(length)) || length > bytes.size() - offset ||
+                (unidirectional(id) && static_cast<int>(id & 1) != direction) || isPushExchange(id))
                 return false;
-            if (c > bytes.size() - offset || ((a & 2) && static_cast<int>(a & 1) != direction) || (a & 3) == 1)
-                return false;
-            if (retired(a))
-            {
-                offset += static_cast<size_t>(c);
+            const auto payload = bytes.subspan(offset, static_cast<size_t>(length));
+            offset += payload.size();
+            if (retired(id))
                 continue;
-            }
-            auto* stream = openStream(a);
+            auto* stream = openStream(id);
             if (!stream)
                 return false;
             if (!stream->firstUs)
                 stream->firstUs = timestampUs;
-            if (epoch == Epoch::Early && b == 0 && c)
+            if (epoch == Epoch::Early && position == 0 && !payload.empty())
                 stream->early = true;
             stream->lastUs = timestampUs;
-            if (!reassemble(*stream, b, bytes.subspan(offset, static_cast<size_t>(c)), (type & 1) != 0))
+            if (!reassemble(*stream, position, payload, (type & Fin) != 0))
                 return false;
-            offset += static_cast<size_t>(c);
         }
-        else if (type == 4 || type == 5)
+        else if (type == ResetStream || type == StopSending)
         {
-            if (!read(a) || !read(b) || (type == 4 && !read(c)))
+            uint64_t id{}, error{}, finalSize{};
+            if (!read(id) || !read(error) || (type == ResetStream && !read(finalSize)))
                 return false;
-            if (type == 4)
-            {
-                if (retired(a))
-                    continue;
-                auto* stream = openStream(a);
-                if (!stream)
-                    return false;
-                if (c < stream->highest || (stream->finalSize && *stream->finalSize != c))
-                    return false;
-                stream->ended = true;
-                stream->finalSize = c;
-                stream->buffer.clear();
-                stream->fragments.clear();
-                end(stream->pushKey.value_or(a), direction, timestampUs,
-                    "The QUIC stream was reset (error " + std::to_string(b) + ").");
-                if (a & 2)
-                    retire(a);
-            }
+            if (type == StopSending || retired(id))
+                continue;
+            auto* stream = openStream(id);
+            if (!stream || finalSize < stream->highest || (stream->finalSize && *stream->finalSize != finalSize))
+                return false;
+            stream->ended = true;
+            stream->finalSize = finalSize;
+            stream->buffer.clear();
+            stream->fragments.clear();
+            end(stream->pushKey.value_or(id), direction, timestampUs,
+                "The QUIC stream was reset (error " + std::to_string(error) + ").");
+            if (unidirectional(id))
+                retire(id);
         }
-        else if (type == 7 || type == 0x30 || type == 0x31)
+        else if (type == NewToken || type == Datagram || type == DatagramWithLength)
         {
-            a = bytes.size() - offset;
-            if (type != 0x30 && !read(a))
+            uint64_t length = bytes.size() - offset;
+            if (type != Datagram && (!read(length) || length > bytes.size() - offset))
                 return false;
-            if (a > bytes.size() - offset)
-                return false;
-            offset += static_cast<size_t>(a);
+            offset += static_cast<size_t>(length);
         }
-        else if (type == 0x18)
+        else if (type == NewConnectionId)
         {
-            if (!read(a) || !read(b) || b > a || offset == bytes.size())
+            constexpr size_t ResetTokenBytes = 16;
+            uint64_t sequence{}, retireBefore{};
+            if (!read(sequence) || !read(retireBefore) || retireBefore > sequence || offset == bytes.size())
                 return false;
             const size_t length = bytes[offset++];
-            if (!length || length > QuicMaxConnectionIdLength || length + 16 > bytes.size() - offset)
+            if (!length || length > QuicMaxConnectionIdLength || length + ResetTokenBytes > bytes.size() - offset)
                 return false;
-            const std::pair id{std::string(reinterpret_cast<const char*>(bytes.data() + offset), length),
+            std::pair id{std::string(reinterpret_cast<const char*>(bytes.data() + offset), length),
                 direction == 1};
-            if (std::ranges::find(ids_, id) == ids_.end())
+            if (!std::ranges::contains(ids_, id))
             {
                 if (ids_.size() >= 64)
                     return false;
-                ids_.push_back(id);
+                ids_.push_back(std::move(id));
             }
-            offset += length + 16;
+            offset += length + ResetTokenBytes;
         }
-        else if (type == 0x1a || type == 0x1b)
+        else if (type == PathChallenge || type == PathResponse)
         {
-            if (bytes.size() - offset < 8)
+            constexpr size_t PathDataBytes = 8;
+            if (bytes.size() - offset < PathDataBytes)
                 return false;
-            offset += 8;
+            offset += PathDataBytes;
         }
-        else if (type == 0x1c || type == 0x1d)
+        else if (type == TransportClose || type == ApplicationClose)
         {
-            if (!read(a) || (type == 0x1c && !read(b)) || !read(c) || c > bytes.size() - offset)
+            uint64_t error{}, trigger{}, reasonBytes{};
+            if (!read(error) || (type == TransportClose && !read(trigger)) || !read(reasonBytes) ||
+                reasonBytes > bytes.size() - offset || !process(timestampUs))
                 return false;
-            if (!process(timestampUs))
-                return false;
-            finish(timestampUs, a && a != 0x100 ? "QUIC closed with error " + std::to_string(a) + "." : "");
+            const bool failed = error != 0 && error != 0x100;
+            finish(timestampUs, failed ? "QUIC closed with error " + std::to_string(error) + "." : "");
             return true;
         }
-        else if (type == 0x10 || (type >= 0x12 && type <= 0x14) || type == 0x16 || type == 0x17 || type == 0x19)
+        else if (type == MaxData || type == MaxStreamsBidi || type == MaxStreamsUni || type == DataBlocked ||
+            type == StreamsBlockedBidi || type == StreamsBlockedUni || type == RetireConnectionId)
         {
-            if (!read(a))
-                return false;
+            uint64_t ignored;
+            if (!read(ignored)) return false;
         }
-        else if (type == 0x11 || type == 0x15)
+        else if (type == MaxStreamData || type == StreamDataBlocked)
         {
-            if (!read(a) || !read(b))
-                return false;
+            uint64_t id{}, limit{};
+            if (!read(id) || !read(limit)) return false;
         }
         else
             return false;
@@ -556,7 +568,7 @@ Http3Flow::Request* Http3Flow::request(uint64_t key, int64_t timestampUs)
     value.exchange = base_;
     value.exchange.sequence = sequence_++;
     value.exchange.startedUs = timestampUs;
-    if ((key & 3) == 1)
+    if (isPushExchange(key))
         value.exchange.note = "HTTP/3 server push.";
     return &value;
 }
@@ -566,7 +578,7 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
     // A promise carries request fields encoded with the server's QPACK table on the parent response stream.
     Bytes block = stream.block;
     auto key = stream.pushKey.value_or(id);
-    const bool promise = stream.frameType == 5;
+    const bool promise = stream.frameType == PushPromise;
     const bool response = direction && !promise;
     const bool trailers = stream.headers && !promise;
     if (promise)
@@ -575,7 +587,7 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
         uint64_t pushId{};
         if (!quicInteger(block, offset, pushId))
             return false;
-        key = (pushId << 2) | 1;
+        key = pushExchangeKey(pushId);
         block = block.subspan(offset);
     }
     if (!sides_[1 - direction].settings && !block.empty() && block[0])
@@ -609,10 +621,8 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
     for (const auto& [name, value] : fields)
     {
         const auto token = std::string_view(name).substr(!name.empty() && name[0] == ':' ? 1 : 0);
-        if (token.empty() || std::ranges::any_of(token, [](unsigned char c)
-            { return std::string_view("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz").find(c) ==
-                std::string_view::npos; }) ||
-            value.find_first_of("\r\n") != std::string::npos || value.find('\0') != std::string::npos)
+        if (token.empty() || !std::ranges::all_of(token, lowerTokenChar) ||
+            value.find_first_of("\r\n") != std::string::npos || value.contains('\0'))
             return false;
         if (name[0] == ':')
         {
@@ -625,8 +635,8 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
             else if (!response && name == ":protocol") {}
             else if (response && name == ":status")
             {
-                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), status);
-                if (value.size() != 3 || parsed.ec != std::errc{} || status < 100 || status > 599)
+                status = httpStatusCode(value);
+                if (!status)
                     return false;
             }
             else
@@ -637,7 +647,7 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
             regular = true;
             HttpSpyDetail::addHeader(text, name, value, owner_.options());
             if (name == "content-type")
-                contentType = value.substr(0, 256);
+                contentType = value.substr(0, HttpExchange::ContentTypeLimit);
             if (name == "host" && authority.empty())
                 authority = value;
         }
@@ -690,29 +700,24 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
         return true;
     auto& side = sides_[direction];
     auto consume = [&](size_t bytes) { stream.buffer.erase(stream.buffer.begin(), stream.buffer.begin() + bytes); };
-    if (stream.type == UINT64_MAX)
+    if (stream.type == Stream::Unknown && !unidirectional(id))
+        stream.type = Stream::Bidirectional;
+    if (stream.type == Stream::Unknown)
     {
-        stream.type = UINT64_MAX - 1;
-        if (id & 2)
+        size_t offset = 0;
+        if (!quicInteger(stream.buffer, offset, stream.type))
+            return true;
+        consume(offset);
+        auto* slot = stream.type == Stream::Control ? &side.control : stream.type == Stream::Encoder ? &side.encoder :
+            stream.type == Stream::Decoder ? &side.decoder : nullptr;
+        if (slot)
         {
-            size_t offset = 0;
-            if (!quicInteger(stream.buffer, offset, stream.type))
-            {
-                stream.type = UINT64_MAX;
-                return true;
-            }
-            consume(offset);
-            auto* slot = stream.type == 0 ? &side.control : stream.type == 2 ? &side.encoder :
-                stream.type == 3 ? &side.decoder : nullptr;
-            if (slot)
-            {
-                if (*slot && **slot != id)
-                    return false;
-                *slot = id;
-            }
+            if (*slot && **slot != id)
+                return false;
+            *slot = id;
         }
     }
-    if (stream.type == 2)
+    if (stream.type == Stream::Encoder)
     {
         if (!sides_[1 - direction].settings)
             return true;
@@ -727,7 +732,7 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
         stream.buffer.clear();
         return valid && !stream.finalSize;
     }
-    if (stream.type == 1 && !stream.pushKey)
+    if (stream.type == Stream::Push && !stream.pushKey)
     {
         if (direction != 1)
             return false;
@@ -736,8 +741,7 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
         if (!quicInteger(stream.buffer, offset, pushId))
             return !stream.finalSize || stream.consumed < *stream.finalSize;
         consume(offset);
-        // Client request IDs end in 00. Use 01 for the exchange shared by a promise and its push stream.
-        stream.pushKey = (pushId << 2) | 1;
+        stream.pushKey = pushExchangeKey(pushId);
         if (!retired(*stream.pushKey))
         {
             auto* pushed = request(*stream.pushKey, stream.firstUs);
@@ -756,12 +760,12 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
         retire(id);
         return true;
     }
-    if ((id & 2) && stream.type > 1)
+    if (unidirectional(id) && stream.type > Stream::Push)
     {
         stream.buffer.clear();
-        if (stream.type > 3 && stream.finalSize && stream.consumed == *stream.finalSize)
+        if (stream.type > Stream::Decoder && stream.finalSize && stream.consumed == *stream.finalSize)
             retire(id);
-        return stream.type != 3 || !stream.finalSize;
+        return stream.type != Stream::Decoder || !stream.finalSize;
     }
     if (stream.blocked)
     {
@@ -770,6 +774,7 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
         if (stream.blocked)
             return true;
     }
+    const auto& frame = stream.frameType;
     for (size_t count = 0; !stream.buffer.empty() && count < 8192; ++count)
     {
         if (!stream.inFrame)
@@ -781,60 +786,57 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
             consume(offset);
             stream.inFrame = true;
             stream.blockUs = stream.lastUs;
-            if (stream.frameType == 2 || stream.frameType == 6 || stream.frameType == 8 || stream.frameType == 9)
+            // These HTTP/2 frame codes are reserved on HTTP/3 streams.
+            if (frame == 2 || frame == 6 || frame == 8 || frame == 9)
                 return false;
-            if (stream.type == 0)
+            if (stream.type == Stream::Control)
             {
-                if ((!side.settings && stream.frameType != 4) || stream.frameType == 0 || stream.frameType == 1 ||
-                    stream.frameType == 5)
+                if ((!side.settings && frame != SettingsFrame) || frame == DataFrame || hasFields(frame))
                     return false;
             }
-            else if (stream.frameType == 3 || stream.frameType == 4 || stream.frameType == 7 ||
-                stream.frameType == 0xd || (stream.frameType == 5 && (!direction || stream.pushKey)) ||
-                (stream.frameType == 0 && (!stream.headers || stream.trailers)))
+            else if (frame == CancelPush || frame == SettingsFrame || frame == GoAway || frame == MaxPushId ||
+                (frame == PushPromise && (!direction || stream.pushKey)) ||
+                (frame == DataFrame && (!stream.headers || stream.trailers)))
                 return false;
-            if ((stream.frameType == 1 || stream.frameType == 3 || stream.frameType == 4 ||
-                stream.frameType == 5) && stream.remaining > Limit)
+            if (buffered(frame) && stream.remaining > Limit)
                 return false;
         }
         const auto take = static_cast<size_t>(std::min<uint64_t>(stream.remaining, stream.buffer.size()));
-        if (stream.frameType == 1 || stream.frameType == 3 || stream.frameType == 4 || stream.frameType == 5)
+        if (buffered(frame))
             stream.block.insert(stream.block.end(), stream.buffer.begin(), stream.buffer.begin() + take);
-        else if (stream.frameType == 0)
+        else if (frame == DataFrame)
         {
             auto found = requests_.find(stream.pushKey.value_or(id));
             if (found == requests_.end())
                 return false;
             auto& exchange = found->second.exchange;
-            HttpSpyDetail::addBody(direction ? exchange.responseBody : exchange.requestBody,
-                direction ? exchange.responseBytes : exchange.requestBytes, Bytes(stream.buffer).first(take),
-                owner_.options().bodyBytes);
+            exchange.addBody(direction, Bytes(stream.buffer).first(take), owner_.options().bodyBytes);
         }
         consume(take);
         stream.remaining -= take;
         if (stream.remaining)
             break;
         stream.inFrame = false;
-        if (stream.frameType == 1 || stream.frameType == 5)
+        if (hasFields(frame))
         {
             if (!headers(stream, id, direction))
                 return false;
             if (stream.blocked)
                 break;
         }
-        else if (stream.frameType == 4)
+        else if (frame == SettingsFrame)
         {
             if (!settings(stream.block, direction))
                 return false;
             stream.block.clear();
         }
-        else if (stream.frameType == 3)
+        else if (frame == CancelPush)
         {
             size_t offset = 0;
             uint64_t pushId{};
             if (!quicInteger(stream.block, offset, pushId) || offset != stream.block.size())
                 return false;
-            const auto key = (pushId << 2) | 1;
+            const auto key = pushExchangeKey(pushId);
             if (!retired(key))
             {
                 // The control stream may deliver the cancellation before the parent delivers its promise.
@@ -852,7 +854,7 @@ bool Http3Flow::stream(Stream& stream, uint64_t id, int direction)
     }
     if (stream.finalSize && *stream.finalSize == stream.consumed && !stream.blocked)
     {
-        if (stream.type == 0 || stream.inFrame || !stream.buffer.empty() || !stream.headers)
+        if (stream.type == Stream::Control || stream.inFrame || !stream.buffer.empty() || !stream.headers)
             return false;
         stream.ended = true;
         end(stream.pushKey.value_or(id), direction, stream.lastUs);
@@ -947,9 +949,7 @@ void Http3Flow::end(uint64_t id, int direction, int64_t timestampUs, std::string
     }
     else if (request.started && request.requestDone && !exchange.responseStartUs)
     {
-        auto snapshot = exchange;
-        snapshot.state = "pending";
-        owner_.emit(std::move(snapshot));
+        owner_.emit(exchange.pendingSnapshot());
         emitted_ = true;
     }
 }

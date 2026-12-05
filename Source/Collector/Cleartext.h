@@ -26,7 +26,7 @@ constexpr bool isCleartextServicePort(uint16_t port) noexcept
 constexpr bool lowerTokenChar(unsigned char ch)
 {
     return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
-        std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(ch)) != std::string_view::npos;
+        std::string_view("!#$%&'*+-.^_`|~").contains(static_cast<char>(ch));
 }
 
 enum class HttpMethod : uint8_t { Other, Head, Connect };
@@ -49,9 +49,13 @@ struct HttpState
 enum class CleartextProtocol : uint8_t { None, Http, Smtp, Imap, Pop3, Ftp };
 
 CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort);
-bool parseHttpTransferEncoding(std::string_view value, bool& chunked);
-bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chunked,
+int httpStatusCode(std::string_view digits);
+int http1Status(std::string_view line);
+constexpr bool invalidHttpFieldByte(unsigned char ch) { return ch != '\t' && (ch < 32 || ch == 127); }
+[[nodiscard]] bool parseHttpContentLength(std::string_view value, size_t& length, bool& seen);
+[[nodiscard]] bool parseHttpTransferEncoding(std::string_view value, bool& chunked);
+[[nodiscard]] bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chunked,
     bool& closeDelimited, HttpMethod responseTo = HttpMethod::Other, HttpState* state = nullptr);
-bool parseHttp2Settings(Bytes bytes, Http2Settings& settings);
-bool parseMailLine(Bytes line, CleartextProtocol protocol, unsigned& authStep, Json& fields);
+[[nodiscard]] bool parseHttp2Settings(Bytes bytes, Http2Settings& settings);
+[[nodiscard]] bool parseMailLine(Bytes line, CleartextProtocol protocol, unsigned& authStep, Json& fields);
 }

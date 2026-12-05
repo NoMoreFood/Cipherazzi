@@ -40,7 +40,9 @@ private:
     };
     struct Stream
     {
-        uint64_t consumed{}, highest{}, type{UINT64_MAX}, frameType{}, remaining{};
+        static constexpr uint64_t Unknown = UINT64_MAX, Bidirectional = UINT64_MAX - 1;
+        static constexpr uint64_t Control = 0, Push = 1, Encoder = 2, Decoder = 3;
+        uint64_t consumed{}, highest{}, type{Unknown}, frameType{}, remaining{};
         std::optional<uint64_t> finalSize, required, pushKey;
         std::map<uint64_t, std::vector<uint8_t>> fragments;
         std::vector<uint8_t> buffer, block;
@@ -72,16 +74,16 @@ private:
         int64_t timestampUs{};
     };
     Protection protect(Bytes secret, bool header = true) const;
-    bool keys(Protection& protection, int direction, Epoch epoch);
-    bool packet(const Packet& packet);
-    bool frames(Bytes bytes, int direction, Epoch epoch, int64_t timestampUs);
-    bool reassemble(Stream& stream, uint64_t offset, Bytes bytes, bool fin);
-    bool handshake(Stream& stream, int direction);
-    bool process(int64_t timestampUs);
-    bool stream(Stream& stream, uint64_t id, int direction);
-    bool headers(Stream& stream, uint64_t id, int direction);
+    [[nodiscard]] bool keys(Protection& protection, int direction, Epoch epoch);
+    [[nodiscard]] bool packet(const Packet& packet);
+    [[nodiscard]] bool frames(Bytes bytes, int direction, Epoch epoch, int64_t timestampUs);
+    [[nodiscard]] static bool reassemble(Stream& stream, uint64_t offset, Bytes bytes, bool fin);
+    [[nodiscard]] bool handshake(Stream& stream, int direction);
+    [[nodiscard]] bool process(int64_t timestampUs);
+    [[nodiscard]] bool stream(Stream& stream, uint64_t id, int direction);
+    [[nodiscard]] bool headers(Stream& stream, uint64_t id, int direction);
     Request* request(uint64_t key, int64_t timestampUs);
-    bool settings(Bytes bytes, int direction);
+    [[nodiscard]] bool settings(Bytes bytes, int direction);
     void end(uint64_t id, int direction, int64_t timestampUs, std::string_view note = {});
     bool retired(uint64_t id) const;
     void retire(uint64_t id);
@@ -95,7 +97,7 @@ private:
     std::map<uint64_t, Request> requests_;
     std::array<std::map<uint64_t, uint64_t>, 4> retired_;
     std::vector<std::pair<std::string, bool>> ids_;
-    std::array<uint8_t, 32> random_{};
+    TlsRandom random_{};
     uint32_t version_{}, cipher_{}, sequence_{};
     uint64_t generation_{};
     size_t queued_{};

@@ -16,15 +16,14 @@ bool Http2Stream::feed(Bytes bytes, const Sink& sink)
         return false;
 
     // A cleartext client must send the complete connection preface before any binary frames.
-    constexpr std::string_view preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
     if (direction_ == state_.http2Client)
-        while (preface_ < preface.size() && !bytes.empty())
+        while (preface_ < Http2Preface.size() && !bytes.empty())
         {
-            if (bytes.front() != preface[preface_++])
+            if (bytes.front() != Http2Preface[preface_++])
                 return false;
             bytes = bytes.subspan(1);
         }
-    if (direction_ == state_.http2Client && preface_ != preface.size())
+    if (direction_ == state_.http2Client && preface_ != Http2Preface.size())
         return true;
 
     // Keep only bounded control and header bytes; DATA and unknown frame payloads are discarded incrementally.
@@ -38,11 +37,10 @@ bool Http2Stream::feed(Bytes bytes, const Sink& sink)
             bytes = bytes.subspan(size);
             if (headerSize_ < header_.size())
                 break;
-            length_ = (size_t{header_[0]} << 16) | (size_t{header_[1]} << 8) | header_[2];
+            length_ = be24(header_, 0);
             type_ = header_[3];
             flags_ = header_[4];
-            stream_ = (uint32_t{header_[5] & 127u} << 24) | (uint32_t{header_[6]} << 16) |
-                (uint32_t{header_[7]} << 8) | header_[8];
+            stream_ = be32(header_, 5) & 0x7fffffff;
             if (length_ > state_.settings[direction_].frameLimit ||
                 (!started_ && (type_ != 4 || stream_ || (flags_ & 1))) ||
                 (continuation_ && (type_ != 9 || stream_ != continuation_)))
@@ -73,14 +71,9 @@ bool Http2Stream::feed(Bytes bytes, const Sink& sink)
 
 bool Http2Stream::frame(const Sink& sink)
 {
-    auto u32 = [&](size_t offset)
-    {
-        return (uint32_t{payload_[offset]} << 24) | (uint32_t{payload_[offset + 1]} << 16) |
-            (uint32_t{payload_[offset + 2]} << 8) | payload_[offset + 3];
-    };
     if (type_ == 4)
     {
-        if (stream_ || length_ % 6 || ((flags_ & 1) && length_))
+        if (stream_ || length_ % Http2SettingBytes || ((flags_ & 1) && length_))
             return false;
         if (flags_ & 1)
         {
@@ -131,13 +124,13 @@ bool Http2Stream::frame(const Sink& sink)
         }
         if (type_ == 1 && (flags_ & 32))
         {
-            if (end - begin < 5 || (u32(begin) & 0x7fffffff) == stream_)
+            if (end - begin < 5 || (be32(payload_, begin) & 0x7fffffff) == stream_)
                 return false;
             begin += 5;
         }
         if (type_ == 5)
         {
-            if (end - begin < 4 || !(u32(begin) & 0x7fffffff) || (u32(begin) & 1))
+            if (end - begin < 4 || !(be32(payload_, begin) & 0x7fffffff) || (be32(payload_, begin) & 1))
                 return false;
             begin += 4;
         }
@@ -158,7 +151,7 @@ bool Http2Stream::frame(const Sink& sink)
     if (type_ == 0)
         return stream_ && (!(flags_ & 8) || (length_ && payload_[0] < length_));
     if (type_ == 2)
-        return stream_ && length_ == 5 && (u32(0) & 0x7fffffff) != stream_;
+        return stream_ && length_ == 5 && (be32(payload_, 0) & 0x7fffffff) != stream_;
     if (type_ == 3)
         return stream_ && length_ == 4;
     if (type_ == 6)
@@ -166,7 +159,7 @@ bool Http2Stream::frame(const Sink& sink)
     if (type_ == 7)
         return !stream_ && length_ >= 8;
     if (type_ == 8)
-        return length_ == 4 && (u32(0) & 0x7fffffff);
+        return length_ == 4 && (be32(payload_, 0) & 0x7fffffff);
     return true;
 }
 
@@ -179,10 +172,7 @@ bool Http2Stream::headers(const Sink& sink)
     if (!decoder_.decode(block_, [&](std::string_view name, std::string_view value)
     {
         // HTTP/2 permits lowercase token names and field values without control characters.
-        if (name.empty() || std::ranges::any_of(value, [](unsigned char ch)
-        {
-            return ch != '\t' && (ch < 32 || ch == 127);
-        }))
+        if (name.empty() || std::ranges::any_of(value, invalidHttpFieldByte))
             return false;
         if (name.front() == ':')
         {
@@ -196,11 +186,8 @@ bool Http2Stream::headers(const Sink& sink)
         else
         {
             regular = true;
-            if (std::ranges::any_of(name, [](unsigned char ch)
-            {
-                return !(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9') &&
-                    std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(ch)) == std::string_view::npos;
-            }) || name == "connection" || name == "upgrade" || name == "transfer-encoding" ||
+            if (!std::ranges::all_of(name, lowerTokenChar) || name == "connection" ||
+                name == "upgrade" || name == "transfer-encoding" ||
                 name == "keep-alive" || name == "proxy-connection" || (name == "te" && value != "trailers"))
                 return false;
             if (name == "host")

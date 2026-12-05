@@ -57,7 +57,7 @@ void ProxyTargets::setPorts(std::string_view value)
         if (error != std::errc{} || end != part.data() + part.size() || !port || port > MaximumPort ||
             parsed.size() >= MaximumTargetPorts)
             throw std::runtime_error("Use comma-separated HTTPS ports from 1 to 65535 (at most 128)");
-        if (std::ranges::find(parsed, port) == parsed.end())
+        if (!std::ranges::contains(parsed, port))
             parsed.push_back(static_cast<uint16_t>(port));
         if (comma == std::string_view::npos)
             break;
