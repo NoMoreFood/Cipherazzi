@@ -6,7 +6,13 @@ public sealed record ConnectionRow(
     long Id, long FirstUs, string Time, string Source, string Destination, string Tls,
     string Cipher, string Sni, string Process, string State)
 {
-    public Dictionary<string, string> Values { get; init; } = [];
+    private Dictionary<string, string> summary = [];
+    internal Lazy<Dictionary<string, string>>? ExpandedValues { get; init; }
+    public Dictionary<string, string> Values
+    {
+        get => ExpandedValues?.Value ?? summary;
+        init { summary = value; ExpandedValues = null; }
+    }
     private Lazy<List<ObservationProperty>> properties = new(() => []);
     public List<ObservationProperty> Properties
     {
@@ -15,7 +21,8 @@ public sealed record ConnectionRow(
     }
     public Func<List<ObservationProperty>> PropertyFactory { init => properties = new(value); }
     public string[] Certificates { get; init; } = [];
-    public string Value(string name) => Values.GetValueOrDefault(name, "");
+    public string Value(string name) => ExpandedValues is { IsValueCreated: false } &&
+        summary.TryGetValue(name, out var common) ? common : Values.GetValueOrDefault(name, "");
 }
 
 public sealed record PageCursor(long Time, long Id)
@@ -24,7 +31,10 @@ public sealed record PageCursor(long Time, long Id)
 }
 
 public sealed record Snapshot(List<ConnectionRow> Rows, bool HasMore, string Health, string Diagnostics,
-    (string Identity, long Revision) Stamp);
+    (string Identity, long Revision) Stamp)
+{
+    internal FindingPolicy? Policy { get; init; }
+}
 
 public sealed record CaptureHealth(string Health, string Diagnostics);
 
@@ -34,6 +44,40 @@ public static class Database
     public const int MinimumPageSize = 50;
     public const int MaximumPageSize = 2000;
     public const long HeartbeatStaleMilliseconds = 10000;
+
+    // Queries fetch one extra row so the viewer can offer another page without counting the full result.
+    internal static bool TrimPage<T>(List<T> rows, int pageSize)
+    {
+        if (rows.Count <= pageSize)
+            return false;
+        rows.RemoveAt(pageSize);
+        return true;
+    }
+
+    internal static DbCommand ReadCommand(this DbConnection connection, int timeoutSeconds,
+        DbTransaction? transaction = null)
+    {
+        var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandTimeout = timeoutSeconds;
+        return command;
+    }
+
+    // Background queries use the asynchronous provider APIs to support cancellation during blocking reads.
+    internal static DbDataReader ExecuteReader(this DbCommand command, CancellationToken cancellation) =>
+        command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
+
+    internal static bool Read(this DbDataReader reader, CancellationToken cancellation) =>
+        reader.ReadAsync(cancellation).GetAwaiter().GetResult();
+
+    internal static object? ExecuteScalar(this DbCommand command, CancellationToken cancellation) =>
+        command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult();
+
+    internal static int ExecuteNonQuery(this DbCommand command, CancellationToken cancellation) =>
+        command.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
+
+    internal static void Commit(this DbTransaction transaction, CancellationToken cancellation) =>
+        transaction.CommitAsync(cancellation).GetAwaiter().GetResult();
 
     public static (string Identity, long Revision) ReadStamp(DatabaseSource source, CancellationToken cancellation)
     {
@@ -54,25 +98,27 @@ public static class Database
         return (stamp, true, read(connection));
     }
 
-    // Opens a validated connection unless the caller lends one that is already validated.
-    internal static DbConnection? OpenOwned(DatabaseSource source, DbConnection? lent,
-        CancellationToken cancellation) => lent is null ? source.OpenValidated(cancellation) : null;
-
     internal static (string Identity, long Revision) ReadStamp(DatabaseSource source, DbConnection connection,
         DbTransaction? transaction, CancellationToken cancellation)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandTimeout = source.QuickTimeoutSeconds;
+        using var command = connection.ReadCommand(source.QuickTimeoutSeconds, transaction);
         command.CommandText = $"SELECT * FROM {source.Prefix}metadata WHERE id=1";
         using var registration = cancellation.Register(command.Cancel);
-        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-        if (!reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+        using var reader = command.ExecuteReader(cancellation);
+        if (!reader.Read(cancellation))
             throw new InvalidDataException("Journal revision is unavailable.");
-        return (source.Provider == DatabaseProvider.Sqlite ? (string)reader["database_id"] :
-            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(source.Provider + ":" + source.DisplayName))),
-            Convert.ToInt64(reader["observation_revision"]));
+        var revision = Convert.ToInt64(reader["observation_revision"]);
+        for (var index = 0; index < reader.FieldCount; ++index)
+            if (reader.GetName(index) == "database_id")
+                return (reader.GetValue(index).ToString()!, revision);
+
+        // Existing remote journals remain readable before the relay initializes their persistent identity.
+        reader.Close();
+        command.CommandText = source.Provider == DatabaseProvider.SqlServer ?
+            "SELECT service_broker_guid FROM sys.databases WHERE database_id=DB_ID()" :
+            "SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()";
+        var identity = command.ExecuteScalar(cancellation);
+        return (source.Provider + ":" + source.DisplayName + ":" + identity, revision);
     }
 
     public static Snapshot Read(string path, Query query, CancellationToken cancellation,
@@ -84,19 +130,18 @@ public static class Database
         => ReadIfChanged(source, query, cancellation, null, policy)!;
 
     public static Snapshot? ReadIfChanged(DatabaseSource source, Query query, CancellationToken cancellation,
-        (string Identity, long Revision)? knownStamp, FindingPolicy? policy = null)
+        (string Identity, long Revision)? knownStamp, FindingPolicy? policy = null, Snapshot? previousPage = null)
     {
         // Each background read is bounded, cancellable, and releases its connection promptly.
         using var connection = source.OpenValidated(cancellation);
         var stamp = ReadStamp(source, connection, null, cancellation);
-        if (stamp == knownStamp)
+        if (stamp == knownStamp && (previousPage is null || previousPage.Policy == policy))
             return null;
 
-        using var command = connection.CreateCommand();
         var filtered = query.Search.Length > 0 || query.HasAdvancedFilters || query.Protocol.Length > 0 ||
             query.Incomplete || !query.IncludeHttp || !query.IncludeLoopback;
-        command.CommandTimeout = source.Provider == DatabaseProvider.Sqlite ? DatabaseSource.SqliteTimeoutSeconds :
-            filtered ? DatabaseSource.RemoteQueryTimeoutSeconds : DatabaseSource.RemoteShortTimeoutSeconds;
+        using var command = connection.ReadCommand(filtered && source.Provider != DatabaseProvider.Sqlite ?
+            DatabaseSource.RemoteQueryTimeoutSeconds : source.QuickTimeoutSeconds);
         var where = ObservationSql.Where(source, query, command);
         var cursor = source.Provider == DatabaseProvider.SqlServer ?
             "c.first_us<=@time AND (c.first_us<@time OR c.id<@id)" : "(c.first_us,c.id)<(@time,@id)";
@@ -114,14 +159,35 @@ public static class Database
         if (query.PageSize is < MinimumPageSize or > MaximumPageSize)
             throw new ArgumentOutOfRangeException(nameof(query),
                 $"Page size must be between {MinimumPageSize} and {MaximumPageSize}.");
-        var rows = new List<ConnectionRow>(query.PageSize + 1);
-        using (var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        // A live page can retain observations whose last write predates its revision.
+        var previous = previousPage is not null && previousPage.Stamp == knownStamp &&
+            previousPage.Stamp.Identity == stamp.Identity && previousPage.Stamp.Revision < stamp.Revision &&
+            previousPage.Policy == policy ? previousPage.Rows.ToDictionary(row => row.Id) : null;
+        var rows = new List<ConnectionRow>(query.PageSize);
+        var fields = new ObservationDetails.FieldIndex();
+        var findings = policy ?? new FindingPolicy();
+        var hasMore = false;
+        using (var reader = command.ExecuteReader(cancellation))
         {
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            var idColumn = reader.GetOrdinal("id");
+            var revisionColumn = reader.GetOrdinal("change_revision");
+            while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
-                string Text(string name) => reader.IsDBNull(reader.GetOrdinal(name)) ? "" : reader[name].ToString()!;
+                if (rows.Count == query.PageSize)
+                {
+                    hasMore = true;
+                    break;
+                }
+                string Text(string name) => reader[name].ToString()!;
                 long Number(string name) => Convert.ToInt64(reader[name]);
+                var id = reader.GetInt64(idColumn);
+                if (previous is not null && reader.GetInt64(revisionColumn) <= previousPage!.Stamp.Revision &&
+                    previous.TryGetValue(id, out var cached) && cached.Value("Computer") == Text("computer_name"))
+                {
+                    rows.Add(cached);
+                    continue;
+                }
                 var ipv6 = Number("ip_version") == 6;
                 string Address(string name) => (ipv6 ? "[" + Text(name + "_address") + "]" :
                     Text(name + "_address")) + ":" + Text(name + "_port");
@@ -135,8 +201,10 @@ public static class Database
                 }
                 var sourceOwner = Owner("source");
                 var destinationOwner = Owner("destination");
-                var process = string.Join(" / ", new[] { sourceOwner, destinationOwner }.Where(s => s.Length != 0));
-                var time = DateTimeOffset.FromUnixTimeMilliseconds(Number("first_us") / 1000).ToLocalTime();
+                var process = sourceOwner.Length == 0 ? destinationOwner : destinationOwner.Length == 0 ? sourceOwner :
+                    sourceOwner + " / " + destinationOwner;
+                var firstUs = Number("first_us");
+                var time = DatabaseSource.FromUnixMicroseconds(firstUs).ToLocalTime();
                 var tls = Text("tls_name");
                 var sni = Text("sni");
                 var ech = Number("ech_offered") != 0;
@@ -194,19 +262,16 @@ public static class Database
                     "possible_encryption" => "Possible encryption",
                     _ => Text("state")
                 };
-                var row = new ConnectionRow(Number("id"), Number("first_us"), time.ToString("HH:mm:ss.fff"),
+                var row = new ConnectionRow(id, firstUs, time.ToString("HH:mm:ss.fff"),
                     Address("source"), Address("destination"), Display(tls), Display(Text("cipher_name")),
                     sni.Length == 0 ? "—" : sni + (ech ? " [ECH]" : ""),
                     process.Length == 0 ? "Unattributed" : process, state);
-                rows.Add(ObservationDetails.Enrich(row, Text, policy));
+                rows.Add(ObservationDetails.Enrich(row, Text, findings, fields));
             }
         }
 
         var health = ReadHealth(source, connection, cancellation);
-        var hasMore = rows.Count > query.PageSize;
-        if (hasMore)
-            rows.RemoveAt(query.PageSize);
-        return new Snapshot(rows, hasMore, health.Health, health.Diagnostics, stamp);
+        return new Snapshot(rows, hasMore, health.Health, health.Diagnostics, stamp) { Policy = policy };
     }
 
     public static CaptureHealth ReadHealth(DatabaseSource source, CancellationToken cancellation)
@@ -219,16 +284,15 @@ public static class Database
         CancellationToken cancellation)
     {
         // Report the latest session's heartbeat so a crashed collector cannot appear live indefinitely.
-        using var healthCommand = connection.CreateCommand();
-        healthCommand.CommandTimeout = source.QuickTimeoutSeconds;
+        using var healthCommand = connection.ReadCommand(source.QuickTimeoutSeconds);
         healthCommand.CommandText = $"SELECT {source.SelectTop(1)}* " +
             $"FROM {source.Prefix}capture_sessions ORDER BY started_us DESC {source.Limit(1)}";
         var health = "No capture sessions";
         var diagnostics = "No capture health data is available.";
         using (var healthRegistration = cancellation.Register(healthCommand.Cancel))
-        using (var healthReader = healthCommand.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        using (var healthReader = healthCommand.ExecuteReader(cancellation))
         {
-            if (healthReader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            if (healthReader.Read(cancellation))
             {
                 string Text(string name) => healthReader[name].ToString()!;
                 long Number(string name) => Convert.ToInt64(healthReader[name]);
@@ -264,11 +328,10 @@ public static class Database
         }
         if (source.Provider == DatabaseProvider.Sqlite)
         {
-            using var retention = connection.CreateCommand();
-            retention.CommandTimeout = DatabaseSource.SqliteTimeoutSeconds;
+            using var retention = connection.ReadCommand(DatabaseSource.SqliteTimeoutSeconds);
             retention.CommandText = "SELECT * FROM retention_state WHERE id=1";
-            using var reader = retention.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-            if (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            using var reader = retention.ExecuteReader(cancellation);
+            if (reader.Read(cancellation))
             {
                 var blocked = Convert.ToInt64(reader["blocked"]) != 0;
                 var days = Convert.ToInt64(reader["days"]);

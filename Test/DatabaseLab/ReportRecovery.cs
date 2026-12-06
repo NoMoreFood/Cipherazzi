@@ -38,6 +38,25 @@ internal static class ReportRecovery
                 ++failures;
         }
 
+        // Column names from an imported journal need the same spreadsheet protection as text values.
+        var imported = Journal("imported.db");
+        using (var database = new SqliteConnection($"Data Source={imported};Pooling=False"))
+        {
+            database.Open();
+            using var command = database.CreateCommand();
+            command.CommandText = """
+                ALTER TABLE connections ADD COLUMN "=total" TEXT;
+                ALTER TABLE endpoint_events ADD COLUMN "=total" TEXT;
+                """;
+            command.ExecuteNonQuery();
+        }
+        foreach (var kind in new[] { ReportKind.Connections, ReportKind.Endpoints })
+        {
+            var report = Path.Combine(output, $"{kind}.csv");
+            ReportExport.Write(DatabaseSource.Sqlite(imported), query, kind, report, [], CancellationToken.None);
+            Check($"Protected {kind} headings", File.ReadLines(report).First().Contains("\"'=total\""), new { kind });
+        }
+
         // A directory alias must not bypass the guard against replacing the source journal with its report.
         var aliasRoot = Path.Combine(Path.GetTempPath(), "cipherazzi-report-" + Guid.NewGuid().ToString("N"));
         var alias = Path.Combine(aliasRoot, "alias");
@@ -225,9 +244,17 @@ internal static class ReportRecovery
             failure = null;
             try { ReportExport.Write(source, query, ReportKind.Connections, locked, [], CancellationToken.None); }
             catch (Exception error) { failure = error; }
-            Check("Locked destination preserves its original bytes", failure is IOException or
-                UnauthorizedAccessException &&
-                File.ReadAllText(locked) == "Existing report", new { error = failure?.GetType().Name });
+            if (!OperatingSystem.IsWindows() && failure is null)
+            {
+                // Unix permits atomic replacement while readers retain the original file.
+                using var original = new StreamReader(blocker);
+                Check("Replacement preserves the open reader and publishes a complete file",
+                    original.ReadToEnd() == "Existing report" && File.ReadLines(locked).Count() > 1000, new { });
+            }
+            else
+                Check("Locked destination preserves its original bytes", failure is IOException or
+                    UnauthorizedAccessException && File.ReadAllText(locked) == "Existing report",
+                    new { error = failure?.GetType().Name });
         }
         var shortFile = Path.Combine(output, "short.csv");
         File.WriteAllText(shortFile, "old");

@@ -29,69 +29,102 @@ public static class ObservationDetails
         ("HttpNtlm", "http_ntlm_auth_observed", "HTTP NTLM authentication sent in clear"),
         ("HttpNegotiate", "http_negotiate_auth_observed", "HTTP Negotiate authentication sent in clear"),
     ];
+    private static readonly (string Column, string Finding)[] CleartextLogins =
+    [
+        ("SmtpLogin", "SMTP login sent in clear"), ("ImapLogin", "IMAP login sent in clear"),
+        ("Pop3Login", "POP3 login sent in clear"), ("FtpLogin", "FTP login sent in clear")
+    ];
 
-    public static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy? policy = null)
+    internal sealed class FieldIndex
+    {
+        private readonly Dictionary<string, JsonElement> fields = new(StringComparer.Ordinal);
+        private readonly List<string> names = [];
+        private readonly Dictionary<string, string> previousText = new(StringComparer.Ordinal);
+
+        public JsonElement this[string name] => fields.GetValueOrDefault(name);
+
+        public string Text(string name)
+        {
+            var value = this[name];
+            if (value.ValueKind != JsonValueKind.String)
+                return Value(value);
+            if (previousText.TryGetValue(name, out var previous) && value.ValueEquals(previous))
+                return previous;
+            return previousText[name] = value.GetString()!;
+        }
+
+        public void Read(JsonElement root)
+        {
+            // Consecutive observations commonly have the same keys in the same order.
+            fields.Clear();
+            var index = 0;
+            foreach (var field in root.EnumerateObject())
+            {
+                if (index == names.Count)
+                    names.Add(field.Name);
+                else if (!field.NameEquals(names[index]))
+                    names[index] = field.Name;
+                fields[names[index++]] = field.Value;
+            }
+            names.RemoveRange(index, names.Count - index);
+        }
+    }
+
+    public static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy? policy = null) =>
+        Enrich(row, text, policy ?? new FindingPolicy(), new FieldIndex());
+
+    internal static ConnectionRow Enrich(ConnectionRow row, Func<string, string> text, FindingPolicy policy,
+        FieldIndex fields)
     {
         var encoded = text("crypto_json");
+        try
+        {
+            return Decode(row, text, policy, fields, encoded);
+        }
+        catch (Exception error) when (InvalidEvidence(error))
+        {
+            // Preserve the SQL observation without inferring any facts from damaged metadata.
+            return row with
+            {
+                Values = new()
+                {
+                    ["Computer"] = text("computer_name"), ["Time"] = row.Time, ["Process"] = row.Process,
+                    ["Source"] = row.Source, ["Destination"] = row.Destination, ["State"] = row.State,
+                    ["Peer"] = row.Sni is "" or "—" ? row.Destination : row.Sni, ["Sni"] = row.Sni,
+                    ["Tls"] = row.Tls, ["Cipher"] = row.Cipher, ["Evidence"] = Unavailable,
+                    ["Findings"] = Unavailable, ["Run"] = text("run_id"), ["Flow"] = text("flow_id")
+                },
+                Properties = [new("Evidence", "Read status", Unavailable)],
+                Certificates = []
+            };
+        }
+    }
+
+    private const string Unavailable = "Recorded metadata could not be read";
+    private static bool InvalidEvidence(Exception error) => error is JsonException or InvalidOperationException or
+        FormatException or OverflowException or KeyNotFoundException;
+
+    private static ConnectionRow Decode(ConnectionRow row, Func<string, string> text, FindingPolicy policy,
+        FieldIndex fields, string encoded)
+    {
+        // A UTF-16 code unit encodes to at most three UTF-8 bytes, so most rows need no second scan.
+        if (encoded.Length > DatabaseSource.MaximumJsonEvidenceBytes / 3 &&
+            System.Text.Encoding.UTF8.GetByteCount(encoded) > DatabaseSource.MaximumJsonEvidenceBytes)
+            throw new JsonException(Unavailable);
         using var document = JsonDocument.Parse(encoded);
         var crypto = document.RootElement;
 
         // Index the shared document once for the row's many optional display fields.
-        var fields = new Dictionary<string, JsonElement>(crypto.GetPropertyCount(), StringComparer.Ordinal);
-        foreach (var field in crypto.EnumerateObject())
-            fields[field.Name] = field.Value;
-        string Json(string name) => Value(fields.GetValueOrDefault(name));
+        fields.Read(crypto);
+        string Json(string name) => fields.Text(name);
         var protocol = Json("protocol") is { Length: > 0 } observedProtocol ? observedProtocol : "TLS";
-        string Flag(string name) => Json(name) switch { "1" => "Observed", "0" => "Not present", _ => "Not observed" };
         var tls13 = row.Tls is "TLS 1.3" or "DTLS 1.3";
-        var endpointEvidence = crypto.TryGetProperty("endpoint_confirmations", out var confirmations) &&
-            confirmations.ValueKind == JsonValueKind.Array ? confirmations.EnumerateArray().ToArray() : [];
-        string EndpointValues(string field) => string.Join(", ", endpointEvidence
-            .Select(value => Value(value, field)).Where(value => value.Length > 0).Distinct());
-        var values = new Dictionary<string, string>(160)
+        var endpointEvidence = Confirmations(fields["endpoint_confirmations"]);
+        // Keep the grid, findings and SQL values independent of both the reader and the JSON decoder.
+        var values = new Dictionary<string, string>(79)
         {
             ["Protocol"] = protocol,
-            ["Classification"] = Json("classification"),
-            ["SampleBytes"] = Json("sample_bytes"),
-            ["SampleEntropy"] = double.TryParse(Json("sample_entropy"),
-                CultureInfo.InvariantCulture, out var entropy) ?
-                entropy.ToString("F3", CultureInfo.CurrentCulture) : "",
-            ["SampleDirection"] = Json("sample_direction"),
-            ["ClassificationLimit"] = Json("classification_limit"),
-            ["SshSelectionEvidence"] = Json("ssh_selection_evidence"),
-            ["SshVisibility"] = Json("ssh_visibility"),
             ["Transport"] = Json("transport") is { Length: > 0 } transport ? transport : "TCP",
-            ["QuicVersion"] = Json("quic_version") switch
-            {
-                "1" => "v1",
-                var value when value == QuicV2Version.ToString(CultureInfo.InvariantCulture) => "v2",
-                var value => value
-            },
-            ["QuicOriginalId"] = Json("quic_original_dcid"),
-            ["QuicClientId"] = Json("quic_client_scid"),
-            ["QuicServerId"] = Json("quic_server_scid"),
-            ["QuicVisibility"] = Json("quic_visibility"),
-            ["QuicPathEvidence"] = Json("quic_path_evidence"),
-            ["QuicPathsDropped"] = Json("quic_paths_dropped"),
-            ["DtlsCookie"] = Json("dtls_cookie_exchange") == "True" ? "Observed" : "Not observed",
-            ["DtlsVisibility"] = Json("dtls_visibility"),
-            ["QuicRetry"] = Json("quic_retry") == "True" ? "Observed" : "Not observed",
-            ["EndpointProvider"] = EndpointValues("provider"),
-            ["EndpointSignature"] = EndpointValues("handshake_signature"),
-            ["EndpointRawAlgorithm"] = EndpointValues("algorithm"),
-            ["EndpointRawMode"] = EndpointValues("mode"),
-            ["EndpointRawKeyBits"] = EndpointValues("key_bits"),
-            ["EndpointAuthClass"] = EndpointValues("authentication_class"),
-            ["EndpointLocalSignature"] = EndpointValues("local_handshake_signature"),
-            ["EndpointLocalAuthClass"] = EndpointValues("local_authentication_class"),
-            ["EndpointAlpn"] = EndpointValues("selected_alpn"),
-            ["EndpointPeerVerification"] = string.Join(", ", endpointEvidence.Select(value =>
-                Value(value, "peer_verified") switch
-                {
-                    "1" => "Reported verified",
-                    "0" => "Reported unverified",
-                    _ => "Not reported"
-                }).Distinct()),
             ["Time"] = row.Time,
             ["Source"] = row.Source,
             ["Destination"] = row.Destination,
@@ -104,70 +137,24 @@ public static class ObservationDetails
             ["State"] = row.State,
             ["Group"] = text("group_name"),
             ["GroupClass"] = Json("group_class"),
-            ["GroupStatus"] = Json("group_standardization"),
-            ["GroupComponents"] = Json("group_components"),
-            ["GroupReference"] = Json("group_reference"),
-            ["ClassificationRules"] = Json("classification_rule_version"),
-            ["NegotiationStages"] = crypto.TryGetProperty("negotiation_stages", out var stages) &&
-                stages.ValueKind == JsonValueKind.Array ? stages.GetArrayLength().ToString() : "",
-            ["NegotiationDropped"] = Json("negotiation_stages_dropped"),
-            ["NegotiationTruncated"] = Json("negotiation_history_truncated") switch
-            {
-                "True" => "Yes",
-                "False" => "No",
-                _ => "Not recorded"
-            },
             ["KeyExchange"] = text("key_exchange"),
             ["Encryption"] = text("encryption"),
-            ["Mode"] = Json("encryption_mode"),
             ["KeyBits"] = text("key_bits"),
             ["Hash"] = text("hash_name"),
-            ["RecordMac"] = Json("record_mac"),
-            ["PrfHash"] = Json("prf_hash"),
-            ["HkdfHash"] = Json("hkdf_hash"),
             ["Authentication"] = text("authentication"),
-            ["Signature"] = tls13 ? "Encrypted" : Json("handshake_signature"),
-            ["ClientSignature"] = tls13 ? "Encrypted" : Json("client_handshake_signature"),
             ["Psk"] = text("psk_mode"),
-            ["PskIndex"] = Json("selected_psk_index"),
-            ["PskOffers"] = Json("psk_offers"),
-            ["PskModes"] = Json("offered_psk_modes"),
-            ["EarlyData"] = Flag("early_data_offered"),
-            ["EarlyAccepted"] = Json("early_data_accepted"),
-            ["Ems"] = tls13 ? "Not applicable" : Flag("ems_selected"),
-            ["EmsOffered"] = Flag("ems_offered"),
-            ["Renegotiation"] = tls13 ? "Not applicable" :
-                Flag("secure_renegotiation"),
-            ["Ticket"] = Flag("session_ticket_offered"),
+            ["Ems"] = tls13 ? "Not applicable" : Flag(Json("ems_selected")),
             ["Compression"] = Json("compression_method") == "0" ? "None" : Json("compression_method"),
-            ["Downgrade"] = Json("downgrade_marker"),
-            ["Resumption"] = Json("resumption"),
-            ["ClientAuth"] = Json("client_authentication"),
             ["Certificate"] = text("certificate_sha256"),
-            ["CertificateVisibility"] = Json("certificate_visibility"),
-            ["OfferedGroups"] = Json("offered_groups"),
-            ["OfferedSignatures"] = Json("offered_signatures"),
-            ["OfferedCertificateSignatures"] = Json("offered_certificate_signatures"),
-            ["OfferedKeyShares"] = Json("offered_key_shares"),
             ["OfferedCiphers"] = text("offered_ciphers"),
             ["OfferedVersions"] = text("offered_versions"),
             ["OfferedAlpn"] = text("offered_alpn"),
             ["SelectedAlpn"] = tls13 ? "Encrypted" : text("selected_alpn"),
-            ["ClientExtensions"] = Json("client_extensions"),
-            ["ServerExtensions"] = Json("server_extensions"),
             ["Ech"] = text("ech_offered") == "1" ? "Outer hello; ECH offered / possibly GREASE" : "Not observed",
-            ["Visibility"] = Json("client_hello_visibility"),
             ["Confirmation"] = Json("handshake_confirmation"),
-            ["Evidence"] = Json("evidence_source") + (endpointEvidence.Length > 0 ? " + endpoint adapter" : ""),
             ["DhBits"] = Json("dh_parameter_bits"),
-            ["ClientHello"] = At(Json("client_hello_us")),
-            ["ServerHello"] = At(Json("server_hello_us")),
             ["Retry"] = text("retry_seen") == "1" ? "Observed" : "Not observed",
-            ["RetryTime"] = At(Json("retry_us")),
-            ["RetryGroup"] = Json("retry_group"),
             ["Alert"] = text("alert"),
-            ["AlertSide"] = Json("alert_sender"),
-            ["AlertTime"] = At(Json("alert_us")),
             ["AlertLevel"] = Json("alert_level") switch { "1" => "Warning", "2" => "Fatal", _ => "" },
             ["Ended"] = At(text("ended_us")),
             ["Termination"] = text("close_reason"),
@@ -201,11 +188,12 @@ public static class ObservationDetails
             return domain.Length == 0 ? account : domain + "\\" + account;
         }
         values["HelloLatency"] = double.TryParse(text("hello_latency_us"), CultureInfo.InvariantCulture,
-            out var microseconds) ? (microseconds / 1000).ToString("N3", CultureInfo.CurrentCulture) + " ms" : "";
+            out var microseconds) ?
+            DatabaseSource.DurationMilliseconds(microseconds).ToString("N3", CultureInfo.CurrentCulture) + " ms" : "";
 
         // Findings for other protocols assess what was selected or used; offered algorithms are not included.
-        string Component(string name, string component) => crypto.TryGetProperty(name, out var parent) &&
-            parent.ValueKind == JsonValueKind.Object ? Value(parent, component) : "";
+        string Component(string name, string component) => fields[name] is { ValueKind: JsonValueKind.Object } parent ?
+            Value(parent, component) : "";
 
         // Reading a property name allocates it, so rows without Kerberos evidence skip the enumeration.
         values["KerberosEncryption"] = !encoded.Contains("\"krb_", StringComparison.Ordinal) ? "" :
@@ -237,28 +225,168 @@ public static class ObservationDetails
         values["Pop3Login"] = Json("pop3_plaintext_password_observed") == "True" ||
             Json("pop3_auth_plain_observed") == "True" ? "Observed" : "";
         values["FtpLogin"] = Json("ftp_plaintext_password_observed") == "True" ? "Observed" : "";
-        values["Findings"] = string.Join("; ", Findings(values, policy ?? new FindingPolicy()));
-        var certificates = new[] { "server_certificates", "client_certificates" }
-            .Where(name => crypto.TryGetProperty(name, out _))
-            .SelectMany(name => crypto.GetProperty(name).EnumerateArray()
-                .Select((value, index) => $"{(name.StartsWith("server") ? "Server" : "Client")} {index + 1}|{value}"))
-            .ToArray();
-        var endpointCertificates = endpointEvidence.SelectMany(evidence => new[]
-            { "server_certificates", "client_certificates" }.Where(name => evidence.TryGetProperty(name, out _))
-            .SelectMany(name => evidence.GetProperty(name).EnumerateArray().Select((hash, index) =>
-                $"Endpoint {(name.StartsWith("server") ? "server" : "client")} {index + 1}|{hash}")));
-        certificates = certificates.Concat(endpointCertificates).Distinct().ToArray();
+        values["Findings"] = string.Join("; ", Findings(values, policy));
 
-        // Retain only display text until the inspector is opened, releasing the decoder and its lookup.
-        static Func<List<ObservationProperty>> Inspector(Dictionary<string, string> values, string encoded) =>
-            () => BuildProperties(values, encoded);
+        // Keep certificate presentation order and allocate references only for observed chains.
+        List<string>? certificates = null;
+        void AddChain(JsonElement evidence, string field, string role)
+        {
+            if (!evidence.TryGetProperty(field, out var chain))
+                return;
+            var position = 0;
+            foreach (var hash in chain.EnumerateArray())
+                (certificates ??= []).Add($"{role} {++position}|{hash}");
+        }
+        AddChain(crypto, "server_certificates", "Server");
+        AddChain(crypto, "client_certificates", "Client");
+        foreach (var evidence in endpointEvidence)
+        {
+            AddChain(evidence, "server_certificates", "Endpoint server");
+            AddChain(evidence, "client_certificates", "Endpoint client");
+        }
+
+        return WithDetails(row, values, encoded, certificates?.Distinct().ToArray() ?? []);
+    }
+
+    private static ConnectionRow WithDetails(ConnectionRow row, Dictionary<string, string> summary, string encoded,
+        string[] certificates)
+    {
+        // Only a requested optional column or the inspector needs full protocol formatting.
+        var expanded = new Lazy<Dictionary<string, string>>(() =>
+        {
+            try { return Expand(summary, encoded); }
+            catch (Exception error) when (InvalidEvidence(error))
+            {
+                return new(summary) { ["Evidence"] = Unavailable };
+            }
+        });
         return row with
         {
-            Values = values,
-            PropertyFactory = Inspector(values, encoded),
+            Values = summary,
+            ExpandedValues = expanded,
+            PropertyFactory = () =>
+            {
+                try { return BuildProperties(expanded.Value, encoded); }
+                catch (Exception error) when (InvalidEvidence(error))
+                {
+                    return [new("Evidence", "Read status", Unavailable)];
+                }
+            },
             Certificates = certificates
         };
     }
+
+    private static Dictionary<string, string> Expand(Dictionary<string, string> summary, string encoded)
+    {
+        using var document = JsonDocument.Parse(encoded);
+        var crypto = document.RootElement;
+        string Json(string name) => Value(crypto, name);
+        var tls13 = summary["Tls"] is "TLS 1.3" or "DTLS 1.3";
+        var endpointEvidence = Confirmations(crypto.TryGetProperty("endpoint_confirmations", out var list) ?
+            list : default);
+        string EndpointValues(string field) => endpointEvidence.Length switch
+        {
+            0 => "",
+            1 => Value(endpointEvidence[0], field),
+            _ => string.Join(", ", endpointEvidence.Select(value => Value(value, field))
+                .Where(value => value.Length > 0).Distinct())
+        };
+        return new(summary)
+        {
+            ["Classification"] = Json("classification"),
+            ["SampleBytes"] = Json("sample_bytes"),
+            ["SampleEntropy"] = double.TryParse(Json("sample_entropy"),
+                CultureInfo.InvariantCulture, out var entropy) ?
+                entropy.ToString("F3", CultureInfo.CurrentCulture) : "",
+            ["SampleDirection"] = Json("sample_direction"),
+            ["ClassificationLimit"] = Json("classification_limit"),
+            ["SshSelectionEvidence"] = Json("ssh_selection_evidence"),
+            ["SshVisibility"] = Json("ssh_visibility"),
+            ["QuicVersion"] = Json("quic_version") switch
+            {
+                "1" => "v1",
+                var value when value == QuicV2Version.ToString(CultureInfo.InvariantCulture) => "v2",
+                var value => value
+            },
+            ["QuicOriginalId"] = Json("quic_original_dcid"),
+            ["QuicClientId"] = Json("quic_client_scid"),
+            ["QuicServerId"] = Json("quic_server_scid"),
+            ["QuicVisibility"] = Json("quic_visibility"),
+            ["QuicPathEvidence"] = Json("quic_path_evidence"),
+            ["QuicPathsDropped"] = Json("quic_paths_dropped"),
+            ["DtlsCookie"] = Json("dtls_cookie_exchange") == "True" ? "Observed" : "Not observed",
+            ["DtlsVisibility"] = Json("dtls_visibility"),
+            ["QuicRetry"] = Json("quic_retry") == "True" ? "Observed" : "Not observed",
+            ["EndpointProvider"] = EndpointValues("provider"),
+            ["EndpointSignature"] = EndpointValues("handshake_signature"),
+            ["EndpointRawAlgorithm"] = EndpointValues("algorithm"),
+            ["EndpointRawMode"] = EndpointValues("mode"),
+            ["EndpointRawKeyBits"] = EndpointValues("key_bits"),
+            ["EndpointAuthClass"] = EndpointValues("authentication_class"),
+            ["EndpointLocalSignature"] = EndpointValues("local_handshake_signature"),
+            ["EndpointLocalAuthClass"] = EndpointValues("local_authentication_class"),
+            ["EndpointAlpn"] = EndpointValues("selected_alpn"),
+            ["EndpointPeerVerification"] = string.Join(", ", endpointEvidence.Select(value =>
+                Value(value, "peer_verified") switch
+                {
+                    "1" => "Reported verified",
+                    "0" => "Reported unverified",
+                    _ => "Not reported"
+                }).Distinct()),
+            ["GroupStatus"] = Json("group_standardization"),
+            ["GroupComponents"] = Json("group_components"),
+            ["GroupReference"] = Json("group_reference"),
+            ["ClassificationRules"] = Json("classification_rule_version"),
+            ["NegotiationStages"] = crypto.TryGetProperty("negotiation_stages", out var stages) &&
+                stages.ValueKind == JsonValueKind.Array ? stages.GetArrayLength().ToString() : "",
+            ["NegotiationDropped"] = Json("negotiation_stages_dropped"),
+            ["NegotiationTruncated"] = Json("negotiation_history_truncated") switch
+            {
+                "True" => "Yes",
+                "False" => "No",
+                _ => "Not recorded"
+            },
+            ["Mode"] = Json("encryption_mode"),
+            ["RecordMac"] = Json("record_mac"),
+            ["PrfHash"] = Json("prf_hash"),
+            ["HkdfHash"] = Json("hkdf_hash"),
+            ["Signature"] = tls13 ? "Encrypted" : Json("handshake_signature"),
+            ["ClientSignature"] = tls13 ? "Encrypted" : Json("client_handshake_signature"),
+            ["PskIndex"] = Json("selected_psk_index"),
+            ["PskOffers"] = Json("psk_offers"),
+            ["PskModes"] = Json("offered_psk_modes"),
+            ["EarlyData"] = Flag(Json("early_data_offered")),
+            ["EarlyAccepted"] = Json("early_data_accepted"),
+            ["EmsOffered"] = Flag(Json("ems_offered")),
+            ["Renegotiation"] = tls13 ? "Not applicable" :
+                Flag(Json("secure_renegotiation")),
+            ["Ticket"] = Flag(Json("session_ticket_offered")),
+            ["Downgrade"] = Json("downgrade_marker"),
+            ["Resumption"] = Json("resumption"),
+            ["ClientAuth"] = Json("client_authentication"),
+            ["CertificateVisibility"] = Json("certificate_visibility"),
+            ["OfferedGroups"] = Json("offered_groups"),
+            ["OfferedSignatures"] = Json("offered_signatures"),
+            ["OfferedCertificateSignatures"] = Json("offered_certificate_signatures"),
+            ["OfferedKeyShares"] = Json("offered_key_shares"),
+            ["ClientExtensions"] = Json("client_extensions"),
+            ["ServerExtensions"] = Json("server_extensions"),
+            ["Visibility"] = Json("client_hello_visibility"),
+            ["Evidence"] = Json("evidence_source") + (endpointEvidence.Length > 0 ? " + endpoint adapter" : ""),
+            ["ClientHello"] = At(Json("client_hello_us")),
+            ["ServerHello"] = At(Json("server_hello_us")),
+            ["RetryTime"] = At(Json("retry_us")),
+            ["RetryGroup"] = Json("retry_group"),
+            ["AlertSide"] = Json("alert_sender"),
+            ["AlertTime"] = At(Json("alert_us")),
+        };
+    }
+
+    private static JsonElement[] Confirmations(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().ToArray() : [];
+
+    private static string Flag(string value) =>
+        value switch { "1" => "Observed", "0" => "Not present", _ => "Not observed" };
 
     private static string Value(JsonElement element, string name) =>
         Value(element.TryGetProperty(name, out var value) ? value : default);
@@ -272,8 +400,8 @@ public static class ObservationDetails
     }
 
     private static string At(string value) => !long.TryParse(value, out var timestamp) || timestamp == 0 ?
-        "Not observed" : timestamp is < CertificateInventory.MinimumTimeUs or > CertificateInventory.MaximumTimeUs ?
-        "Invalid timestamp" : DateTimeOffset.FromUnixTimeMilliseconds(timestamp / 1000).ToLocalTime()
+        "Not observed" : timestamp is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ?
+        "Invalid timestamp" : DatabaseSource.FromUnixMicroseconds(timestamp).ToLocalTime()
             .ToString("yyyy-MM-dd HH:mm:ss.fff zzz");
 
     private static List<ObservationProperty> BuildProperties(Dictionary<string, string> values, string encoded)
@@ -282,8 +410,8 @@ public static class ObservationDetails
         using var document = JsonDocument.Parse(encoded);
         var crypto = document.RootElement;
         var stages = crypto.TryGetProperty("negotiation_stages", out var history) ? history : default;
-        var endpointEvidence = crypto.TryGetProperty("endpoint_confirmations", out var confirmations) &&
-            confirmations.ValueKind == JsonValueKind.Array ? confirmations.EnumerateArray().ToArray() : [];
+        var endpointEvidence = Confirmations(crypto.TryGetProperty("endpoint_confirmations", out var list) ?
+            list : default);
         var properties = new List<ObservationProperty>();
         void AddObject(string category, JsonElement obj, string evidence)
         {
@@ -752,8 +880,9 @@ public static class ObservationDetails
             yield return "Plaintext fatal alert observed";
 
         // These conditions are fixed: each reflects a deprecated mechanism or the absence of encryption.
-        if (values.GetValueOrDefault("KerberosEncryption", "").Split(", ").Any(type =>
-            type.StartsWith("rc4", StringComparison.Ordinal) || type.StartsWith("des", StringComparison.Ordinal)))
+        if (values.GetValueOrDefault("KerberosEncryption") is { Length: > 0 } kerberos &&
+            kerberos.Split(", ").Any(type => type.StartsWith("rc4", StringComparison.Ordinal) ||
+                type.StartsWith("des", StringComparison.Ordinal)))
             yield return "Legacy Kerberos encryption observed";
         if (values.GetValueOrDefault("NtlmResponse", "").StartsWith("NTLMv1", StringComparison.Ordinal))
             yield return "NTLMv1 response observed";
@@ -778,9 +907,9 @@ public static class ObservationDetails
         foreach (var auth in CleartextAuth)
             if (values.GetValueOrDefault(auth.Column) == "Observed")
                 yield return auth.Finding;
-        foreach (var protocol in new[] { "Smtp", "Imap", "Pop3", "Ftp" })
-            if (values.GetValueOrDefault(protocol + "Login") == "Observed")
-                yield return protocol.ToUpperInvariant() + " login sent in clear";
+        foreach (var login in CleartextLogins)
+            if (values.GetValueOrDefault(login.Column) == "Observed")
+                yield return login.Finding;
     }
 }
 

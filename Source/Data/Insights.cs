@@ -65,8 +65,7 @@ public static class Insights
         }
         if (dimension == "Server name")
             field = $"COALESCE(NULLIF(sni,''),{source.Evidence("http_host")},'')";
-        using var owned = Database.OpenOwned(source, connection, cancellation);
-        connection ??= owned!;
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
         using var transaction = source.BeginRead(connection, cancellation);
         var count = source.Provider == DatabaseProvider.SqlServer ? "COUNT_BIG(*)" : "COUNT(*)";
         using var filters = connection.CreateCommand();
@@ -74,10 +73,8 @@ public static class Insights
         var table = $"{source.Prefix}connections c JOIN {source.Prefix}capture_sessions s ON s.id=c.run_id";
         DbCommand Command(string sql)
         {
-            var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandTimeout = source.Provider == DatabaseProvider.Sqlite ?
-                DatabaseSource.SqliteTimeoutSeconds : DatabaseSource.RemoteMediumTimeoutSeconds;
+            var command = connection.ReadCommand(source.Provider == DatabaseProvider.Sqlite ?
+                DatabaseSource.SqliteTimeoutSeconds : DatabaseSource.RemoteMediumTimeoutSeconds, transaction);
             command.CommandText = sql;
             foreach (DbParameter parameter in filters.Parameters)
                 DatabaseSource.AddParameter(command, parameter.ParameterName, parameter.Value!);
@@ -101,17 +98,20 @@ public static class Insights
                 using var schema = Command($"SELECT TOP (0) {columns} INTO {scopeTable} FROM {table}");
                 schema.Parameters.Clear();
                 using var registration = cancellation.Register(schema.Cancel);
-                schema.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
+                schema.ExecuteNonQuery(cancellation);
             }
             using var scope = Command(source.Provider == DatabaseProvider.SqlServer ?
                 $"INSERT INTO {scopeTable} SELECT {columns} FROM {table} WHERE {where}" :
                 $"CREATE TEMP TABLE analysis_scope AS SELECT {columns} FROM {table} WHERE {where}");
             using (var registration = cancellation.Register(scope.Cancel))
-                scope.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
+                scope.ExecuteNonQuery(cancellation);
             table = scopeTable;
             where = "1=1";
             filters.Parameters.Clear();
         }
+        static double? HelloLatencyMs(DbDataReader reader, int index) => reader.IsDBNull(index) ? null :
+            DatabaseSource.DurationMilliseconds(Convert.ToDouble(reader[index]));
+
         using var summary = Command($"""
             SELECT {count},COALESCE(SUM(CASE WHEN tls_version IS NOT NULL THEN CAST(1 AS BIGINT) ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN alert<>'' THEN CAST(1 AS BIGINT) ELSE 0 END),0),
@@ -121,20 +121,20 @@ public static class Insights
         long total, selected, alerts, first, last;
         double? mean;
         using (var registration = cancellation.Register(summary.Cancel))
-        using (var reader = summary.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        using (var reader = summary.ExecuteReader(cancellation))
         {
-            reader.ReadAsync(cancellation).GetAwaiter().GetResult();
+            reader.Read(cancellation);
             total = Convert.ToInt64(reader[0]);
             selected = Convert.ToInt64(reader[1]);
             alerts = Convert.ToInt64(reader[2]);
-            mean = reader.IsDBNull(3) ? null : Convert.ToDouble(reader[3]) / 1000;
+            mean = HelloLatencyMs(reader, 3);
             first = reader.IsDBNull(4) ? sinceUs : Convert.ToInt64(reader[4]);
             last = reader.IsDBNull(5) ? first : Convert.ToInt64(reader[5]);
         }
 
         // Bound timeline arithmetic and rendering to supported observation dates.
-        _ = DateTimeOffset.FromUnixTimeMilliseconds(first / 1000);
-        _ = DateTimeOffset.FromUnixTimeMilliseconds(last / 1000);
+        _ = DatabaseSource.FromUnixMicroseconds(first);
+        _ = DatabaseSource.FromUnixMicroseconds(last);
         List<AggregateRow> Group(string column)
         {
             using var command = Command($"""
@@ -146,14 +146,13 @@ public static class Insights
                 ORDER BY total DESC,label {source.Limit(top)}
                 """);
             using var registration = cancellation.Register(command.Cancel);
-            using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
+            using var reader = command.ExecuteReader(cancellation);
             var result = new List<AggregateRow>();
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
                 result.Add(new(reader.GetString(0), Convert.ToInt64(reader[1]),
-                    reader.IsDBNull(2) ? null : Convert.ToDouble(reader[2]) / 1000,
-                    reader.IsDBNull(3) ? null : Convert.ToDouble(reader[3]) / 1000));
+                    HelloLatencyMs(reader, 2), HelloLatencyMs(reader, 3)));
             }
             return result;
         }
@@ -173,9 +172,9 @@ public static class Insights
         DatabaseSource.AddParameter(timelineCommand, "@bucket", bucket);
         var timeline = new List<TimelinePoint>();
         using (var registration = cancellation.Register(timelineCommand.Cancel))
-        using (var reader = timelineCommand.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        using (var reader = timelineCommand.ExecuteReader(cancellation))
         {
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
                 timeline.Add(new(Convert.ToInt64(reader[0]), Convert.ToInt64(reader[1])));
@@ -185,9 +184,9 @@ public static class Insights
         {
             using var cleanup = Command($"DROP TABLE {table}");
             using var registration = cancellation.Register(cleanup.Cancel);
-            cleanup.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
+            cleanup.ExecuteNonQuery(cancellation);
         }
-        transaction.CommitAsync(cancellation).GetAwaiter().GetResult();
+        transaction.Commit(cancellation);
         if (timeline.Count > 1)
         {
             var counts = timeline.ToDictionary(point => point.TimestampUs, point => point.Count);
@@ -216,8 +215,7 @@ public static class Insights
             return result;
 
         // Fetch each certificate once, then preserve reference order and each presentation role.
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = source.QuickTimeoutSeconds;
+        using var command = connection.ReadCommand(source.QuickTimeoutSeconds);
         var hashes = selected.Select(parts => parts[1]).Distinct(StringComparer.Ordinal).ToArray();
         var parameters = hashes.Select((hash, index) => "@hash" + index).ToArray();
         for (var index = 0; index < hashes.Length; ++index)
@@ -227,9 +225,9 @@ public static class Insights
             $"SELECT r.sha256,p.metadata_json FROM requested r JOIN {source.Prefix}certificates p ON p.sha256=r.sha256";
         using var registration = cancellation.Register(command.Cancel);
         var certificates = new Dictionary<string, List<ObservationProperty>>(StringComparer.Ordinal);
-        using (var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        using (var reader = command.ExecuteReader(cancellation))
         {
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
                 var hash = reader.GetString(0);
@@ -243,13 +241,18 @@ public static class Insights
         return result;
     }
 
+    internal static JsonDocument ParseEndpointEvidence(string json)
+    {
+        if (json.Length > DatabaseSource.MaximumJsonEvidenceBytes)
+            throw new JsonException("Endpoint evidence exceeds the inspection bound.");
+        return JsonDocument.Parse(json);
+    }
+
     public static EndpointPage ReadEvents(DatabaseSource source, Query query, long beforeUs,
         string beforeId, long sinceUs, CancellationToken cancellation, DbConnection? connection = null)
     {
-        using var owned = Database.OpenOwned(source, connection, cancellation);
-        connection ??= owned!;
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = source.QuickTimeoutSeconds;
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
+        using var command = connection.ReadCommand(source.QuickTimeoutSeconds);
         var cursor = source.Provider == DatabaseProvider.SqlServer ?
             "timestamp_us<=@before AND (timestamp_us<@before OR e.id<@id)" :
             "(timestamp_us,e.id)<(@before,@id)";
@@ -265,9 +268,9 @@ public static class Insights
         DatabaseSource.AddParameter(command, "@before", beforeUs);
         DatabaseSource.AddParameter(command, "@id", beforeId);
         using var registration = cancellation.Register(command.Cancel);
-        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
+        using var reader = command.ExecuteReader(cancellation);
         var results = new List<EndpointRow>();
-        while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+        while (reader.Read(cancellation))
         {
             cancellation.ThrowIfCancellationRequested();
             string Text(string name) => reader[name].ToString()!;
@@ -282,9 +285,7 @@ public static class Insights
             try
             {
                 var json = Text("detail_json");
-                if (json.Length > DatabaseSource.MaximumJsonEvidenceBytes)
-                    throw new JsonException("Endpoint evidence exceeds the inspection bound.");
-                using var document = JsonDocument.Parse(json);
+                using var document = ParseEndpointEvidence(json);
                 foreach (var item in document.RootElement.EnumerateObject())
                 {
                     if (item.Name == "xml" && item.Value.GetString() is { Length: > 0 } xml)
@@ -316,9 +317,7 @@ public static class Insights
                 Text("result"), Text("pid"), Text("peer"), Text("protocol"), Text("cipher"),
                 Text("certificate_id"), properties));
         }
-        var more = results.Count > query.PageSize;
-        if (more)
-            results.RemoveAt(query.PageSize);
+        var more = Database.TrimPage(results, query.PageSize);
         return new(results, more);
     }
 

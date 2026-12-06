@@ -16,8 +16,6 @@ public sealed record CertificateUse(string Computer, string ClientApplication, s
 public static class CertificateInventory
 {
     public const int MaximumUses = Database.PageSize;
-    internal const long MinimumTimeUs = -62135596800000000;
-    internal const long MaximumTimeUs = DatabaseSource.MaximumTimeUs;
     private const long ExpiryWindowUs = 30L * 24 * 60 * 60 * DatabaseSource.MicrosecondsPerSecond;
     private const int MaximumDerBytes = 1024 * 1024;
     private const int MaximumMetadataValue = 16384;
@@ -38,10 +36,8 @@ public static class CertificateInventory
     {
         if (!Filters.Contains(filter) || pageSize is < Database.MinimumPageSize or > Database.MaximumPageSize)
             throw new ArgumentException("Choose a supported certificate filter and page size.");
-        using var owned = Database.OpenOwned(source, connection, cancellation);
-        connection ??= owned!;
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = DatabaseSource.RemoteQueryTimeoutSeconds;
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
+        using var command = connection.ReadCommand(DatabaseSource.RemoteQueryTimeoutSeconds);
         var conditions = new List<string> { "p.sha256>@after" };
         DatabaseSource.AddParameter(command, "@after", after);
         var spki = source.JsonScalar("p.metadata_json", "spki_sha256");
@@ -49,11 +45,11 @@ public static class CertificateInventory
         if (filter is "Expired" or "Expires within 30 days")
         {
             var begins = source.JsonScalar("p.metadata_json", "not_before_us", integer: true,
-                minimum: MinimumTimeUs, maximum: MaximumTimeUs);
+                minimum: DatabaseSource.MinimumTimeUs, maximum: DatabaseSource.MaximumTimeUs);
             var ends = source.JsonScalar("p.metadata_json", "not_after_us", integer: true,
-                minimum: MinimumTimeUs, maximum: MaximumTimeUs);
+                minimum: DatabaseSource.MinimumTimeUs, maximum: DatabaseSource.MaximumTimeUs);
             var expires = $"CASE WHEN {begins}<={ends} OR {begins} IS NULL THEN {ends} END";
-            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond;
+            var now = DatabaseSource.UtcNowUs;
             conditions.Add(expires + (filter == "Expired" ? "<@now" : ">=@now AND " + expires + "<=@expires"));
             DatabaseSource.AddParameter(command, "@now", now);
             if (filter != "Expired")
@@ -111,8 +107,8 @@ public static class CertificateInventory
             """;
         var rows = new List<CertificateRow>();
         using var registration = cancellation.Register(command.Cancel);
-        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-        while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+        using var reader = command.ExecuteReader(cancellation);
+        while (reader.Read(cancellation))
         {
             cancellation.ThrowIfCancellationRequested();
             // Retain the fingerprint and usage when catalog metadata cannot be decoded.
@@ -141,17 +137,14 @@ public static class CertificateInventory
             });
             rows.Add(row);
         }
-        var more = rows.Count > pageSize;
-        if (more)
-            rows.RemoveAt(pageSize);
+        var more = Database.TrimPage(rows, pageSize);
         return new(rows, more);
     }
 
     public static List<CertificateUse> ReadUses(DatabaseSource source, string sha256, CancellationToken cancellation)
     {
         using var connection = source.OpenValidated(cancellation);
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = DatabaseSource.RemoteQueryTimeoutSeconds;
+        using var command = connection.ReadCommand(DatabaseSource.RemoteQueryTimeoutSeconds);
         command.CommandText = $"""
             WITH certificate_uses AS ({UsageSql(source)}),
             uses AS
@@ -167,9 +160,9 @@ public static class CertificateInventory
             """;
         DatabaseSource.AddParameter(command, "@hash", sha256);
         using var registration = cancellation.Register(command.Cancel);
-        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
+        using var reader = command.ExecuteReader(cancellation);
         var uses = new List<CertificateUse>();
-        while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+        while (reader.Read(cancellation))
             uses.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
                 reader.GetString(4), reader.GetString(5), reader.GetString(6), Convert.ToInt64(reader[7]),
                 Convert.ToInt64(reader[8]), Convert.ToInt64(reader[9]), Convert.ToInt64(reader[10])));
@@ -181,7 +174,7 @@ public static class CertificateInventory
         // A matched endpoint report shares its negotiation identity, while unmatched reports remain independent.
         string Field(string name) => source.JsonValue(source.SafeJson("e.detail_json"), name);
         string Time(string name) => source.JsonScalar("e.detail_json", "assessment." + name,
-            integer: true, minimum: 0, maximum: MaximumTimeUs);
+            integer: true, minimum: 0, maximum: DatabaseSource.MaximumTimeUs);
         var application = $"COALESCE(NULLIF({Field("assessment.path")},''),{Field("assessment.process")},'')";
         var role = Field("assessment.local_role");
 
@@ -220,8 +213,7 @@ public static class CertificateInventory
     public static byte[] ReadDer(DatabaseSource source, string sha256, CancellationToken cancellation)
     {
         using var connection = source.OpenValidated(cancellation);
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = DatabaseSource.RemoteMediumTimeoutSeconds;
+        using var command = connection.ReadCommand(DatabaseSource.RemoteMediumTimeoutSeconds);
         var length = source.Provider switch
         {
             DatabaseProvider.SqlServer => "DATALENGTH(der)",
@@ -232,7 +224,7 @@ public static class CertificateInventory
             $"SELECT der FROM {source.Prefix}certificates WHERE sha256=@hash AND {length}<={MaximumDerBytes}";
         DatabaseSource.AddParameter(command, "@hash", sha256);
         using var registration = cancellation.Register(command.Cancel);
-        var der = command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult() as byte[];
+        var der = command.ExecuteScalar(cancellation) as byte[];
         if (der is null || der.Length == 0 || !Convert.ToHexString(SHA256.HashData(der)).Equals(sha256,
             StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException(
@@ -270,7 +262,8 @@ public static class CertificateInventory
 
     private static long? MetadataTime(IReadOnlyDictionary<string, MetadataValue> fields, string name) =>
         fields.TryGetValue(name, out var field) && field.Unique && field.Value.ValueKind == JsonValueKind.Number &&
-        field.Value.TryGetInt64(out var number) && number is >= MinimumTimeUs and <= MaximumTimeUs ? number : null;
+        field.Value.TryGetInt64(out var number) &&
+        number is >= DatabaseSource.MinimumTimeUs and <= DatabaseSource.MaximumTimeUs ? number : null;
 
     internal static List<ObservationProperty> MetadataProperties(JsonDocument? metadata, string hash,
         string category, bool localTime, out Dictionary<string, MetadataValue> metadataFields)
@@ -305,8 +298,7 @@ public static class CertificateInventory
             {
                 if (name.EndsWith("_us") && MetadataTime(fields, name) is { } time)
                     value = localTime ? At(time) :
-                        DateTimeOffset.FromUnixTimeMilliseconds(time / DatabaseSource.MicrosecondsPerMillisecond)
-                            .ToString("u");
+                        DatabaseSource.FromUnixMicroseconds(time).ToString("u");
                 else if (element.ValueKind == JsonValueKind.Array)
                 {
                     value = string.Join(", ", element.EnumerateArray().Take(MaximumMetadataArrayItems)
@@ -353,6 +345,6 @@ public static class CertificateInventory
     }
 
     public static string At(long? time) => time is null ? "Not observed" :
-        time is < MinimumTimeUs or > MaximumTimeUs ? "Invalid timestamp" :
-        DateTimeOffset.FromUnixTimeMilliseconds(time.Value / 1000).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
+        time is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ? "Invalid timestamp" :
+        DatabaseSource.FromUnixMicroseconds(time.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
 }

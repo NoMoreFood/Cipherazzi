@@ -65,8 +65,8 @@ public sealed class PolicyEvaluator
             ORDER BY e.timestamp_us,e.id
             """;
         using var registration = cancellation.Register(command.Cancel);
-        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-        while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+        using var reader = command.ExecuteReader(cancellation);
+        while (reader.Read(cancellation))
             if (EndpointEvidence(reader.GetString(2), reader.GetString(1), reader.GetString(0), reader.GetString(5),
                 Convert.ToInt64(reader[4]), reader.GetString(3)) is { } flow)
                 yield return (flow, reader.GetString(3));
@@ -156,9 +156,7 @@ public sealed class PolicyEvaluator
 
     private static FlowEvidence? DecodeEndpoint(string json, string computer, string id, string? protocol)
     {
-        if (json.Length > DatabaseSource.MaximumJsonEvidenceBytes)
-            throw new JsonException("Endpoint evidence exceeds the inspection bound.");
-        using var document = JsonDocument.Parse(json);
+        using var document = Insights.ParseEndpointEvidence(json);
         if (!document.RootElement.TryGetProperty("assessment", out var assessment))
             return null;
         string Text(string name) => assessment.TryGetProperty(name, out var value) ? value.ToString() : "";
@@ -169,7 +167,7 @@ public sealed class PolicyEvaluator
         // Invalid operation times cannot define a cohort or suppress a recorded endpoint assessment.
         var firstUs = assessment.GetProperty("first_us").GetInt64();
         var lastUs = assessment.TryGetProperty("last_us", out var last) ? last.GetInt64() : firstUs;
-        if (firstUs < 0 || lastUs < firstUs || lastUs > CertificateInventory.MaximumTimeUs)
+        if (firstUs < 0 || lastUs < firstUs || lastUs > DatabaseSource.MaximumTimeUs)
             throw new JsonException("Invalid endpoint operation times.");
 
         // Unassociated reports retain their own identity, role, and evidence source.

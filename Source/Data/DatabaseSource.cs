@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
@@ -25,9 +26,18 @@ public sealed record DatabaseSource
     public const int MaximumJsonDepth = 32;
     public const double BytesPerMebibyte = 1024.0 * 1024.0;
     public const long MaximumTimeSeconds = 253402300799L;
-    public const long MaximumTimeUs = 253402300799999999L;
+    internal const long MinimumTimeUs = -62135596800000000L;
+    public const long MaximumTimeUs = (MaximumTimeSeconds + 1) * MicrosecondsPerSecond - 1;
     public const long MicrosecondsPerMillisecond = 1000L;
     public const long MicrosecondsPerSecond = 1000000L;
+
+    // Journal timestamps use microseconds. Display and refresh boundaries use whole milliseconds.
+    public static DateTimeOffset FromUnixMicroseconds(long timestampUs) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(timestampUs / MicrosecondsPerMillisecond);
+
+    public static long UtcNowUs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * MicrosecondsPerMillisecond;
+
+    internal static double DurationMilliseconds(double microseconds) => microseconds / MicrosecondsPerMillisecond;
 
     private readonly string? localConnection;
     private static readonly Lazy<Dictionary<Rune, string>> caseVariants = new(() =>
@@ -80,25 +90,33 @@ public sealed record DatabaseSource
             throw new ArgumentException("Choose SQL Server or PostgreSQL.");
 
         // Retain only the protected connection and public display details between database operations.
-        DisplayName = provider == DatabaseProvider.SqlServer ?
-            new SqlConnectionStringBuilder(connectionString) is var sql ?
-                $"SQL Server · {sql.DataSource} / {sql.InitialCatalog}" : "" :
-            new NpgsqlConnectionStringBuilder(connectionString) is var pg ?
-                $"PostgreSQL · {pg.Host} / {pg.Database}" : "";
+        if (provider == DatabaseProvider.SqlServer)
+        {
+            var sql = new SqlConnectionStringBuilder(connectionString);
+            DisplayName = $"SQL Server · {sql.DataSource} / {sql.InitialCatalog}";
+        }
+        else
+        {
+            var pg = new NpgsqlConnectionStringBuilder(connectionString);
+            DisplayName = $"PostgreSQL · {pg.Host} / {pg.Database}";
+        }
         ProtectedConnection = ConnectionCredentials.Protect(provider, connectionString);
     }
 
     public override string ToString() => DisplayName;
 
-    public static DatabaseSource Sqlite(string path, bool write = false) => new(DatabaseProvider.Sqlite,
+    public static DatabaseSource Sqlite(string path, bool write = false) =>
+        new(DatabaseProvider.Sqlite, SqliteConnectionString(Path.GetFullPath(path), write));
+
+    internal static string SqliteConnectionString(string path, bool write = false) =>
         new SqliteConnectionStringBuilder
         {
-            DataSource = Path.GetFullPath(path),
+            DataSource = path,
             Mode = write ? SqliteOpenMode.ReadWrite : SqliteOpenMode.ReadOnly,
             Cache = SqliteCacheMode.Private,
             Pooling = false,
             DefaultTimeout = SqliteTimeoutSeconds
-        }.ToString());
+        }.ToString();
 
     public int QuickTimeoutSeconds => Provider == DatabaseProvider.Sqlite ?
         SqliteTimeoutSeconds : RemoteShortTimeoutSeconds;
@@ -138,7 +156,7 @@ public sealed record DatabaseSource
 
     internal string TextEquals(DbCommand command, string expression, string parameter, string literal) =>
         Provider == DatabaseProvider.Sqlite ? $"cipherazzi_lower({expression})=cipherazzi_lower({parameter})" :
-            ServerMatch(command, [expression], parameter, literal, false, true);
+            ServerMatch(command, [expression], parameter, literal, prefix: false, exact: true);
 
     internal string TextMatch(DbCommand command, string expression, string parameter, string literal,
         bool prefix = false) => TextMatch(command, [expression], parameter, literal, prefix);
@@ -147,7 +165,7 @@ public sealed record DatabaseSource
         bool prefix = false)
     {
         if (Provider != DatabaseProvider.Sqlite)
-            return ServerMatch(command, expressions, parameter, literal, prefix, false);
+            return ServerMatch(command, expressions, parameter, literal, prefix, exact: false);
 
         // SQLite text patterns stop at NUL. A literal containing it cannot match a searchable field.
         if (literal.Contains('\0'))
@@ -319,12 +337,15 @@ public sealed record DatabaseSource
         var document = SafeJson(column);
         var path = parent.Length == 0 ? "" : $",'$.{parent}'";
         var bounds = FormattableString.Invariant($"{minimum} AND {maximum}");
+        string Scalar(string rows, string condition, string value, string name = "key") =>
+            $"(SELECT CASE WHEN COUNT(*)=1 THEN MAX(CASE WHEN {condition} THEN {value} END) END " +
+            $"FROM {rows} WHERE {JsonKeyEquals(name, field)})";
+
         if (Provider == DatabaseProvider.SqlServer)
         {
             var value = integer ? "TRY_CONVERT(bigint,[value])" : "[value]";
             var condition = integer ? $"[type]=2 AND {value} BETWEEN {bounds}" : "[type]=1";
-            return $"(SELECT CASE WHEN COUNT(*)=1 THEN MAX(CASE WHEN {condition} THEN {value} END) END " +
-                $"FROM OPENJSON({document}{path}) WHERE {JsonKeyEquals("[key]", field)})";
+            return Scalar($"OPENJSON({document}{path})", condition, value, "[key]");
         }
         if (Provider == DatabaseProvider.PostgreSql)
         {
@@ -336,13 +357,11 @@ public sealed record DatabaseSource
                 $"THEN {number} END" : "(value#>>'{}')";
             var condition = integer ? $"json_typeof(value)='number' AND {value} BETWEEN {bounds}" :
                 "json_typeof(value)='string'";
-            return $"(SELECT CASE WHEN COUNT(*)=1 THEN MAX(CASE WHEN {condition} THEN {value} END) END " +
-                $"FROM json_each({container}) WHERE key='{field}')";
+            return Scalar($"json_each({container})", condition, value);
         }
         var sqliteCondition = integer ? $"type='integer' AND typeof(atom)='integer' " +
             $"AND atom BETWEEN {bounds}" : "type='text'";
-        return $"(SELECT CASE WHEN COUNT(*)=1 THEN MAX(CASE WHEN {sqliteCondition} THEN atom END) END " +
-            $"FROM json_each({document}{path}) WHERE key='{field}')";
+        return Scalar($"json_each({document}{path})", sqliteCondition, "atom");
     }
 
     // SQL string equality pads trailing spaces; JSON member names require an exact binary value and byte length.
@@ -356,6 +375,14 @@ public sealed record DatabaseSource
         DatabaseProvider.SqlServer => new SqlConnection(ConnectionString),
         _ => new NpgsqlConnection(ConnectionString)
     };
+
+    // Interrupt native scans even when an aggregate has not returned its first managed row.
+    internal static void RegisterCancellation(SqliteConnection connection, CancellationToken cancellation)
+    {
+        if (cancellation.CanBeCanceled)
+            SQLitePCL.raw.sqlite3_progress_handler(connection.Handle, SqliteProgressStep,
+                state => ((CancellationToken)state).IsCancellationRequested ? 1 : 0, cancellation);
+    }
 
     public async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellation = default)
     {
@@ -372,10 +399,7 @@ public sealed record DatabaseSource
                 sqlite.CreateFunction<string?, string?>("cipherazzi_lower", value => value?.ToLowerInvariant(),
                     isDeterministic: true);
 
-                // Interrupt native scans even when an aggregate has not returned its first managed row.
-                if (cancellation.CanBeCanceled)
-                    SQLitePCL.raw.sqlite3_progress_handler(sqlite.Handle, SqliteProgressStep,
-                        state => ((CancellationToken)state).IsCancellationRequested ? 1 : 0, cancellation);
+                RegisterCancellation(sqlite, cancellation);
             }
             return connection;
         }
@@ -411,7 +435,7 @@ public sealed record DatabaseSource
     internal DbTransaction BeginRead(DbConnection connection, CancellationToken cancellation) =>
         connection is SqliteConnection sqlite ? sqlite.BeginTransaction(deferred: true) :
         connection.BeginTransactionAsync(Provider == DatabaseProvider.SqlServer ?
-            IsolationLevel.Snapshot : IsolationLevel.RepeatableRead, cancellation).GetAwaiter().GetResult();
+            IsolationLevel.Snapshot : IsolationLevel.RepeatableRead, cancellation).AsTask().GetAwaiter().GetResult();
 
     public static void AddParameter(DbCommand command, string name, object value)
     {
@@ -423,6 +447,14 @@ public sealed record DatabaseSource
 
     internal string SelectTop(int count) => Provider == DatabaseProvider.SqlServer ? $"TOP ({count}) " : "";
     internal string Limit(int count) => Provider == DatabaseProvider.SqlServer ? "" : $"LIMIT {count}";
+
+    // Return a disposable owner only when the caller did not lend a validated connection.
+    internal DbConnection? OpenIfNeeded([NotNull] ref DbConnection? connection, CancellationToken cancellation)
+    {
+        if (connection is not null)
+            return null;
+        return connection = OpenValidated(cancellation);
+    }
 
     internal DbConnection OpenValidated(CancellationToken cancellation)
     {
@@ -441,23 +473,20 @@ public sealed record DatabaseSource
 
     public void Validate(DbConnection connection, CancellationToken cancellation = default)
     {
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = QuickTimeoutSeconds;
+        using var command = connection.ReadCommand(QuickTimeoutSeconds);
         cancellation.ThrowIfCancellationRequested();
         if (Provider == DatabaseProvider.Sqlite)
         {
             command.CommandText = "PRAGMA application_id";
-            if (Convert.ToInt64(command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult()) !=
-                CollectorApplicationId)
+            if (Convert.ToInt64(command.ExecuteScalar(cancellation)) != CollectorApplicationId)
                 throw new InvalidDataException("Choose a database created by the Cipherazzi collector.");
             command.CommandText = "PRAGMA trusted_schema=OFF";
             cancellation.ThrowIfCancellationRequested();
-            command.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
+            command.ExecuteNonQuery(cancellation);
         }
         cancellation.ThrowIfCancellationRequested();
         command.CommandText = $"SELECT schema_version FROM {Prefix}metadata WHERE id=1";
-        if (Convert.ToInt64(command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult()) !=
-            CollectorSchemaVersion)
+        if (Convert.ToInt64(command.ExecuteScalar(cancellation)) != CollectorSchemaVersion)
             throw new InvalidDataException("This database schema is not supported. Use a new collector database.");
     }
 }

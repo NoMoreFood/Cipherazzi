@@ -113,7 +113,7 @@ public static class ReportExport
                         return;
                     headings = columns.ToArray();
                     if (csv)
-                        writer.WriteLine(string.Join(',', headings.Select(name => Quote(name))));
+                        writer.WriteLine(string.Join(',', headings.Select(name => Quote(name, protectFormula: true))));
                 }
                 void Row(Dictionary<string, object?> values)
                 {
@@ -128,17 +128,10 @@ public static class ReportExport
                     if (++count % ProgressIntervalRows == 0)
                         progress?.Report(count);
                 }
-                DbCommand Command(string sql)
-                {
-                    var command = connection.CreateCommand();
-                    command.Transaction = transaction;
-                    command.CommandTimeout = DatabaseSource.RemoteLongTimeoutSeconds;
-                    command.CommandText = sql;
-                    return command;
-                }
+                DbCommand Command() => connection.ReadCommand(DatabaseSource.RemoteLongTimeoutSeconds, transaction);
                 void Records(bool endpoint)
                 {
-                    using var command = Command("");
+                    using var command = Command();
                     var where = endpoint ? InvestigationSql.EndpointWhere(source, query, command) :
                         ObservationSql.Where(source, query, command);
                     var table = endpoint ? "endpoint_events e" : "connections c";
@@ -150,9 +143,9 @@ public static class ReportExport
                         WHERE {where} ORDER BY {alias}.{time},{alias}.id
                         """;
                     using var registration = cancellation.Register(command.Cancel);
-                    using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
+                    using var reader = command.ExecuteReader(cancellation);
                     Header(Enumerable.Range(0, reader.FieldCount).Select(reader.GetName));
-                    while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+                    while (reader.Read(cancellation))
                     {
                         var values = new Dictionary<string, object?>();
                         for (var index = 0; index < reader.FieldCount; index++)
@@ -192,7 +185,7 @@ public static class ReportExport
                     Header(["observation_id", "run_id", "flow_id", "endpoint_event_id", "first_us", "computer",
                         "client_process", "client_path", "server_process", "server_path", "server", "protocol",
                         "transport", "evidence_source", "policy", "status", "issues"]);
-                    using (var command = Command(""))
+                    using (var command = Command())
                     {
                         var where = ObservationSql.Where(source, query, command);
                         command.CommandText = $"""
@@ -206,11 +199,11 @@ public static class ReportExport
                             WHERE {where} ORDER BY c.first_us,c.id
                             """;
                         using var registration = cancellation.Register(command.Cancel);
-                        using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-                        while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+                        using var reader = command.ExecuteReader(cancellation);
+                        while (reader.Read(cancellation))
                             Assessment(PolicyEvaluator.ConnectionEvidence(reader, reader["computer_name"].ToString()!));
                     }
-                    using (var command = Command(""))
+                    using (var command = Command())
                     {
                         var where = InvestigationSql.EndpointWhere(source, query, command, operationTime: true);
                         foreach (var (evidence, _) in PolicyEvaluator.UnassociatedEndpoints(source, command, where,
@@ -220,7 +213,7 @@ public static class ReportExport
                 }
                 cancellation.ThrowIfCancellationRequested();
                 writer.Flush();
-                transaction.CommitAsync(cancellation).GetAwaiter().GetResult();
+                transaction.Commit(cancellation);
             }, source, cancellation, temporary => new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                 FileShare.Read, ExportFile.StreamBufferBytes, FileOptions.SequentialScan));
             progress?.Report(count);

@@ -5,6 +5,13 @@ using System.Xml.Linq;
 
 namespace Cipherazzi.Data;
 
+// The Collector flattens adapter socket objects when writing endpoint_events.detail_json.
+public static class EndpointSocketFields
+{
+    public const string LocalAddress = "local_address", LocalPort = "local_port";
+    public const string RemoteAddress = "remote_address", RemotePort = "remote_port";
+}
+
 public enum InvestigationTarget { Connections, Endpoints }
 public enum ObservationField
 {
@@ -166,18 +173,29 @@ internal static class InvestigationSql
             "CASE WHEN c.http_hosts THEN " + matches + " ELSE 0 END" : matches;
     }
 
-    internal static List<string> Conditions(DatabaseSource source, Query query, DbCommand command, bool endpoint)
+    internal static List<string> Conditions(DatabaseSource source, Query query, DbCommand command,
+        long from, long to, string? endpointTime = null)
     {
+        var endpoint = endpointTime is not null;
+        var protocol = endpoint ? "e.protocol" : "c.tls_name";
         query.Validate(endpoint ? InvestigationTarget.Endpoints : InvestigationTarget.Connections);
         var document = endpoint ? source.SafeJson("e.detail_json") : "c.crypto_json";
         string Json(string path) => endpoint ? source.JsonValue(document, path) : source.Evidence(path);
         var role = endpoint ? $"LOWER(COALESCE({Json("assessment.local_role")},{Json("role")},''))" : "";
+        string EndpointValue(bool local, string field)
+        {
+            var key = field == "port" ?
+                (local ? EndpointSocketFields.LocalPort : EndpointSocketFields.RemotePort) :
+                (local ? EndpointSocketFields.LocalAddress : EndpointSocketFields.RemoteAddress);
+            // Continue reading journals with the original nested adapter representation.
+            return $"COALESCE({Json(key)},{Json((local ? "local." : "remote.") + field)})";
+        }
         string Socket(string side, string field)
         {
             if (!endpoint)
                 return $"c.{(side == "client" ? "source" : "destination")}_{field}";
-            var value = $"CASE WHEN {role}='{side}' THEN {Json("local." + field)} " +
-                $"WHEN {role}='{(side == "client" ? "server" : "client")}' THEN {Json("remote." + field)} END";
+            var value = $"CASE WHEN {role}='{side}' THEN {EndpointValue(true, field)} " +
+                $"WHEN {role}='{(side == "client" ? "server" : "client")}' THEN {EndpointValue(false, field)} END";
             return field == "port" ? $"CAST(({value}) AS BIGINT)" : value;
         }
         string[] Process(string side) => endpoint ?
@@ -199,7 +217,7 @@ internal static class InvestigationSql
             ObservationField.ClientPort => [Socket("client", "port")],
             ObservationField.ServerPort => [Socket("server", "port")],
             ObservationField.ProcessId => endpoint ? ["e.pid"] : ["c.source_pid", "c.destination_pid"],
-            ObservationField.Protocol => [endpoint ? "e.protocol" : "c.tls_name"],
+            ObservationField.Protocol => [protocol],
             ObservationField.Transport => endpoint ? [Json("transport"), Json("assessment.crypto.transport")] :
                 [$"COALESCE({Json("transport")},'TCP')"],
             ObservationField.Cipher => endpoint ? ["e.cipher"] : ["c.cipher_name", "c.encryption"],
@@ -213,12 +231,12 @@ internal static class InvestigationSql
 
         // Global visibility filters share the same scope across grids, analytics, and exports.
         if (!query.IncludeHttp)
-            predicates.Add($"COALESCE({(endpoint ? "e.protocol" : "c.tls_name")},'') " +
+            predicates.Add($"COALESCE({protocol},'') " +
                 "NOT IN ('HTTP','HTTP/1.0','HTTP/1.1')");
         if (!query.IncludeLoopback)
         {
-            var local = endpoint ? Json("local.address") : "c.source_address";
-            var remote = endpoint ? Json("remote.address") : "c.destination_address";
+            var local = endpoint ? EndpointValue(true, "address") : "c.source_address";
+            var remote = endpoint ? EndpointValue(false, "address") : "c.destination_address";
             string Loopback(string address) => $"(COALESCE({address},'') LIKE '127.%' OR " +
                 $"COALESCE({address},'') IN ('::1','0:0:0:0:0:0:0:1') OR " +
                 $"LOWER(COALESCE({address},'')) LIKE '::ffff:127.%' OR " +
@@ -235,8 +253,9 @@ internal static class InvestigationSql
             var condition = query.Conditions[index];
             var fields = Fields(condition.Field);
             var httpHosts = !endpoint && condition.Field == ObservationField.ServerName;
+            var empty = condition.Numeric ? "0" : "''";
             var observed = "(" + string.Join(" OR ", fields.Select(field =>
-                $"({field} IS NOT NULL AND {field}<>{(condition.Numeric ? "0" : "''")})")) + ")";
+                $"({field} IS NOT NULL AND {field}<>{empty})")) + ")";
             if (httpHosts)
                 observed = $"({observed} OR {AnyHttpHost(source, field => field + "<>''")})";
             if (!condition.NeedsValue)
@@ -246,7 +265,7 @@ internal static class InvestigationSql
             }
             var parameter = "@condition" + index;
             var text = condition.Value;
-            object value = condition.Numeric ? long.Parse(condition.Value, CultureInfo.InvariantCulture) :
+            object value = condition.Numeric ? long.Parse(text, CultureInfo.InvariantCulture) :
                 condition.Comparison == FilterComparison.Contains ? "%" + Escape(text) + "%" :
                 condition.Comparison == FilterComparison.StartsWith ? Escape(text) + "%" : text;
             DatabaseSource.AddParameter(command, parameter, value);
@@ -255,13 +274,30 @@ internal static class InvestigationSql
                 condition.Comparison is FilterComparison.Contains or FilterComparison.StartsWith ?
                 source.TextMatch(command, field, parameter, text, condition.Comparison == FilterComparison.StartsWith) :
                 source.TextEquals(command, field, parameter, text);
-            var matches = "(" + string.Join(" OR ", fields.Select(Match)) +
+            var negate = condition.Comparison == FilterComparison.NotEquals;
+            var matches = "(" + string.Join(" OR ", fields.Select(field =>
+                Match(negate ? $"COALESCE({field},{empty})" : field))) +
                 (httpHosts ? " OR " + AnyHttpHost(source, Match) : "") + ")";
-            predicates.Add(condition.Comparison == FilterComparison.NotEquals ? observed + " AND NOT " +
-                "(" + string.Join(" OR ", fields.Select(field => condition.Numeric ?
-                    $"COALESCE({field},0)={parameter}" :
-                    source.TextEquals(command, $"COALESCE({field},'')", parameter, text))) +
-                (httpHosts ? " OR " + AnyHttpHost(source, Match) : "") + ")" : matches);
+            predicates.Add(negate ? observed + " AND NOT " + matches : matches);
+        }
+
+        // Apply the same inclusive window and explicit protocol choice to either observation source.
+        var time = endpointTime ?? "c.first_us";
+        (from, to) = Bounds(query, from, to);
+        if (from > 0)
+        {
+            predicates.Add(time + ">=@since");
+            DatabaseSource.AddParameter(command, "@since", from);
+        }
+        if (to < long.MaxValue)
+        {
+            predicates.Add(time + "<=@until");
+            DatabaseSource.AddParameter(command, "@until", to);
+        }
+        if (query.Protocol.Length > 0)
+        {
+            predicates.Add(protocol + "=@version");
+            DatabaseSource.AddParameter(command, "@version", query.Protocol);
         }
         return predicates;
     }
@@ -269,40 +305,21 @@ internal static class InvestigationSql
     internal static string EndpointWhere(DatabaseSource source, Query query, DbCommand command,
         long from = 0, long to = long.MaxValue, bool operationTime = false)
     {
-        var conditions = Conditions(source, query, command, true);
         var time = operationTime ? $"COALESCE({source.JsonScalar("e.detail_json", "assessment.first_us",
-            integer: true, minimum: 0, maximum: CertificateInventory.MaximumTimeUs)},e.timestamp_us)" :
+            integer: true, minimum: 0, maximum: DatabaseSource.MaximumTimeUs)},e.timestamp_us)" :
             "e.timestamp_us";
-        var bounds = Bounds(query, from, to);
-        if (bounds.From > 0)
-        {
-            conditions.Add(time + ">=@since");
-            DatabaseSource.AddParameter(command, "@since", bounds.From);
-        }
-        if (bounds.To < long.MaxValue)
-        {
-            conditions.Add(time + "<=@until");
-            DatabaseSource.AddParameter(command, "@until", bounds.To);
-        }
-        if (query.Protocol.Length > 0)
-        {
-            conditions.Add("e.protocol=@version");
-            DatabaseSource.AddParameter(command, "@version", query.Protocol);
-        }
+        var conditions = Conditions(source, query, command, from, to, time);
         if (query.Incomplete)
             conditions.Add("1=0");
         if (query.Search.Length > 0)
         {
             var document = source.SafeJson("e.detail_json");
-            conditions.Add("(" + string.Join(" OR ", new[] { "e.peer", "e.provider", "e.kind", "e.result", "e.cipher",
-                "e.protocol", "s.computer_name", source.JsonValue(document, "assessment.process"),
-                source.JsonValue(document, "assessment.path"), source.JsonValue(document, "assessment.server_name"),
-                source.JsonValue(document, "assessment.group_name"),
-                source.JsonValue(document, "assessment.crypto.group_class"),
-                source.JsonValue(document, "assessment.crypto.transport"),
-                source.JsonValue(document, "assessment.key_exchange"),
-                source.JsonValue(document, "assessment.authentication") }.Select(field =>
-                    source.TextMatch(command, field, "@endpointPattern", query.Search))) + ")");
+            string Field(string path) => source.JsonValue(document, "assessment." + path);
+            conditions.Add(source.TextMatch(command,
+                ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol", "s.computer_name",
+                    Field("process"), Field("path"), Field("server_name"), Field("group_name"),
+                    Field("crypto.group_class"), Field("crypto.transport"), Field("key_exchange"),
+                    Field("authentication")], "@endpointPattern", query.Search));
             DatabaseSource.AddParameter(command, "@endpointPattern", "%" + Escape(query.Search) + "%");
         }
         return conditions.Count == 0 ? "1=1" : string.Join(" AND ", conditions);

@@ -293,24 +293,7 @@ internal static class ObservationSql
     internal static string Where(DatabaseSource source, Query query,
         DbCommand command, long since = 0, long until = long.MaxValue)
     {
-        var filters = InvestigationSql.Conditions(source, query, command, false);
-        (since, until) = InvestigationSql.Bounds(query, since, until);
-        void Parameter(string name, object value) => DatabaseSource.AddParameter(command, name, value);
-        if (since > 0)
-        {
-            filters.Add("c.first_us>=@since");
-            Parameter("@since", since);
-        }
-        if (until < long.MaxValue)
-        {
-            filters.Add("c.first_us<=@until");
-            Parameter("@until", until);
-        }
-        if (query.Protocol.Length > 0)
-        {
-            filters.Add("c.tls_name=@version");
-            Parameter("@version", query.Protocol);
-        }
+        var filters = InvestigationSql.Conditions(source, query, command, since, until);
         if (query.Incomplete)
             filters.Add("c.state IN ('client_hello_only','server_hello_only','retry_only','ssh_identification'," +
                 "'ssh_kex_offers','ssh_kex_selection','ssh_no_common_algorithm','wireguard_initiation'," +
@@ -360,7 +343,7 @@ internal static class ObservationSql
             filters.Add("(" + source.TextMatch(command, columns, "@pattern", query.Search) +
                 " OR " + jsonMatches + " OR " +
                 InvestigationSql.AnyHttpHost(source, Matches) + ")");
-            Parameter("@pattern", "%" + InvestigationSql.Escape(query.Search) + "%");
+            DatabaseSource.AddParameter(command, "@pattern", "%" + InvestigationSql.Escape(query.Search) + "%");
         }
         return filters.Count == 0 ? "1=1" : string.Join(" AND ", filters);
     }
@@ -584,13 +567,10 @@ public static class PqcInsights
         var policyObservations = 0L;
         var firstPolicyUs = long.MaxValue;
         var policyResults = new Dictionary<(FlowEvidence Evidence, int Policy), PolicyResult>();
-        using var owned = Database.OpenOwned(source, connection, cancellation);
-        connection ??= owned!;
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
         using var transaction = source.BeginRead(connection, cancellation);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandTimeout = source.Provider == DatabaseProvider.Sqlite ?
-            DatabaseSource.RemoteQueryTimeoutSeconds : DatabaseSource.RemoteLongTimeoutSeconds;
+        using var command = connection.ReadCommand(source.Provider == DatabaseProvider.Sqlite ?
+            DatabaseSource.RemoteQueryTimeoutSeconds : DatabaseSource.RemoteLongTimeoutSeconds, transaction);
         var (databaseId, revision) = Database.ReadStamp(source, connection, transaction, cancellation);
 
         var scope = ObservationSql.Where(source, query, command, sinceUs, untilUs);
@@ -761,8 +741,8 @@ public static class PqcInsights
                 if (sqlite is not null)
                     RegisterCertificateCache(sqlite);
                 long evidenceBytes = 0;
-                using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-                while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+                using var reader = command.ExecuteReader(cancellation);
+                while (reader.Read(cancellation))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     string Text(int ordinal) => reader.IsDBNull(ordinal) ? "" : reader.GetString(ordinal);
@@ -845,7 +825,7 @@ public static class PqcInsights
             readTls, cancellation))
             Assess(profile);
         var coverage = includeReadiness ? ReadCoverage(source, command, sinceUs, untilUs, cancellation) : [];
-        transaction.CommitAsync(cancellation).GetAwaiter().GetResult();
+        transaction.Commit(cancellation);
         return new(databaseId, revision, query.ScopeKey + '\u001f' + dimension,
             sinceUs, untilUs, assets.Values.OrderByDescending(row => row.Total).ThenBy(row => row.Key).ToList(),
             summaries, coverage, rules.Order().ToList())
@@ -914,8 +894,8 @@ public static class PqcInsights
                 FROM {ConnectionsWithSessions(source)}
                 WHERE {protocolWhere}
                 """;
-            using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            using var reader = command.ExecuteReader(cancellation);
+            while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
                 var flow = PolicyEvaluator.ConnectionEvidence(reader, reader.GetString(reader.GetOrdinal("computer")));
@@ -932,7 +912,8 @@ public static class PqcInsights
         if (!readTls)
             yield break;
         command.Parameters.Clear();
-        var endpointWhere = InvestigationSql.EndpointWhere(source, query, command, sinceUs, untilUs, true);
+        var endpointWhere = InvestigationSql.EndpointWhere(source, query, command, sinceUs, untilUs,
+            operationTime: true);
         foreach (var (flow, protocol) in PolicyEvaluator.UnassociatedEndpoints(source, command, endpointWhere,
             cancellation))
         {
@@ -953,10 +934,8 @@ public static class PqcInsights
         CancellationToken cancellation, DbConnection? connection = null)
     {
         (sinceUs, untilUs) = InvestigationSql.Bounds(query, sinceUs, untilUs);
-        using var owned = Database.OpenOwned(source, connection, cancellation);
-        connection ??= owned!;
-        using var command = connection.CreateCommand();
-        command.CommandTimeout = source.QuickTimeoutSeconds;
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
+        using var command = connection.ReadCommand(source.QuickTimeoutSeconds);
         return ReadCoverage(source, command, sinceUs, untilUs, cancellation);
     }
 
@@ -975,9 +954,9 @@ public static class PqcInsights
         DatabaseSource.AddParameter(command, "@until", untilUs);
         var coverage = new List<CoverageRow>();
         using var registration = cancellation.Register(command.Cancel);
-        using (var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult())
+        using (var reader = command.ExecuteReader(cancellation))
         {
-            while (reader.ReadAsync(cancellation).GetAwaiter().GetResult())
+            while (reader.Read(cancellation))
                 coverage.Add(new(reader.GetString(0), Convert.ToInt64(reader[1]), Convert.ToInt64(reader[2]),
                     Convert.ToInt64(reader[3]), Convert.ToInt64(reader[4]), Convert.ToInt64(reader[5]),
                     Convert.ToInt64(reader[6]), "Session totals; not apportioned to filters"));
