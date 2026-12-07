@@ -66,6 +66,7 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
         SELECT c.id FROM connections c INDEXED BY connections_retention_activity
             CROSS JOIN capture_sessions s ON s.id=c.run_id
         WHERE max(c.last_us,coalesce(c.ended_us,c.last_us))<? AND
+            (max(c.last_us,coalesce(c.ended_us,c.last_us))<?2 OR s.stopped_us<?2) AND
             (c.ended_us IS NOT NULL OR s.stopped_us IS NOT NULL)
             AND c.change_revision<=? AND NOT EXISTS
                 (SELECT 1 FROM connection_certificates l WHERE l.run_id=c.run_id AND l.flow_id=c.flow_id
@@ -137,8 +138,10 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
     const auto cutoff = safeRevision && (limits_.days || overSize) ?
         (overSize ? quiet : std::min(quiet, age)) : std::numeric_limits<int64_t>::min();
 
-    const auto candidates = Sqlite::bind(candidates_, cutoff, safeRevision, safeRevision, overSize, limits_.days != 0,
-        age, age);
+    // When oversized, a completed session's quiet period also bounds future-dated replay activity.
+    const auto horizon = overSize && safeRevision ? std::numeric_limits<int64_t>::max() : cutoff;
+    const auto candidates = Sqlite::bind(candidates_, horizon, cutoff, safeRevision, safeRevision, overSize,
+        limits_.days != 0, age, age);
     Sqlite::execute(database_, "DELETE FROM retention_ids");
     while (Sqlite::next(candidates))
         Sqlite::execute(remember_, sqlite3_column_int64(candidates, 0));

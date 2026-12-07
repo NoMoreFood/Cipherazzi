@@ -36,9 +36,9 @@ class Storage
 public:
     using Enricher = std::function<void(Observation&)>;
     using OwnerChanges = std::function<std::vector<OwnerChange>()>;
-    Storage(const std::filesystem::path& path, Counters& counters, std::string source,
-        std::string processStatus, Enricher enricher = {}, RetentionLimits retention = {}, bool refineProcesses = true,
-        OwnerChanges ownerChanges = {}, HttpSpyStorage httpSpy = {});
+    Storage(const std::filesystem::path& path, Counters& counters, const std::string& source,
+        const std::string& processStatus, Enricher enricher = {}, RetentionLimits retention = {},
+        bool refineProcesses = true, OwnerChanges ownerChanges = {}, HttpSpyStorage httpSpy = {});
     ~Storage();
     Storage(const Storage&) = delete;
     Storage& operator=(const Storage&) = delete;
@@ -52,7 +52,7 @@ public:
 private:
     enum class State { Accepting, Draining, Stopped, Failed };
     JournalBatch take(bool& drained, std::vector<HttpExchange>& exchanges, bool refineProcesses);
-    void work(Enricher enricher, bool refineProcesses, OwnerChanges ownerChanges);
+    void work(Enricher enricher, bool refineProcesses, const OwnerChanges& ownerChanges);
     Counters& counters_;
     std::unique_ptr<JournalWriter> journal_;
     std::unique_ptr<HttpSpyStore> httpStore_;

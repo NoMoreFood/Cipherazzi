@@ -17,12 +17,14 @@ using Database = std::unique_ptr<sqlite3, DatabaseCloser>;
 using Statement = std::unique_ptr<sqlite3_stmt, StatementCloser>;
 
 // Each helper throws the connection's SQLite error message when the statement fails.
+Database openWriter(const std::string& path, const char* error);
+void initializeEmpty(sqlite3* database, int pageSize, const char* error);
 Statement prepare(sqlite3* database, const char* sql);
 void execute(sqlite3* database, const char* sql);
 int64_t scalar(sqlite3* database, const char* sql);
 int64_t scalar(const Statement& statement);
 void stepDone(sqlite3_stmt* statement);
-bool next(sqlite3_stmt* statement);
+[[nodiscard]] bool next(sqlite3_stmt* statement);
 
 inline const char* text(sqlite3_stmt* statement, int column)
 {
@@ -59,7 +61,7 @@ inline int bindValue(sqlite3_stmt* statement, int index, Unchanged text)
 {
     // Binding by terminator marks the value terminated, so SQL functions reading it need no terminated copy.
     const auto& value = text.value;
-    return value.find('\0') == std::string::npos ?
+    return !value.contains('\0') ?
         sqlite3_bind_text(statement, index, value.c_str(), -1, SQLITE_STATIC) :
         sqlite3_bind_text64(statement, index, value.data(), value.size(), SQLITE_STATIC, SQLITE_UTF8);
 }
@@ -98,7 +100,7 @@ sqlite3_stmt* bind(const Statement& statement, const Values&... values)
 
 // Finish a single-row lookup before the next writer can invalidate this connection's WAL snapshot.
 template<class... Values>
-std::optional<std::string> readText(const Statement& statement, const Values&... values)
+[[nodiscard]] std::optional<std::string> readText(const Statement& statement, const Values&... values)
 {
     auto* query = Sqlite::bind(statement, values...);
     const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_reset)> reset(query, sqlite3_reset);

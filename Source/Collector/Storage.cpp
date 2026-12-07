@@ -131,22 +131,22 @@ bool ProcessEnrichment::apply(JournalBatch& batch, std::vector<HttpExchange>& ex
     return drained && pending_.empty();
 }
 
-Storage::Storage(const std::filesystem::path& path, Counters& counters, std::string source,
-    std::string processStatus, Enricher enricher, RetentionLimits retention, bool refineProcesses,
+Storage::Storage(const std::filesystem::path& path, Counters& counters, const std::string& source,
+    const std::string& processStatus, Enricher enricher, RetentionLimits retention, bool refineProcesses,
     OwnerChanges ownerChanges, HttpSpyStorage httpSpy) :
     counters_(counters), journal_(std::make_unique<JournalWriter>(path, counters,
-        source, std::move(processStatus), retention))
+        source, processStatus, retention))
 {
     try
     {
         pending_.reserve(StorageQueueLimit);
         if (!httpSpy.path.empty())
-            httpStore_ = std::make_unique<HttpSpyStore>(httpSpy.path, journal_->runId(), std::move(source),
+            httpStore_ = std::make_unique<HttpSpyStore>(httpSpy.path, *journal_, source,
                 httpSpy.days, httpSpy.bytes, std::move(httpSpy.statistics));
         thread_ = std::thread([this, enricher = std::move(enricher), refineProcesses,
             ownerChanges = std::move(ownerChanges)]() mutable
         {
-            work(std::move(enricher), refineProcesses, std::move(ownerChanges));
+            work(std::move(enricher), refineProcesses, ownerChanges);
         });
     }
     catch (const std::exception& error)
@@ -372,7 +372,7 @@ JournalBatch Storage::take(bool& drained, std::vector<HttpExchange>& exchanges, 
     return batch;
 }
 
-void Storage::work(Enricher enricher, bool refineProcesses, OwnerChanges ownerChanges)
+void Storage::work(Enricher enricher, bool refineProcesses, const OwnerChanges& ownerChanges)
 {
     try
     {

@@ -1,5 +1,5 @@
 #include "HttpSpyStore.h"
-#include "../Shared/FileSecurity.h"
+#include "JournalWriter.h"
 
 #include <sqlite3.h>
 #include <stdexcept>
@@ -11,22 +11,31 @@ std::filesystem::path HttpSpyStore::pathFor(const std::filesystem::path& journal
     return journal.parent_path() / L"HttpSpy" / journal.filename();
 }
 
-HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, std::string runId, std::string source, int days,
-    uint64_t bytes, HttpSpyStatistics statistics) :
-    runId_(std::move(runId)), statistics_(std::move(statistics)), days_(days), bytes_(bytes)
+HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWriter& journal, const std::string& source,
+    int days, uint64_t bytes, HttpSpyStatistics statistics) :
+    runId_(journal.runId()), statistics_(std::move(statistics)), days_(days), bytes_(bytes)
 {
     // An elevated collector keeps the folder private; replaying a capture without elevation stays with the user.
-    const auto absolute = std::filesystem::absolute(path);
-    const auto directory = absolute.parent_path();
-    const bool existing = !std::filesystem::create_directories(directory);
+    auto absolute = std::filesystem::absolute(path);
     const bool administrative = FileSecurity::administrator();
     if (administrative)
     {
-        if (existing)
-            FileSecurity::requireAdministrativeOwner(directory);
-        FileSecurity::applyDacl(directory, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-        if (!existing)
-            FileSecurity::assignAdministrativeOwner(directory);
+        // Create the private child with its final permissions and pin it before trusting anything inside.
+        const auto parent = absolute.parent_path();
+        const auto directory = std::filesystem::canonical(parent.parent_path()) / parent.filename();
+        absolute = directory / absolute.filename();
+        constexpr auto permissions = L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+        PSECURITY_DESCRIPTOR raw = nullptr;
+        FileSecurity::require(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            permissions, SDDL_REVISION_1, &raw, nullptr), "Build HTTP Spy permissions");
+        std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+        SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), raw, FALSE};
+        if (!CreateDirectoryW(directory.c_str(), &security))
+            FileSecurity::require(GetLastError() == ERROR_ALREADY_EXISTS, "Create HTTP Spy directory");
+        directory_ = FileSecurity::pinDirectory(directory);
+        FileSecurity::requireAdministrativeOwner(directory);
+        FileSecurity::requireAdministrativeWrites(directory);
+        FileSecurity::applyDacl(directory, permissions);
 
         // Existing databases and SQLite sidecars may have protected permissions that ignore directory inheritance.
         for (const auto suffix : {L"", L"-wal", L"-shm", L"-journal"})
@@ -48,46 +57,56 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, std::string runId,
             FileSecurity::applyDacl(file, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)");
         }
     }
-    sqlite3* database = nullptr;
-    const auto text = utf8(absolute.wstring());
-    const auto opened = sqlite3_open_v2(text.c_str(), &database,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
-    database_.reset(database);
-    if (opened != SQLITE_OK)
-        throw std::runtime_error(database ? sqlite3_errmsg(database) : "Could not open the HTTP Spy database");
+    else
+        std::filesystem::create_directories(absolute.parent_path());
+    database_ = Sqlite::openWriter(utf8(absolute.wstring()), "Could not open the HTTP Spy database");
+    auto* database = database_.get();
     if (administrative)
         FileSecurity::assignAdministrativeOwner(absolute);
     sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
     constexpr int InitialSchemaVersion = 1;
+    constexpr int JournalIdentityVersion = 3;
     constexpr int StorePageSizeBytes = 8192;
     const auto application = Sqlite::scalar(database, "PRAGMA application_id");
     if (application != 0 && application != HttpSpyApplicationId)
         throw std::runtime_error("The selected HTTP Spy database belongs to another application");
     if (application == 0)
-    {
-        if (Sqlite::scalar(database, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'") != 0)
-            throw std::runtime_error("The selected HTTP Spy database is not empty");
-        Sqlite::execute(database, ("PRAGMA page_size=" + std::to_string(StorePageSizeBytes) +
-            "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
-    }
-    else if (const auto version = Sqlite::scalar(database, "PRAGMA user_version");
-        version != InitialSchemaVersion && version != HttpSpySchemaVersion)
-        throw std::runtime_error("Unsupported HTTP Spy database schema");
-    if (application == HttpSpyApplicationId && Sqlite::scalar(database, "PRAGMA user_version") == InitialSchemaVersion)
-        Sqlite::execute(database, ("BEGIN IMMEDIATE; "
-            "ALTER TABLE exchanges ADD COLUMN flow_started_us INTEGER NOT NULL DEFAULT 0; "
-            "ALTER TABLE exchanges ADD COLUMN connection_client_port INTEGER NOT NULL DEFAULT 0; "
-            "PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion) + "; COMMIT;").c_str());
+        Sqlite::initializeEmpty(database, StorePageSizeBytes, "The selected HTTP Spy database is not empty");
 
     // Deleted messages must not linger in free pages.
     Sqlite::execute(database, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; "
         "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;");
+    auto* parent = journal.database_.get();
+    const auto identity = Sqlite::readText(Sqlite::prepare(parent, "SELECT database_id FROM metadata WHERE id=1"));
+    if (!identity || identity->empty())
+        throw std::runtime_error("The capture journal has no identity");
+
+    // Recheck the schema under the write lock. Upgrade, identity binding and version change are atomic.
+    Sqlite::execute(database, "BEGIN IMMEDIATE");
+    const auto version = Sqlite::scalar(database, "PRAGMA user_version");
+    const auto fresh = Sqlite::scalar(database, "PRAGMA application_id") == 0;
+    if (!fresh && (version < InitialSchemaVersion || version > HttpSpySchemaVersion))
+        throw std::runtime_error("Unsupported HTTP Spy database schema");
+    if (!fresh && version < JournalIdentityVersion)
+    {
+        // Older stores have only the immutable capture run IDs to prove their origin.
+        auto runs = Sqlite::prepare(database, "SELECT run_id FROM sessions UNION SELECT run_id FROM exchanges");
+        auto lookup = Sqlite::prepare(parent, "SELECT id FROM capture_sessions WHERE id=?");
+        while (Sqlite::next(runs.get()))
+            if (!Sqlite::readText(lookup, Sqlite::text(runs.get(), 0)))
+                throw std::runtime_error("Cannot verify this legacy HTTP Spy store against the selected journal");
+        if (version == InitialSchemaVersion)
+            Sqlite::execute(database,
+                "ALTER TABLE exchanges ADD COLUMN flow_started_us INTEGER NOT NULL DEFAULT 0;"
+                "ALTER TABLE exchanges ADD COLUMN connection_client_port INTEGER NOT NULL DEFAULT 0;");
+        Sqlite::execute(database, "ALTER TABLE store ADD COLUMN journal_id TEXT NOT NULL DEFAULT ''");
+        Sqlite::execute(Sqlite::prepare(database, "UPDATE store SET journal_id=? WHERE id=1"), *identity);
+    }
     Sqlite::execute(database, R"SQL(
-        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS store (
-            id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL
+            id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL,
+            journal_id TEXT NOT NULL
         ) STRICT;
-        INSERT OR IGNORE INTO store VALUES(1,lower(hex(randomblob(16))),0);
         CREATE TABLE IF NOT EXISTS sessions (
             run_id TEXT PRIMARY KEY, started_us INTEGER NOT NULL, updated_us INTEGER NOT NULL, source TEXT NOT NULL,
             tls_flows INTEGER NOT NULL DEFAULT 0, decoded_flows INTEGER NOT NULL DEFAULT 0,
@@ -114,6 +133,11 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, std::string runId,
         CREATE INDEX IF NOT EXISTS exchanges_time ON exchanges(started_us DESC,id DESC);
         CREATE INDEX IF NOT EXISTS exchanges_ended ON exchanges(ended_us);
     )SQL");
+    if (fresh)
+        Sqlite::execute(Sqlite::prepare(database, "INSERT INTO store VALUES(1,lower(hex(randomblob(16))),0,?)"),
+            *identity);
+    if (Sqlite::readText(Sqlite::prepare(database, "SELECT journal_id FROM store WHERE id=1")) != identity)
+        throw std::runtime_error("The HTTP Spy store belongs to another journal. Choose a new journal path.");
     Sqlite::execute(database, ("PRAGMA application_id=" + std::to_string(HttpSpyApplicationId) + ";"
         "PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion) + "; COMMIT;").c_str());
     auto start = Sqlite::prepare(database,
@@ -275,7 +299,9 @@ void HttpSpyStore::maintain(bool final)
         if (days_)
         {
             auto expired = Sqlite::prepare(database, ("DELETE FROM exchanges WHERE id IN "
-                "(SELECT id FROM exchanges WHERE ended_us<? ORDER BY ended_us LIMIT " +
+                // Imported packet times may predate the replay session by years.
+                "(SELECT e.id FROM exchanges e JOIN sessions s ON s.run_id=e.run_id "
+                "WHERE e.ended_us<?1 AND s.started_us<?1 ORDER BY e.ended_us LIMIT " +
                 std::to_string(AgeDeleteBatchLimit) + ")").c_str());
             Sqlite::execute(expired, nowUs() - days_ * MicrosecondsPerDay);
             removed += sqlite3_changes(database);

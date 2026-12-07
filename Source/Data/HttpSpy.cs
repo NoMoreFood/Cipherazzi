@@ -26,13 +26,13 @@ public sealed record HttpExchangeRow(long Id, long StartedUs, long EndedUs, stri
         Target.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? Target :
         Scheme + "://" + (Host.Length > 0 ? Host : Server) +
         (Target.StartsWith('/') || Target.Length == 0 ? Target : "/" + Target);
-    public double DurationMs => Math.Max(0, EndedUs - StartedUs) / 1000.0;
+    public double DurationMs => DatabaseSource.DurationMilliseconds(Math.Max(0, EndedUs - StartedUs));
     private long RequestEnd => Math.Clamp(RequestEndUs ?? StartedUs, StartedUs, Math.Max(StartedUs, EndedUs));
     private long ResponseStart => Math.Clamp(ResponseStartUs ?? Math.Max(StartedUs, EndedUs), RequestEnd,
         Math.Max(StartedUs, EndedUs));
-    public double SendMs => (RequestEnd - StartedUs) / 1000.0;
-    public double WaitMs => (ResponseStart - RequestEnd) / 1000.0;
-    public double ReceiveMs => Math.Max(0, EndedUs - ResponseStart) / 1000.0;
+    public double SendMs => DatabaseSource.DurationMilliseconds(RequestEnd - StartedUs);
+    public double WaitMs => DatabaseSource.DurationMilliseconds(ResponseStart - RequestEnd);
+    public double ReceiveMs => DatabaseSource.DurationMilliseconds(Math.Max(0, EndedUs - ResponseStart));
 }
 
 public sealed record HttpExchangeDetail(HttpExchangeRow Row, string Reason, string RequestHeaders,
@@ -58,6 +58,7 @@ public static class HttpSpyStore
 {
     public const long ApplicationId = 0x48545050;
     private const int MinimumFlowMetadataVersion = 2;
+    private const int JournalIdentityVersion = 3;
     private const int SqliteCantOpen = 14;
     private const int MaximumSearchTerms = 8;
     private const int MinimumPageSize = 10;
@@ -66,7 +67,7 @@ public static class HttpSpyStore
     public static string StorePath(DatabaseSource source) => source.Provider != DatabaseProvider.Sqlite ? "" :
         Path.Combine(Path.GetDirectoryName(source.FilePath) ?? "", "HttpSpy", Path.GetFileName(source.FilePath));
 
-    private static SqliteConnection Open(DatabaseSource source, CancellationToken cancellation)
+    private static SqliteConnection Open(DatabaseSource source, CancellationToken cancellation, out int version)
     {
         var path = StorePath(source);
         if (path.Length == 0)
@@ -86,24 +87,16 @@ public static class HttpSpyStore
             if (listable)
                 throw absent;
         }
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            Mode = SqliteOpenMode.ReadOnly,
-            Cache = SqliteCacheMode.Private,
-            Pooling = false,
-            DefaultTimeout = DatabaseSource.SqliteTimeoutSeconds
-        }.ToString());
+        var connection = new SqliteConnection(DatabaseSource.SqliteConnectionString(path));
         try
         {
             connection.Open();
-            if (cancellation.CanBeCanceled)
-                SQLitePCL.raw.sqlite3_progress_handler(connection.Handle, DatabaseSource.SqliteProgressStep,
-                    state => ((CancellationToken)state).IsCancellationRequested ? 1 : 0, cancellation);
+            DatabaseSource.RegisterCancellation(connection, cancellation);
             using var check = connection.CreateCommand();
             check.CommandText = "PRAGMA application_id";
             if (Convert.ToInt64(check.ExecuteScalar()) != ApplicationId)
                 throw new HttpSpyUnavailableException("The HTTP Spy store was not created by the collector.");
+            version = ValidateJournal(source, connection, cancellation);
             return connection;
         }
         catch (Exception error)
@@ -118,9 +111,43 @@ public static class HttpSpyStore
         }
     }
 
+    private static int ValidateJournal(DatabaseSource source, SqliteConnection store,
+        CancellationToken cancellation)
+    {
+        using var journal = source.OpenValidated(cancellation);
+        using var check = store.CreateCommand();
+        check.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(check.ExecuteScalar());
+        if (version is < 1 or > JournalIdentityVersion)
+            throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
+        if (version == JournalIdentityVersion)
+        {
+            check.CommandText = "SELECT journal_id FROM store WHERE id=1";
+            var identity = Database.ReadStamp(source, journal, null, cancellation).Identity;
+            if (identity.Length == 0 || check.ExecuteScalar() as string != identity)
+                throw new HttpSpyUnavailableException("The HTTP Spy store belongs to another journal.");
+            return version;
+        }
+
+        // Legacy stores predate journal IDs. Match every run before allowing a read or an export.
+        check.CommandText = "SELECT run_id FROM sessions UNION SELECT run_id FROM exchanges";
+        using var runs = check.ExecuteReader();
+        using var lookup = journal.CreateCommand();
+        lookup.CommandText = "SELECT 1 FROM capture_sessions WHERE id=@run";
+        DatabaseSource.AddParameter(lookup, "@run", "");
+        while (runs.Read())
+        {
+            cancellation.ThrowIfCancellationRequested();
+            lookup.Parameters[0].Value = runs.GetString(0);
+            if (lookup.ExecuteScalar() is null)
+                throw new HttpSpyUnavailableException("Cannot verify this legacy HTTP Spy store against the journal.");
+        }
+        return version;
+    }
+
     public static (string Identity, long Revision) ReadStamp(DatabaseSource source, CancellationToken cancellation)
     {
-        using var connection = Open(source, cancellation);
+        using var connection = Open(source, cancellation, out _);
         return ReadStamp(connection);
     }
 
@@ -138,37 +165,40 @@ public static class HttpSpyStore
         "client_pid,client_process,client_account,transport,scheme,version,method,host,target,status,content_type," +
         "request_bytes,response_bytes,state,note,request_end_us,response_start_us,client_path,flow_id,sequence";
 
-    private static string Columns(SqliteConnection connection, bool detail = false)
-    {
-        using var version = connection.CreateCommand();
-        version.CommandText = "PRAGMA user_version";
-        return RowColumns + (Convert.ToInt32(version.ExecuteScalar()) >= MinimumFlowMetadataVersion ?
+    private static string Columns(int version, bool detail = false) =>
+        RowColumns + (version >= MinimumFlowMetadataVersion ?
             ",flow_started_us,connection_client_port" : ",started_us,client_port") +
             (detail ? ",reason,request_headers,response_headers,request_body,response_body" : "");
-    }
 
     private static HttpExchangeRow ReadRow(SqliteDataReader reader)
     {
         string Text(int index) => reader.IsDBNull(index) ? "" : reader.GetString(index);
         var process = Text(8);
-        if (process.Length == 0 && !reader.IsDBNull(7))
-            process = "PID " + reader.GetInt64(7).ToString(CultureInfo.InvariantCulture);
-        else if (!reader.IsDBNull(7))
-            process += " (PID " + reader.GetInt64(7).ToString(CultureInfo.InvariantCulture) + ")";
-        string Endpoint(int address, int port) => (Text(address).Contains(':') ? "[" + Text(address) + "]" :
-            Text(address)) + ":" + reader.GetInt64(port);
-        return new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
-            Endpoint(3, 4), Endpoint(5, 6), process, Text(9), Text(10),
+        if (!reader.IsDBNull(7))
+        {
+            var pid = "PID " + reader.GetInt64(7).ToString(CultureInfo.InvariantCulture);
+            process = process.Length == 0 ? pid : $"{process} ({pid})";
+        }
+        static string Endpoint(string address, long port) =>
+            (address.Contains(':') ? "[" + address + "]" : address) + ":" + port;
+
+        var started = reader.GetInt64(1);
+        var client = Text(3);
+        var clientPort = reader.GetInt64(4);
+        var server = Text(5);
+        var serverPort = reader.GetInt64(6);
+        return new(reader.GetInt64(0), started, reader.GetInt64(2),
+            Endpoint(client, clientPort), Endpoint(server, serverPort), process, Text(9), Text(10),
             Text(11), Text(12), Text(13), Text(14), Text(15), reader.IsDBNull(16) ? null : (int)reader.GetInt64(16),
             Text(17), reader.GetInt64(18), reader.GetInt64(19), Text(20), Text(21))
         {
             RequestEndUs = reader.IsDBNull(22) ? null : reader.GetInt64(22),
             ResponseStartUs = reader.IsDBNull(23) ? null : reader.GetInt64(23),
             ClientPath = Text(24), FlowId = reader.GetInt64(25), Sequence = reader.GetInt64(26),
-            ClientAddress = Text(3), ServerAddress = Text(5),
-            ClientPort = (int)reader.GetInt64(4), ServerPort = (int)reader.GetInt64(6),
-            FlowStartedUs = reader.GetInt64(27) is > 0 and var start ? start : reader.GetInt64(1),
-            ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : reader.GetInt64(4))
+            ClientAddress = client, ServerAddress = server,
+            ClientPort = (int)clientPort, ServerPort = (int)serverPort,
+            FlowStartedUs = reader.GetInt64(27) is > 0 and var start ? start : started,
+            ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : clientPort)
         };
     }
 
@@ -215,13 +245,13 @@ public static class HttpSpyStore
     {
         if (pageSize is < MinimumPageSize or > Database.MaximumPageSize)
             throw new ArgumentOutOfRangeException(nameof(pageSize));
-        using var connection = Open(source, cancellation);
+        using var connection = Open(source, cancellation, out var version);
         var current = ReadStamp(connection);
         if (known == current)
             return null;
         using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT {Columns(connection)} FROM exchanges
+            SELECT {Columns(version)} FROM exchanges
             WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search)}
             ORDER BY started_us DESC,id DESC LIMIT {pageSize + 1}
             """;
@@ -234,9 +264,7 @@ public static class HttpSpyStore
                 cancellation.ThrowIfCancellationRequested();
                 rows.Add(ReadRow(reader));
             }
-        var more = rows.Count > pageSize;
-        if (more)
-            rows.RemoveAt(rows.Count - 1);
+        var more = Database.TrimPage(rows, pageSize);
         using var summary = connection.CreateCommand();
         summary.CommandText = "SELECT tls_flows,decoded_flows,missing_secrets,unsupported,failed " +
             "FROM sessions ORDER BY updated_us DESC LIMIT 1";
@@ -257,9 +285,9 @@ public static class HttpSpyStore
 
     public static HttpExchangeDetail ReadDetail(DatabaseSource source, long id, CancellationToken cancellation)
     {
-        using var connection = Open(source, cancellation);
+        using var connection = Open(source, cancellation, out var version);
         using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {Columns(connection, true)} FROM exchanges WHERE id=@id";
+        command.CommandText = $"SELECT {Columns(version, true)} FROM exchanges WHERE id=@id";
         DatabaseSource.AddParameter(command, "@id", id);
         using var reader = command.ExecuteReader();
         if (!reader.Read())
@@ -271,10 +299,10 @@ public static class HttpSpyStore
     public static long WriteHar(DatabaseSource source, string search, Stream output, CancellationToken cancellation,
         IProgress<long>? progress = null)
     {
-        using var connection = Open(source, cancellation);
+        using var connection = Open(source, cancellation, out var version);
         using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT {Columns(connection, true)} FROM exchanges
+            SELECT {Columns(version, true)} FROM exchanges
             WHERE state<>'encrypted' {SearchConditions(command, search)} ORDER BY started_us,id
             """;
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions
@@ -309,18 +337,25 @@ public static class HttpSpyStore
         return count;
     }
 
-    private static void WriteHeaders(Utf8JsonWriter writer, string headers)
+    private static void WritePair(Utf8JsonWriter writer, string name, string value)
     {
+        writer.WriteStartObject();
+        writer.WriteString("name", name);
+        writer.WriteString("value", value);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteHeaders(Utf8JsonWriter writer, string version, string headers)
+    {
+        writer.WriteString("httpVersion", version);
+        writer.WriteStartArray("cookies");
+        writer.WriteEndArray();
         writer.WriteStartArray("headers");
         foreach (var line in headers.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
         {
             var colon = line.IndexOf(':');
-            if (colon <= 0)
-                continue;
-            writer.WriteStartObject();
-            writer.WriteString("name", line[..colon]);
-            writer.WriteString("value", line[(colon + 1)..].Trim());
-            writer.WriteEndObject();
+            if (colon > 0)
+                WritePair(writer, line[..colon], line[(colon + 1)..].Trim());
         }
         writer.WriteEndArray();
     }
@@ -342,7 +377,7 @@ public static class HttpSpyStore
         var version = row.Version.Length > 0 ? row.Version : "HTTP/1.1";
         var duration = Math.Round(row.DurationMs, 3);
         writer.WriteStartObject();
-        writer.WriteString("startedDateTime", DateTimeOffset.FromUnixTimeMilliseconds(row.StartedUs / 1000).UtcDateTime
+        writer.WriteString("startedDateTime", DatabaseSource.FromUnixMicroseconds(row.StartedUs).UtcDateTime
             .ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture));
         writer.WriteNumber("time", duration);
 
@@ -350,26 +385,18 @@ public static class HttpSpyStore
         writer.WriteStartObject("request");
         writer.WriteString("method", row.Method);
         writer.WriteString("url", row.Url);
-        writer.WriteString("httpVersion", version);
-        writer.WriteStartArray("cookies");
-        writer.WriteEndArray();
-        WriteHeaders(writer, detail.RequestHeaders);
+        WriteHeaders(writer, version, detail.RequestHeaders);
         writer.WriteStartArray("queryString");
         var query = row.Target.IndexOf('?');
         foreach (var (name, value) in HttpPayload.Pairs(query < 0 ? "" : row.Target[(query + 1)..]))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("name", name);
-            writer.WriteString("value", value);
-            writer.WriteEndObject();
-        }
+            WritePair(writer, name, value);
         writer.WriteEndArray();
         if (detail.RequestBody.Length > 0)
         {
             writer.WriteStartObject("postData");
             writer.WriteString("mimeType", HttpMessageText.Header(detail.RequestHeaders, "Content-Type"));
-            WriteBody(writer, HttpMessageText.Decode(detail.RequestBody,
-                HttpMessageText.Header(detail.RequestHeaders, "Content-Encoding"), out _), "_encoding");
+            var request = HttpMessageText.Prepare(detail.RequestHeaders, detail.RequestBody);
+            WriteBody(writer, request.Bytes, "_encoding");
             writer.WriteEndObject();
         }
         writer.WriteNumber("headersSize", -1);
@@ -378,19 +405,14 @@ public static class HttpSpyStore
         writer.WriteStartObject("response");
         writer.WriteNumber("status", row.Status ?? 0);
         writer.WriteString("statusText", detail.Reason);
-        writer.WriteString("httpVersion", version);
-        writer.WriteStartArray("cookies");
-        writer.WriteEndArray();
-        WriteHeaders(writer, detail.ResponseHeaders);
-        var note = "";
-        var decoded = detail.ResponseBody.Length == 0 ? detail.ResponseBody : HttpMessageText.Decode(
-            detail.ResponseBody, HttpMessageText.Header(detail.ResponseHeaders, "Content-Encoding"), out note);
+        WriteHeaders(writer, version, detail.ResponseHeaders);
+        var (decoded, captured, note) = HttpMessageText.Prepare(detail.ResponseHeaders, detail.ResponseBody);
         writer.WriteStartObject("content");
         writer.WriteNumber("size", decoded.Length);
         writer.WriteString("mimeType", HttpMessageText.Header(detail.ResponseHeaders, "Content-Type"));
         if (decoded.Length > 0)
             WriteBody(writer, decoded, "encoding");
-        var partial = row.ResponseBytes > detail.ResponseBody.Length ? "Only part of the body was kept. " : "";
+        var partial = row.ResponseBytes > captured ? "Only part of the body was kept. " : "";
         if (note.Length + partial.Length > 0)
             writer.WriteString("comment", partial + note);
         writer.WriteEndObject();
@@ -512,12 +534,22 @@ public static class HttpMessageText
         contentType.Contains("javascript") || contentType.Contains("x-www-form-urlencoded") ||
         contentType.Contains("html") || LooksLikeText(decoded));
 
-    // The decoded body of a message when it is binary, such as a picture or a download; null for text and no body.
-    public static HttpBodyFile? BodyFile(string headers, byte[] body, long totalBytes, string target)
+    // Keep the wire length separate so partial-capture notices remain correct after decompression.
+    public sealed record DecodedBody(byte[] Bytes, int CapturedLength, string Note);
+
+    public static DecodedBody Prepare(string headers, byte[] body)
     {
-        if (body.Length == 0)
-            return null;
-        var decoded = Decode(body, Header(headers, "Content-Encoding"), out var note);
+        var note = "";
+        var bytes = body.Length == 0 ? body : Decode(body, Header(headers, "Content-Encoding"), out note);
+        return new(bytes, body.Length, note);
+    }
+
+    public static HttpBodyFile? BodyFile(string headers, byte[] body, long totalBytes, string target) =>
+        BodyFile(headers, Prepare(headers, body), totalBytes, target);
+
+    public static HttpBodyFile? BodyFile(string headers, DecodedBody body, long totalBytes, string target)
+    {
+        var decoded = body.Bytes;
         var type = Header(headers, "Content-Type").Split(';')[0].Trim().ToLowerInvariant();
         if (decoded.Length == 0 || IsReadable(type, decoded))
             return null;
@@ -535,20 +567,23 @@ public static class HttpMessageText
             '_' : character)).Trim(' ', '.');
         name = name.Length == 0 ? "body" : name[..Math.Min(name.Length, MaximumFileNameLength)];
         return new(decoded, type, picture || type.StartsWith("image/") && !type.Contains("svg"),
-            totalBytes > body.Length || note.Length > 0,
+            totalBytes > body.CapturedLength || body.Note.Length > 0,
             Path.GetExtension(name).Length == 0 ? name + "." + extension : name);
     }
 
     // The Base64, URL, SAML, and JWT views replace the body with what they decode from the whole message.
     public static string Render(string startLine, string headers, byte[] body, long totalBytes,
+        HttpPayloadView view = HttpPayloadView.Automatic) =>
+        Render(startLine, headers, Prepare(headers, body), totalBytes, view);
+
+    public static string Render(string startLine, string headers, DecodedBody body, long totalBytes,
         HttpPayloadView view = HttpPayloadView.Automatic)
     {
         var text = new StringBuilder(startLine).Append("\r\n").Append(headers).Append("\r\n");
         var derived = view is HttpPayloadView.Base64 or HttpPayloadView.UrlEncoded or HttpPayloadView.Saml or
             HttpPayloadView.Jwt;
         var contentType = Header(headers, "Content-Type").ToLowerInvariant();
-        var note = "";
-        var decoded = body.Length == 0 ? body : Decode(body, Header(headers, "Content-Encoding"), out note);
+        var (decoded, capturedLength, note) = body;
         var readable = IsReadable(contentType, decoded);
         var value = "";
         if (readable)
@@ -586,8 +621,8 @@ public static class HttpMessageText
             text.Append("\r\n\r\n").Append(found);
         if (note.Length > 0 && (decoded.Length > 0 || derived))
             text.Append("\r\n\r\n(").Append(note).Append(')');
-        if (totalBytes > body.Length && (body.Length > 0 || derived))
-            text.Append($"\r\n\r\n({totalBytes - body.Length:N0} more body bytes were not kept)");
+        if (totalBytes > capturedLength && (capturedLength > 0 || derived))
+            text.Append($"\r\n\r\n({totalBytes - capturedLength:N0} more body bytes were not kept)");
         return text.ToString();
     }
 

@@ -24,7 +24,7 @@ internal sealed class ImagePreviewDialog : Form
         MinimizeBox = MaximizeBox = false;
         ShowInTaskbar = false;
         Padding = new Padding(12);
-        picture.Image = image.Clone() as Image;
+        picture.Image = image;
         var close = new CommandButton
         {
             Text = "Close",
@@ -51,12 +51,5 @@ internal sealed class ImagePreviewDialog : Form
         if (picture.Image is { } image)
             picture.SizeMode = image.Width <= picture.ClientSize.Width && image.Height <= picture.ClientSize.Height ?
                 PictureBoxSizeMode.CenterImage : PictureBoxSizeMode.Zoom;
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            picture.Image?.Dispose();
-        base.Dispose(disposing);
     }
 }

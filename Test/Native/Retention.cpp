@@ -298,8 +298,10 @@ void httpStoreRecoveryCoverage()
     const auto directory = std::filesystem::temp_directory_path() /
         ("cipherazzi-http-retention-" + std::to_string(nowUs()));
     const auto path = directory / "capture.db";
+    Counters counters;
+    JournalWriter journal(":memory:", counters, "retention", "test", {});
     {
-        HttpSpyStore store(path, "retention", "test", 1, 0, {});
+        HttpSpyStore store(path, journal, "test", 1, 0, {});
         HttpExchange old;
         old.flowId = 1;
         old.startedUs = old.endedUs = nowUs() - 2 * 86400000000LL;
@@ -313,6 +315,11 @@ void httpStoreRecoveryCoverage()
         auto reader = openDb(path);
         auto* raw = reader.get();
         const auto revision = scalar(raw, "SELECT revision FROM store");
+
+        store.maintain(true);
+        require(scalar(raw, "SELECT count(*) FROM exchanges") == 2,
+            "A recent replay lost its historical messages");
+        Sqlite::execute(raw, "UPDATE sessions SET started_us=1");
 
         // A failed revision write must roll back the deletion, and leave the writer ready for another pass.
         require(sqlite3_exec(raw, "CREATE TRIGGER fail_revision BEFORE UPDATE ON store BEGIN "
@@ -338,12 +345,41 @@ void httpStoreRecoveryCoverage()
             "Decoded retention did not publish the retained messages and revision together");
     }
 
+    JournalWriter replacement(":memory:", counters, "other", "test", {});
+    const auto rejectReplacement = [&]
+    {
+        try { HttpSpyStore mismatched(path, replacement, "test", 0, 0, {}); }
+        catch (const std::runtime_error& error)
+        {
+            if (std::string_view(error.what()).find("journal") != std::string_view::npos)
+                return;
+            throw;
+        }
+        throw std::runtime_error("A different journal was allowed to append to the HTTP Spy store");
+    };
+    rejectReplacement();
+    {
+        auto reader = openDb(path);
+        Sqlite::execute(reader.get(), "ALTER TABLE store DROP COLUMN journal_id; PRAGMA user_version=2");
+    }
+    rejectReplacement();
+    require(scalar(openDb(path).get(), "PRAGMA user_version") == 2,
+        "A failed legacy identity check changed the store");
+    {
+        HttpSpyStore upgraded(path, journal, "test", 0, 0, {});
+        auto reader = openDb(path);
+        require(scalar(reader.get(), "PRAGMA user_version") == HttpSpySchemaVersion &&
+            scalar(reader.get(), "SELECT count(*) FROM exchanges") == 1,
+            "Upgrading a matching legacy store lost the retained message");
+    }
+    rejectReplacement();
+
     // Fresh private stores can reopen; protected file ACLs must not retain ordinary-user read grants.
     if (FileSecurity::administrator())
     {
         FileSecurity::requireAdministrativeOwner(path);
         FileSecurity::applyDacl(path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)");
-        HttpSpyStore reopened(path, "reopened", "test", 0, 0, {});
+        HttpSpyStore reopened(path, journal, "test", 0, 0, {});
         for (const auto suffix : {L"", L"-wal", L"-shm"})
         {
             auto file = path;
@@ -457,9 +493,18 @@ void retentionCoverage()
         Retention recent(database.get(), {.days=7, .bytes=0});
         recent.maintain(nowUs(), "active");
         require(scalar("SELECT count(*) FROM connections") == 1, "Retention pruned a recently closed connection");
-        execute("UPDATE connections SET ended_us=2 WHERE flow_id=1");
+        execute("CREATE TEMP TABLE replay AS SELECT * FROM connections;"
+            "UPDATE connections SET ended_us=2 WHERE flow_id=1");
         recent.maintain(nowUs(), "active");
         require(scalar("SELECT count(*) FROM connections") == 0, "Aged completed connections were not pruned");
+
+        // A replay's capture clock may run ahead of the machine that imported it.
+        execute("INSERT INTO connections SELECT * FROM replay;"
+            "UPDATE connections SET last_us=253402300799999999,ended_us=253402300799999999;"
+            "UPDATE capture_sessions SET stopped_us=1 WHERE id='active'");
+        Retention oversized(database.get(), {.days=0, .bytes=1});
+        oversized.maintain(nowUs(), "current");
+        require(scalar("SELECT count(*) FROM connections") == 0, "A completed replay escaped size retention");
     }
     std::filesystem::remove_all(directory);
 }

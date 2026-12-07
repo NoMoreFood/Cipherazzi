@@ -724,12 +724,18 @@ internal static class HttpSpyUi
             "A download name could escape the chosen folder.");
         Require(HttpMessageText.BodyFile(Header("application/octet-stream"), [0, 1, 2, 3], 4, "/blob")!.FileName ==
             "blob.bin", "A download without a name did not get an extension.");
-        using var decoded = HttpSpyView.DecodeImage(Logo());
+        using var decoded = HttpSpyView.DecodeImage(Logo(), out _);
         byte[] huge = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x4e,
             0x20, 0, 0, 0x4e, 0x20, 8, 2, 0, 0, 0];
-        Require(decoded?.Size == new Size(40, 30) && HttpSpyView.DecodeImage(huge) is null &&
-            HttpSpyView.DecodeImage([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]) is null,
+        Require(decoded?.Size == new Size(40, 30) && HttpSpyView.DecodeImage(huge, out _) is null &&
+            HttpSpyView.DecodeImage([0x89, 0x50, 0x4e, 0x47, 1, 2, 3], out _) is null,
             "A damaged or oversized picture was decoded.");
+        using var wide = new Bitmap(8192, 32);
+        using var encoded = new MemoryStream();
+        wide.Save(encoded, ImageFormat.Png);
+        using var preview = HttpSpyView.DecodeImage(encoded.ToArray(), out var original);
+        Require(original == wide.Size && preview?.Size == new Size(4096, 16),
+            "A wide image lost its original dimensions or exceeded the preview limit.");
         checks.Add("Binary bodies are classified, named safely, and pictures decode within limits");
     }
 

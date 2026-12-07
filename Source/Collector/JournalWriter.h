@@ -28,8 +28,8 @@ class EndpointCorrelation;
 class JournalWriter
 {
 public:
-    JournalWriter(const std::filesystem::path& path, Counters& counters, std::string source,
-        std::string processStatus, RetentionLimits retention);
+    JournalWriter(const std::filesystem::path& path, Counters& counters, const std::string& source,
+        const std::string& processStatus, RetentionLimits retention);
     ~JournalWriter();
     void commit(JournalBatch& batch, std::string_view status, bool final, std::stop_token draining);
     void maintain(bool final = false);
@@ -41,13 +41,16 @@ public:
 
 private:
     friend class EndpointCorrelation;
+    friend class HttpSpyStore;
     friend struct Tests::JournalAccess;
     CryptoSummary summarize(const Observation& observation);
-    void begin(std::stop_token draining);
+    void begin(const std::stop_token& draining);
     void write(const Observation& observation);
     void writeOwners(const Observation& observation);
     void heartbeat(std::string_view status, bool stopped);
     Sqlite::Database database_;
+    std::filesystem::path journalDirectory_;
+    bool checkWalSpace_{};
     Sqlite::Statement insert_, session_, owners_, certificates_, certificateLinks_, lifecycle_;
     Sqlite::Statement ownerQueries_[5], clearOwners_;
     static constexpr size_t OwnerBatchLimit = 256;

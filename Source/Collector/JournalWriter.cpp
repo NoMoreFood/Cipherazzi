@@ -14,6 +14,24 @@ namespace Cipherazzi
 void Sqlite::DatabaseCloser::operator()(sqlite3* value) const { sqlite3_close_v2(value); }
 void Sqlite::StatementCloser::operator()(sqlite3_stmt* value) const { sqlite3_finalize(value); }
 
+Sqlite::Database Sqlite::openWriter(const std::string& path, const char* error)
+{
+    sqlite3* database = nullptr;
+    const auto opened = sqlite3_open_v2(path.c_str(), &database,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+    Database writer(database);
+    if (opened != SQLITE_OK)
+        throw std::runtime_error(database ? sqlite3_errmsg(database) : error);
+    return writer;
+}
+
+void Sqlite::initializeEmpty(sqlite3* database, int pageSize, const char* error)
+{
+    if (scalar(database, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'") != 0)
+        throw std::runtime_error(error);
+    execute(database, ("PRAGMA page_size=" + std::to_string(pageSize) + "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
+}
+
 Sqlite::Statement Sqlite::prepare(sqlite3* database, const char* sql)
 {
     sqlite3_stmt* statement = nullptr;
@@ -61,8 +79,23 @@ void Sqlite::stepDone(sqlite3_stmt* statement)
         throw std::runtime_error(sqlite3_errmsg(sqlite3_db_handle(statement)));
 }
 
-void JournalWriter::begin(std::stop_token draining)
+void JournalWriter::begin(const std::stop_token& draining)
 {
+    // At low disk space, require readers to release an oversized log before allowing another batch.
+    constexpr uint64_t DiskReserveBytes = 256ULL * 1024 * 1024;
+    if (checkWalSpace_)
+    {
+        const auto disk = std::filesystem::space(journalDirectory_);
+        if (disk.available < std::min(DiskReserveBytes, disk.capacity / 10))
+        {
+            const auto result = sqlite3_wal_checkpoint_v2(database_.get(), "main", SQLITE_CHECKPOINT_TRUNCATE,
+                nullptr, nullptr);
+            if (result != SQLITE_OK)
+                throw std::runtime_error("Journal disk space is low and the write-ahead log cannot be reclaimed");
+            checkWalSpace_ = false;
+        }
+    }
+
     // The relay and the publisher also write the journal and can hold its lock for longer than the busy
     // timeout. The batch in hand is kept and the transaction retried; each attempt waits out that timeout.
     // Once a stop is requested the next refusal is final, so a writer that never lets go cannot hold up shutdown.
@@ -78,17 +111,13 @@ void JournalWriter::begin(std::stop_token draining)
     }
 }
 
-JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counters, std::string source,
-    std::string processStatus, RetentionLimits retention) : counters_(counters)
+JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counters, const std::string& source,
+    const std::string& processStatus, RetentionLimits retention) : counters_(counters)
 {
     // A single connection owns all writes; WAL permits concurrent viewer reads.
-    sqlite3* database = nullptr;
-    const auto pathString = utf8(path.wstring());
-    const auto opened = sqlite3_open_v2(pathString.c_str(), &database,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
-    database_.reset(database);
-    if (opened != SQLITE_OK)
-        throw std::runtime_error(database ? sqlite3_errmsg(database) : "Could not open database");
+    database_ = Sqlite::openWriter(utf8(path.wstring()), "Could not open database");
+    journalDirectory_ = std::filesystem::absolute(path).parent_path();
+    auto* database = database_.get();
     sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
 
     // Each observation write opens a cursor per index and builds records; keep them out of the process heap.
@@ -98,12 +127,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     const auto schemaVersion = Sqlite::scalar(database, "PRAGMA user_version");
     if (applicationId != 0 && applicationId != CollectorApplicationId)
         throw std::runtime_error("The selected database belongs to another application");
-    if (applicationId == 0)
-    {
-        if (Sqlite::scalar(database, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'") != 0)
-            throw std::runtime_error("The selected database is not an empty Cipherazzi database");
-    }
-    else if (schemaVersion != CollectorSchemaVersion)
+    if (applicationId != 0 && schemaVersion != CollectorSchemaVersion)
         throw std::runtime_error("Unsupported Cipherazzi database schema");
 
     // Keep handshake metadata within larger table pages and reclaim old captures incrementally.
@@ -111,13 +135,22 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     constexpr int JournalCacheSizeKilobytes = 16384;
     constexpr int JournalWalAutoCheckpointPages = 1000;
     if (applicationId == 0)
-        Sqlite::execute(database, ("PRAGMA page_size=" + std::to_string(JournalPageSizeBytes) +
-            "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
+        Sqlite::initializeEmpty(database, JournalPageSizeBytes,
+            "The selected database is not an empty Cipherazzi database");
 
     // Budget the page cache for metadata batches to reduce disk spills during each transaction.
     Sqlite::execute(database, ("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;"
-        "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-" + std::to_string(JournalCacheSizeKilobytes) +
-        "; PRAGMA wal_autocheckpoint=" + std::to_string(JournalWalAutoCheckpointPages) + ";").c_str());
+        "PRAGMA trusted_schema=OFF; PRAGMA cache_size=-" + std::to_string(JournalCacheSizeKilobytes)).c_str());
+
+    // Preserve SQLite's passive auto-checkpoint and track log growth without polling on ordinary commits.
+    sqlite3_wal_hook(database, [](void* context, sqlite3* db, const char* name, int frames)
+    {
+        auto& writer = *static_cast<JournalWriter*>(context);
+        writer.checkWalSpace_ = frames >= JournalWalAutoCheckpointPages;
+        if (writer.checkWalSpace_)
+            sqlite3_wal_checkpoint_v2(db, name, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
+        return SQLITE_OK;
+    }, this);
     Sqlite::execute(database, "BEGIN IMMEDIATE");
 
     // Indexed evidence fields have their own columns, so no index, upsert, or query parses crypto_json.
