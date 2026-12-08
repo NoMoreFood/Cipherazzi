@@ -16,7 +16,7 @@ internal static class Program
     private static int Run(string[] args, CancellationToken cancellation)
     {
         var destinations = new List<IEventDestination>();
-        var locks = new List<Mutex>();
+        var locks = new List<FileStream>();
         var workers = new List<Task>();
         using var shutdown = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; shutdown.Cancel(); };
@@ -52,34 +52,27 @@ internal static class Program
             if (options.WindowsEvents)
                 destinations.Add(new WindowsDestination(options.WindowsSource));
             var journals = new List<(Journal Journal, IEventDestination Destination)>();
+            var conflict = false;
             foreach (var destination in destinations)
             {
                 var journal = new Journal(options.Source, destination.Identity, policies, options.PolicyResults);
-                journal.Identify();
-                var mutex = new Mutex(false, journal.LockName);
-                var acquired = false;
-                try
+                var file = journal.TryLockDestination();
+                if (file is null)
                 {
-                    try { acquired = mutex.WaitOne(0); }
-                    catch (AbandonedMutexException) { acquired = true; }
-                    if (!acquired)
-                        throw new InvalidOperationException(
-                            "A publisher is already using this journal and destination.");
-                    locks.Add(mutex);
-                    if (options.Unregister)
-                    {
-                        journal.Unregister();
-                        Console.WriteLine("Unregistered destination: " + destination.Identity);
-                        continue;
-                    }
-                    journal.Register(options.StartNow);
-                    journals.Add((journal, destination));
+                    Console.Error.WriteLine("A publisher is already using this journal and destination: " +
+                        destination.Identity);
+                    conflict = true;
+                    continue;
                 }
-                finally
+                locks.Add(file);
+                if (options.Unregister)
                 {
-                    if (!acquired)
-                        mutex.Dispose();
+                    journal.Unregister();
+                    Console.WriteLine("Unregistered destination: " + destination.Identity);
+                    continue;
                 }
+                journal.Register(options.StartNow);
+                journals.Add((journal, destination));
             }
 
             // Independent workers keep an unavailable destination from blocking the other output.
@@ -89,7 +82,7 @@ internal static class Program
             foreach (var item in journals)
                 workers.Add(Task.Run(() => PublishAsync(item.Journal, item.Destination, options, shutdown.Token)));
             Task.WhenAll(workers).WaitAsync(shutdown.Token).GetAwaiter().GetResult();
-            return 0;
+            return conflict ? 1 : 0;
         }
         catch (OperationCanceledException) when (shutdown.IsCancellationRequested) { return 0; }
         catch (Exception error)
@@ -104,11 +97,8 @@ internal static class Program
             catch (AggregateException) { }
             foreach (var destination in destinations)
                 destination.Dispose();
-            foreach (var mutex in locks)
-            {
-                mutex.ReleaseMutex();
-                mutex.Dispose();
-            }
+            foreach (var file in locks)
+                file.Dispose();
         }
     }
 

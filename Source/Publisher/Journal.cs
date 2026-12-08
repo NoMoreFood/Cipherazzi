@@ -24,7 +24,6 @@ internal sealed class Journal(string path, string destination,
         Encoding.UTF8.GetBytes("publishing|" + destination)));
     public string DatabaseId { get; private set; } = "";
     public Position Cursor { get; private set; } = new(0, 0, "");
-    public string LockName => "Global\\Cipherazzi.Publisher." + DatabaseId + "." + target;
     public const int KindConnection = 1;
     public const int KindEndpoint = 2;
     public const int KindHealth = 3;
@@ -42,6 +41,17 @@ internal sealed class Journal(string path, string destination,
     private const int MaximumPolicyIssues = 16;
     private const int MaximumPolicyIssueLength = 256;
     private const int CompactedPolicyIssueLength = 64;
+
+    private static readonly string[] EvidenceFields =
+    [
+        "group_class", "group_status", "group_standardization", "signature", "signature_class", "dh_bits",
+        "handshake_signature", "dh_parameter_bits", "selected_group_id", "handshake_confirmation",
+        "transport", "quic", "dtls_version", "success", "peer_verified", "selected_alpn", "group_id",
+        "signature_scheme", "local_signature_scheme", "confirmation", "endpoint_confirmations",
+        EndpointSocketFields.LocalAddress, EndpointSocketFields.LocalPort, EndpointSocketFields.RemoteAddress,
+        EndpointSocketFields.RemotePort, "local", "remote", "role", "process_started_us", "handshake_started_us",
+        "operation_started_us", "algorithm", "mode", "key_bits", "correlation", "observation"
+    ];
 
     private SqliteConnection Open(bool write)
     {
@@ -61,11 +71,17 @@ internal sealed class Journal(string path, string destination,
         }
     }
 
+    private static SqliteCommand Command(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        return command;
+    }
+
     private long Validate(SqliteConnection connection, SqliteTransaction transaction)
     {
         // Bind validation to the same snapshot or writer lock that consumes data and advances retention.
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = Command(connection, transaction);
         command.CommandText = "PRAGMA application_id";
         if (Convert.ToInt64(command.ExecuteScalar()) != DatabaseSource.CollectorApplicationId)
             throw new InvalidDataException("Choose a journal created by the Cipherazzi collector.");
@@ -81,11 +97,23 @@ internal sealed class Journal(string path, string destination,
         return reader.GetInt64(2);
     }
 
-    public void Identify()
+    public FileStream? TryLockDestination()
     {
         using var connection = Open(false);
         using var transaction = connection.BeginTransaction(deferred: true);
         Validate(connection, transaction);
+
+        // Only journal writers can create destination locks. Windows releases the file on process exit.
+        var name = $"Cipherazzi.Publisher.{Guid.Parse(DatabaseId):N}.{target}.lock";
+        try
+        {
+            return new FileStream(Path.Combine(Path.GetDirectoryName(path)!, name), FileMode.CreateNew,
+                FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 80 or 183)
+        {
+            return null;
+        }
     }
 
     public void Register(bool startNow)
@@ -94,12 +122,9 @@ internal sealed class Journal(string path, string destination,
         using var connection = Open(true);
         using var transaction = connection.BeginTransaction();
         Validate(connection, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = Command(connection, transaction);
         command.CommandText = $"""
-            CREATE TABLE IF NOT EXISTS replication_consumers (
-                target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-                updated_us INTEGER NOT NULL) STRICT;
+            {Replication.CreateConsumersSql}
             CREATE TABLE IF NOT EXISTS publishing_cursors (
                 target_id TEXT PRIMARY KEY, database_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND {KindComplete}), event_key TEXT NOT NULL) STRICT;
@@ -112,8 +137,7 @@ internal sealed class Journal(string path, string destination,
             """;
         command.Parameters.AddWithValue("@target", target);
         command.Parameters.AddWithValue("@now", startNow);
-        command.Parameters.AddWithValue("@time",
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond);
+        command.Parameters.AddWithValue("@time", DatabaseSource.UtcNowUs);
         command.ExecuteNonQuery();
         command.CommandText =
             "SELECT database_id,revision,kind,event_key FROM publishing_cursors WHERE target_id=@target";
@@ -131,8 +155,7 @@ internal sealed class Journal(string path, string destination,
         using var connection = Open(true);
         using var transaction = connection.BeginTransaction();
         Validate(connection, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = Command(connection, transaction);
         command.CommandText = "SELECT count(*) FROM sqlite_schema WHERE name='publishing_cursors'";
         if (Convert.ToInt64(command.ExecuteScalar()) != 0)
         {
@@ -152,8 +175,7 @@ internal sealed class Journal(string path, string destination,
             _ => cancellation.IsCancellationRequested ? 1 : 0, null);
         using var transaction = connection.BeginTransaction(deferred: true);
         var available = Validate(connection, transaction);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = Command(connection, transaction);
         if (available < Cursor.Revision)
             throw new InvalidDataException("The source journal was rolled back; use a new journal.");
         if (available == Cursor.Revision && Cursor.Kind == KindComplete)
@@ -191,7 +213,8 @@ internal sealed class Journal(string path, string destination,
                 """)
         })
         {
-            if (((int)kinds & (1 << (kind - 1))) == 0 && !(evaluate && kind is KindConnection or KindEndpoint))
+            var emit = ((int)kinds & (1 << (kind - 1))) != 0;
+            if (!emit && !(evaluate && kind is KindConnection or KindEndpoint))
                 continue;
             cancellation.ThrowIfCancellationRequested();
             var computer = kind == KindHealth ? "c.computer_name" : "s.computer_name";
@@ -215,7 +238,13 @@ internal sealed class Journal(string path, string destination,
             while (reader.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
-                var value = Serialize(reader, kind);
+                var position = new Position(reader.GetInt64(0), kind, reader.GetString(1));
+                var timestamp = reader.GetInt64(2);
+                var host = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                // Policy-only consumers need the cursor and identity, but never send the snapshot.
+                var value = emit ? Serialize(reader, position, timestamp, host) :
+                    new PublishedEvent(position, host, timestamp, "", SeverityInformational, "", 0)
+                        { EmitSnapshot = false };
                 if (evaluate && kind is 1 or 2)
                 {
                     // Evaluate the same committed snapshot as the exported metadata before releasing the read.
@@ -228,7 +257,7 @@ internal sealed class Journal(string path, string destination,
                     if (flow is not null)
                         value = value with { Alerts = PolicyAlerts(value, flow) };
                 }
-                events.Add(value with { EmitSnapshot = ((int)kinds & (1 << (kind - 1))) != 0 });
+                events.Add(value);
             }
         }
         events.Sort((left, right) =>
@@ -253,8 +282,7 @@ internal sealed class Journal(string path, string destination,
         if (Validate(connection, transaction) < batch.SourceRevision)
             throw new InvalidDataException(
                 "The source journal changed during delivery; restart with the intended journal.");
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = Command(connection, transaction);
         command.CommandText = """
             UPDATE publishing_cursors SET revision=@revision,kind=@kind,event_key=@key
             WHERE target_id=@target AND revision=@previous AND kind=@previousKind AND event_key=@previousKey;
@@ -273,19 +301,16 @@ internal sealed class Journal(string path, string destination,
             WHERE target_id=@target;
             """;
         command.Parameters.AddWithValue("@ack", batch.Acknowledged);
-        command.Parameters.AddWithValue("@time",
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond);
+        command.Parameters.AddWithValue("@time", DatabaseSource.UtcNowUs);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidDataException("The destination's retention protection was removed.");
         transaction.Commit();
         Cursor = batch.Next;
     }
 
-    private PublishedEvent Serialize(SqliteDataReader reader, int kind)
+    private PublishedEvent Serialize(SqliteDataReader reader, Position position, long timestamp, string computer)
     {
-        var position = new Position(reader.GetInt64(0), kind, reader.GetString(1));
-        var timestamp = reader.GetInt64(2);
-        var computer = reader.IsDBNull(3) ? "" : reader.GetString(3);
+        var kind = position.Kind;
         var truncated = computer.Length > MaximumComputerLength;
         var payload = new Dictionary<string, object?>();
         for (var index = 4; index < reader.FieldCount; index++)
@@ -309,14 +334,7 @@ internal sealed class Journal(string path, string destination,
                     using var document = JsonDocument.Parse(metadata,
                         new JsonDocumentOptions { MaxDepth = DatabaseSource.MaximumJsonDepth });
                     var evidence = new Dictionary<string, JsonElement>();
-                    foreach (var name in new[]
-                    {
-                        "group_class", "group_status", "signature", "signature_class", "dh_bits", "transport",
-                        "quic", "dtls_version", "success", "peer_verified", "selected_alpn", "group_id",
-                        "signature_scheme", "local_signature_scheme", "confirmation", "endpoint_confirmations",
-                        "local", "remote", "role", "process_started_us", "handshake_started_us", "operation_started_us",
-                        "algorithm", "mode", "key_bits", "correlation", "observation"
-                    })
+                    foreach (var name in EvidenceFields)
                     {
                         if (!document.RootElement.TryGetProperty(name, out var value))
                             continue;

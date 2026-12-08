@@ -54,11 +54,17 @@ public static class Database
         return true;
     }
 
-    internal static DbCommand ReadCommand(this DbConnection connection, int timeoutSeconds,
-        DbTransaction? transaction = null)
+    internal static DbCommand CreateCommand(this DbConnection connection, DbTransaction? transaction)
     {
         var command = connection.CreateCommand();
         command.Transaction = transaction;
+        return command;
+    }
+
+    internal static DbCommand ReadCommand(this DbConnection connection, int timeoutSeconds,
+        DbTransaction? transaction = null)
+    {
+        var command = connection.CreateCommand(transaction);
         command.CommandTimeout = timeoutSeconds;
         return command;
     }

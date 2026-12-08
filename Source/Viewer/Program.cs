@@ -32,12 +32,9 @@ internal static class Program
             }
             if (smoke && positional.Count != (credentialFile is null ? 2 : 1))
                 throw new ArgumentException("UI verification requires a database and a separate output image path.");
-            var source = credentialFile is not null ? ConnectionCredentials.Load(credentialFile) :
+            var source = credentialFile is not null ? ConnectionCredentials.Load(credentialFile, provider) :
                 provider is not null ? throw new ArgumentException("Supply --connection-file for a server database.") :
                 positional.Count != 0 ? DatabaseSource.Sqlite(positional[0]) : null;
-            if (provider is not null && provider !=
-                (source?.Provider == DatabaseProvider.SqlServer ? "sqlserver" : "postgresql"))
-                throw new ArgumentException("The provider does not match the protected connection.");
             if (smoke)
             {
                 ExportFile.CheckTarget(positional[^1], source);

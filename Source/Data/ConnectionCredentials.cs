@@ -60,6 +60,15 @@ public static class ConnectionCredentials
             FileShare.None, FileBufferBytes, FileOptions.WriteThrough, protection));
     }
 
+    public static DatabaseSource Load(string path, string? provider)
+    {
+        var source = Load(path);
+        if (provider is not null &&
+            provider != (source.Provider == DatabaseProvider.SqlServer ? "sqlserver" : "postgresql"))
+            throw new ArgumentException("The provider does not match the protected connection.");
+        return source;
+    }
+
     public static DatabaseSource Load(string path)
     {
         try

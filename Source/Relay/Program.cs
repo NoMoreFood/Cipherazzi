@@ -60,9 +60,7 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
         }
         if (source is null || provider is null || credentialFile is null)
             throw new ArgumentException("Supply --source, --provider, and --connection-file. Use --help for details.");
-        var target = ConnectionCredentials.Load(credentialFile);
-        if (provider != (target.Provider == DatabaseProvider.SqlServer ? "sqlserver" : "postgresql"))
-            throw new ArgumentException("The provider does not match the protected connection.");
+        var target = ConnectionCredentials.Load(credentialFile, provider);
         var initialized = false;
         var retry = false;
         long transferred = 0;

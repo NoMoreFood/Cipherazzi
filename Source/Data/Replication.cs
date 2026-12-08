@@ -11,6 +11,12 @@ namespace Cipherazzi.Data;
 
 public static class Replication
 {
+    public const string CreateConsumersSql = """
+        CREATE TABLE IF NOT EXISTS replication_consumers (
+            target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
+            updated_us INTEGER NOT NULL) STRICT;
+        """;
+
     private const int TempCacheKilobytes = 4096;
     private const int RevisionsPerSnapshot = 4;
     private const int BulkBatchSize = 1024;
@@ -21,15 +27,39 @@ public static class Replication
     private static async Task AcknowledgeAsync(string path, DatabaseSource target, long? revision,
         CancellationToken cancellation, string? databaseId = null, long minimumRevision = 0)
     {
-        // Credentials are excluded: rotation must not create another permanently stalled consumer.
-        var identity = target.Provider switch
+        // A competing snapshot can outlast SQLite's short busy timeout on a rollback journal.
+        for (var attempt = 1; ; ++attempt)
         {
-            DatabaseProvider.SqlServer => new SqlConnectionStringBuilder(target.ConnectionString) is var sql ?
-                $"sqlserver|{sql.DataSource.ToLowerInvariant()}|{sql.InitialCatalog}" : "",
-            DatabaseProvider.PostgreSql => new NpgsqlConnectionStringBuilder(target.ConnectionString) is var pg ?
-                $"postgresql|{(pg.Host ?? "").ToLowerInvariant()}|{pg.Port}|{pg.Database}" : "",
-            _ => throw new ArgumentException("Replication requires SQL Server or PostgreSQL.")
-        };
+            try
+            {
+                await WriteAcknowledgmentAsync(path, target, revision, cancellation, databaseId, minimumRevision);
+                return;
+            }
+            catch (SqliteException error) when (error.SqliteErrorCode == SQLitePCL.raw.SQLITE_BUSY && attempt < 4)
+            {
+                // Release the transaction between attempts so the collector can continue writing.
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellation);
+            }
+        }
+    }
+
+    private static async Task WriteAcknowledgmentAsync(string path, DatabaseSource target, long? revision,
+        CancellationToken cancellation, string? databaseId, long minimumRevision)
+    {
+        // Credentials are excluded: rotation must not create another permanently stalled consumer.
+        string identity;
+        if (target.Provider == DatabaseProvider.SqlServer)
+        {
+            var sql = new SqlConnectionStringBuilder(target.ConnectionString);
+            identity = $"sqlserver|{sql.DataSource.ToLowerInvariant()}|{sql.InitialCatalog}";
+        }
+        else if (target.Provider == DatabaseProvider.PostgreSql)
+        {
+            var pg = new NpgsqlConnectionStringBuilder(target.ConnectionString);
+            identity = $"postgresql|{(pg.Host ?? "").ToLowerInvariant()}|{pg.Port}|{pg.Database}";
+        }
+        else
+            throw new ArgumentException("Replication requires SQL Server or PostgreSQL.");
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
         var source = DatabaseSource.Sqlite(path, write: true);
         using var connection = (SqliteConnection)await source.OpenConnectionAsync(cancellation);
@@ -69,19 +99,17 @@ public static class Replication
         }
 
         // A restore can replace or roll back the source; protect its pending history before failing.
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS replication_consumers (
-                target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-                updated_us INTEGER NOT NULL) STRICT;
+        command.CommandText = $"""
+            {CreateConsumersSql}
             INSERT INTO replication_consumers VALUES(@target,@revision,@time)
             ON CONFLICT(target_id) DO UPDATE SET
                 acknowledged_revision=excluded.acknowledged_revision,
-                updated_us=excluded.updated_us;
+                updated_us=excluded.updated_us
+            WHERE replication_consumers.acknowledged_revision<>excluded.acknowledged_revision;
             """;
         command.Parameters.AddWithValue("@target", id);
         command.Parameters.AddWithValue("@revision", changed ? 0L : revision ?? 0);
-        command.Parameters.AddWithValue("@time",
-            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond);
+        command.Parameters.AddWithValue("@time", DatabaseSource.UtcNowUs);
         await command.ExecuteNonQueryAsync(cancellation);
         transaction.Commit();
         if (changed)
@@ -140,8 +168,7 @@ public static class Replication
             await settings.ExecuteNonQueryAsync(cancellation);
         }
         using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellation);
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = connection.CreateCommand(transaction);
         command.CommandText = sqlServer ?
             "IF SCHEMA_ID('cipherazzi') IS NULL EXEC('CREATE SCHEMA cipherazzi');" :
             "CREATE SCHEMA IF NOT EXISTS cipherazzi;";
@@ -191,6 +218,14 @@ public static class Replication
         if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellation)) != DatabaseSource.CollectorSchemaVersion)
             throw new InvalidDataException("The destination schema is not supported.");
 
+        // Give each destination journal a stable identity independent of its server address and catalog name.
+        command.CommandText = sqlServer ?
+            "IF COL_LENGTH('cipherazzi.metadata','database_id') IS NULL " +
+            "ALTER TABLE cipherazzi.metadata ADD database_id uniqueidentifier NOT NULL DEFAULT NEWID()" :
+            "ALTER TABLE cipherazzi.metadata ADD COLUMN IF NOT EXISTS " +
+            "database_id uuid NOT NULL DEFAULT gen_random_uuid()";
+        await command.ExecuteNonQueryAsync(cancellation);
+
         // Index journal paging, change tracking, certificate discovery, and collector health.
         foreach (var (table, name, columns) in new[]
         {
@@ -218,8 +253,7 @@ public static class Replication
     private static async Task<long> CursorAsync(DbConnection connection, DbTransaction? transaction,
         string databaseId, CancellationToken cancellation)
     {
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = connection.CreateCommand(transaction);
         command.CommandText = "SELECT revision FROM cipherazzi.replication_sources WHERE source_id=@source";
         DatabaseSource.AddParameter(command, "@source", databaseId);
         return Convert.ToInt64(await command.ExecuteScalarAsync(cancellation));
@@ -245,12 +279,9 @@ public static class Replication
         }
         using var destination = await target.OpenConnectionAsync(cancellation);
         var cursor = await CursorAsync(destination, null, databaseId, cancellation);
-        if (cursor > available)
-        {
-            await RegisterAsync(path, target, cancellation);
-            throw new InvalidDataException("The source journal was rolled back. Use a new capture journal.");
-        }
-        await AcknowledgeAsync(path, target, cursor, cancellation, databaseId, available);
+        // Another relay may have advanced the destination while we connected. Verify the higher
+        // revision against the current journal before declaring a rollback or releasing retention.
+        await AcknowledgeAsync(path, target, cursor, cancellation, databaseId, Math.Max(available, cursor));
 
         // Stage snapshots in file-backed temporary storage before network writes, keeping managed memory bounded.
         using (var temporary = source.CreateCommand())
@@ -302,30 +333,26 @@ public static class Replication
         var linkScope = $"(run_id,flow_id) IN (SELECT run_id,flow_id FROM connections WHERE {connectionScope})";
         var endpointLinkScope = $"event_id IN (SELECT id FROM endpoint_events WHERE {changed})";
 
+        StagedTable Stage(string name, string[] columns, string condition) =>
+            StageTable(source, read, name, columns, condition, cursor, upper, cancellation);
+
         // A coalesced parent may have a newer revision than its links; publish their complete dependency closure.
-        var connections = StageTable(source, read, "connections", ConnectionColumns,
-            connectionScope, cursor, upper, cancellation);
-        var sessions = StageTable(source, read, "capture_sessions", SessionColumns,
-            "(change_revision>@after AND change_revision<=@upper) OR id IN " +
+        var connections = Stage("connections", ConnectionColumns, connectionScope);
+        var sessions = Stage("capture_sessions", SessionColumns,
+            $"({changed}) OR id IN " +
             $"(SELECT run_id FROM connections WHERE {connectionScope} " +
-            "UNION SELECT run_id FROM endpoint_events WHERE change_revision>@after AND change_revision<=@upper)",
-            cursor, upper, cancellation);
-        var certificates = StageTable(source, read, "certificates", CertificateColumns,
+            $"UNION SELECT run_id FROM endpoint_events WHERE {changed})");
+        var certificates = Stage("certificates", CertificateColumns,
             $"({changed}) OR sha256 IN (SELECT sha256 FROM connection_certificates WHERE {linkScope}) OR " +
-                $"sha256 IN (SELECT sha256 FROM endpoint_certificates WHERE {endpointLinkScope})",
-            cursor, upper, cancellation);
-        var links = StageTable(source, read, "connection_certificates", CertificateLinkColumns,
-            linkScope, cursor, upper, cancellation);
-        var events = StageTable(source, read, "endpoint_events", EventColumns,
-            "change_revision>@after AND change_revision<=@upper", cursor, upper, cancellation);
-        var endpointLinks = StageTable(source, read, "endpoint_certificates", EndpointCertificateColumns,
-            endpointLinkScope, cursor, upper, cancellation);
+                $"sha256 IN (SELECT sha256 FROM endpoint_certificates WHERE {endpointLinkScope})");
+        var links = Stage("connection_certificates", CertificateLinkColumns, linkScope);
+        var events = Stage("endpoint_events", EventColumns, changed);
+        var endpointLinks = Stage("endpoint_certificates", EndpointCertificateColumns, endpointLinkScope);
         read.Commit();
 
         // One row lock establishes commit order for every source and the viewer's durable cursor.
         using var write = await destination.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellation);
-        using var command = destination.CreateCommand();
-        command.Transaction = write;
+        using var command = destination.CreateCommand(write);
         command.CommandText = "UPDATE cipherazzi.metadata SET revision=revision+1 WHERE id=1";
         await command.ExecuteNonQueryAsync(cancellation);
         if (await CursorAsync(destination, write, databaseId, cancellation) != cursor)
@@ -335,19 +362,17 @@ public static class Replication
         }
         command.CommandText = "SELECT revision FROM cipherazzi.metadata WHERE id=1";
         var revision = Convert.ToInt64(await command.ExecuteScalarAsync(cancellation));
-        await WriteTableAsync(source, destination, write, target.Provider, "capture_sessions", sessions,
-            SessionColumns, ["id"], revision, cancellation);
-        await WriteTableAsync(source, destination, write, target.Provider, "connections", connections,
-            ConnectionColumns, ["run_id", "flow_id"], revision, cancellation);
-        await WriteTableAsync(source, destination, write, target.Provider, "certificates", certificates,
-            CertificateColumns, ["sha256"], revision, cancellation);
-        await WriteTableAsync(source, destination, write, target.Provider, "endpoint_events", events,
-            EventColumns, ["id"], revision, cancellation);
-        await WriteTableAsync(source, destination, write, target.Provider, "connection_certificates", links,
-            CertificateLinkColumns, ["run_id", "flow_id", "role", "chain_index"], revision, cancellation);
-        await WriteTableAsync(source, destination, write, target.Provider, "endpoint_certificates", endpointLinks,
-            EndpointCertificateColumns, EndpointCertificateColumns, revision, cancellation);
-        if (connections > 0 || certificates > 0 || events > 0 || links > 0 || endpointLinks > 0)
+        Task PublishAsync(StagedTable table, string[] keys) =>
+            WriteTableAsync(source, destination, write, target.Provider, table, keys, revision, cancellation);
+
+        await PublishAsync(sessions, ["id"]);
+        await PublishAsync(connections, ["run_id", "flow_id"]);
+        await PublishAsync(certificates, ["sha256"]);
+        await PublishAsync(events, ["id"]);
+        await PublishAsync(links, ["run_id", "flow_id", "role", "chain_index"]);
+        await PublishAsync(endpointLinks, EndpointCertificateColumns);
+        if (connections.Count > 0 || certificates.Count > 0 || events.Count > 0 ||
+            links.Count > 0 || endpointLinks.Count > 0)
         {
             command.CommandText = "UPDATE cipherazzi.metadata SET observation_revision=revision WHERE id=1";
             await command.ExecuteNonQueryAsync(cancellation);
@@ -366,10 +391,12 @@ public static class Replication
 
         // A lost acknowledgement retains extra local data; it can never authorize deletion before commit.
         await AcknowledgeAsync(path, target, upper, cancellation, databaseId, available);
-        return (upper, connections, upper < available);
+        return (upper, connections.Count, upper < available);
     }
 
-    private static int StageTable(SqliteConnection source, SqliteTransaction transaction, string name,
+    private sealed record StagedTable(string Name, int Count, string[] Columns);
+
+    private static StagedTable StageTable(SqliteConnection source, SqliteTransaction transaction, string name,
         string[] columns, string condition, long after, long upper, CancellationToken cancellation)
     {
         // Copy one committed snapshot without decoding and retaining every row in managed memory.
@@ -382,20 +409,20 @@ public static class Replication
         command.CommandText = $"INSERT INTO temp.relay_{name} SELECT {names} FROM main.{name} WHERE {condition}";
         command.Parameters.AddWithValue("@after", after);
         command.Parameters.AddWithValue("@upper", upper);
-        return command.ExecuteNonQuery();
+        return new(name, command.ExecuteNonQuery(), columns);
     }
 
     private static async Task WriteTableAsync(SqliteConnection source, DbConnection connection,
-        DbTransaction transaction, DatabaseProvider provider, string name, int count, string[] columns, string[] keys,
+        DbTransaction transaction, DatabaseProvider provider, StagedTable table, string[] keys,
         long revision, CancellationToken cancellation)
     {
+        var (name, count, columns) = table;
         if (count == 0)
             return;
         var names = string.Join(',', columns);
         var sqlServer = provider == DatabaseProvider.SqlServer;
         var stage = sqlServer ? "#" + name : "stage_" + name;
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
+        using var command = connection.CreateCommand(transaction);
         command.CommandText = sqlServer ?
             $"SELECT TOP (0) {names} INTO {stage} FROM cipherazzi.{name};" :
             $"CREATE TEMP TABLE {stage} ON COMMIT DROP AS SELECT {names} " +

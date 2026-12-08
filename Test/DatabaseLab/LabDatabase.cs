@@ -11,6 +11,13 @@ internal static class LabDatabase
             throw new InvalidOperationException(message);
     }
 
+    // Compare the replicated values independently of server row IDs, revisions, and local query indexes.
+    public static int[] ReplicatedFields(DbDataReader reader, string table) => Enumerable.Range(0, reader.FieldCount)
+        .Where(index => reader.GetName(index) != "change_revision" && (table != "connections" ||
+            reader.GetName(index) is not ("id" or "crypto_profile" or "transport" or "group_class" or
+                "handshake_confirmation" or "http_host" or "http_hosts" or "ownership_until_us" or "loopback")))
+        .OrderBy(reader.GetName, StringComparer.Ordinal).ToArray();
+
     private static (DbConnectionStringBuilder Builder, string Key) Catalog(DatabaseSource target) =>
         target.Provider == DatabaseProvider.SqlServer ?
             (new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(target.ConnectionString), "Initial Catalog") :
@@ -43,6 +50,13 @@ internal static class LabDatabase
         var name = builder[key].ToString()!;
         if (!name.StartsWith("Cipherazzi", StringComparison.Ordinal))
             throw new InvalidOperationException("Unexpected test database name.");
+
+        // A later database with the same name needs fresh physical connections.
+        using var pool = database.CreateConnection();
+        if (pool is Microsoft.Data.SqlClient.SqlConnection sql)
+            Microsoft.Data.SqlClient.SqlConnection.ClearPool(sql);
+        else if (pool is Npgsql.NpgsqlConnection postgres)
+            Npgsql.NpgsqlConnection.ClearPool(postgres);
         Administer(database, builder, key, database.Provider == DatabaseProvider.SqlServer ?
             $"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}]" :
             $"DROP DATABASE \"{name}\" WITH (FORCE)");
