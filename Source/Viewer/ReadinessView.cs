@@ -285,7 +285,7 @@ internal sealed class ReadinessView : JournalView
                 row.Peer, row.Transport, row.Total, Share(row.PqKeys),
                 Share(row.PqAuth), Share(row.Complete), Share(row.UnknownKeys),
                     Share(row.UnknownAuth), row.ClassicalKeys,
-                Share(row.Count("Presented server-chain signatures", "Post-quantum")));
+                Share(row.Count(ReadinessRow.ChainSignatures, "Post-quantum")));
             grid.Rows[index].Tag = row;
             if (row.Key == selected)
                 grid.CurrentCell = FirstVisibleCell(grid.Rows[index]);

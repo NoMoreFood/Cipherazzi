@@ -3,6 +3,10 @@ using System.Text.Json;
 
 namespace Cipherazzi.Data;
 
+using EvidenceKey = (string Json, string Certificates, string Exchange, string Authentication, int Tls, bool Ech);
+using ProfileKey = (string Computer, string Client, string ClientPath, string Server, string ServerPath, string Peer,
+    int Port, FlowEvidence Evidence);
+
 public sealed record CertificateEvidence(string Role, string KeyOid, string SignatureOid,
     string KeyClass, string SignatureClass);
 
@@ -181,9 +185,12 @@ public sealed record FlowEvidence
             MissingEvidence.Add("Negotiation history reached its inspection limit");
         if (EchOffered)
             MissingEvidence.Add("ECH may conceal the actual server name");
-        CountKeys = ["Key establishment: " + KeyClass, "Server authentication: " + ServerAuth,
-            "Client authentication: " + ClientAuth, "Presented server-chain signatures: " + ChainSignatures,
-            "Presented server certificate keys: " + CertificateKeys, "Completion: " + Completion,
+        CountKeys = [ReadinessRow.KeyEstablishment + ": " + KeyClass,
+            ReadinessRow.ServerAuth + ": " + ServerAuth,
+            "Client authentication: " + ClientAuth,
+            ReadinessRow.ChainSignatures + ": " + ChainSignatures,
+            "Presented server certificate keys: " + CertificateKeys,
+            ReadinessRow.Completion + ": " + Completion,
             "Peer verification: " + PeerVerification, "Group standardization: " +
                 (GroupStatus.Length == 0 ? "Not recorded" : GroupStatus),
             "Evidence source: " + EvidenceSource,
@@ -236,6 +243,11 @@ public sealed record FlowEvidence
 
 public sealed class ReadinessRow
 {
+    internal const string KeyEstablishment = "Key establishment";
+    internal const string ServerAuth = "Server authentication";
+    internal const string Completion = "Completion";
+    public const string ChainSignatures = "Presented server-chain signatures";
+
     public string Key { get; set; } = "";
     public string Computer { get; set; } = "";
     public string Application { get; set; } = "";
@@ -253,16 +265,16 @@ public sealed class ReadinessRow
         var key = category + ": " + value;
         Counts[key] = Counts.GetValueOrDefault(key) + count;
     }
-    public long PqKeys => Count("Key establishment",
-        "Hybrid post-quantum") + Count("Key establishment", "Post-quantum");
-    public long ClassicalKeys => Count("Key establishment", "Classical");
+    public long PqKeys => Count(KeyEstablishment,
+        "Hybrid post-quantum") + Count(KeyEstablishment, "Post-quantum");
+    public long ClassicalKeys => Count(KeyEstablishment, "Classical");
     public long UnknownKeys => Total - PqKeys - ClassicalKeys;
-    public long PqAuth => Count("Server authentication", "Post-quantum");
-    public long ClassicalAuth => Count("Server authentication",
-        "Classical") + Count("Server authentication", "Mixed classical/PQ");
+    public long PqAuth => Count(ServerAuth, "Post-quantum");
+    public long ClassicalAuth => Count(ServerAuth,
+        "Classical") + Count(ServerAuth, "Mixed classical/PQ");
     public long UnknownAuth => Total - PqAuth - ClassicalAuth;
-    public long Complete => Count("Completion", "Completed");
-    public long Failures => Count("Completion", "Failed");
+    public long Complete => Count(Completion, "Completed");
+    public long Failures => Count(Completion, "Failed");
 }
 
 public sealed class PolicySummary
@@ -559,10 +571,8 @@ public static class PqcInsights
         var readTls = includeReadiness || compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Tls);
         var summaries = compiled.Select(policy => new PolicySummary { Name = policy.Policy.Name }).ToList();
         var assets = new Dictionary<string, ReadinessRow>(StringComparer.OrdinalIgnoreCase);
-        var evidenceCache = new Dictionary<(string Json, string Certificates,
-            string Exchange, string Authentication, int Tls, bool Ech), FlowEvidence>();
-        var profiles = new Dictionary<(string Computer, string Client, string ClientPath, string Server,
-            string ServerPath, string Peer, int Port, FlowEvidence Evidence), Assessment>();
+        var evidenceCache = new Dictionary<EvidenceKey, FlowEvidence>();
+        var profiles = new Dictionary<ProfileKey, Assessment>();
         var rules = new HashSet<string>(StringComparer.Ordinal);
         var policyObservations = 0L;
         var firstPolicyUs = long.MaxValue;
@@ -582,24 +592,19 @@ public static class PqcInsights
             var flow = profile.Flow with { FirstUs = profile.FirstUs };
             var observations = profile.Count;
             var lastUs = profile.LastUs;
-            var application = dimension == "Server application" ?
-                (flow.ServerPath.Length > 0 ? flow.ServerPath : flow.ServerProcess) :
-                (flow.ClientPath.Length > 0 ? flow.ClientPath : flow.ClientProcess);
-            if (application.Length == 0 && dimension == "Client application")
-                application = flow.EndpointPath.Length > 0 ? flow.EndpointPath : flow.EndpointProcess;
-            var peer = flow.ServerName + (profile.Port > 0 ? ":" + profile.Port : "");
-            var attributed = dimension == "Server application" ? flow.ServerProcess.Length > 0 ||
-                flow.ServerPath.Length > 0 :
-                flow.ClientProcess.Length > 0 || flow.ClientPath.Length > 0;
-            if (dimension is "Collector computer" or "Server name")
-                attributed = flow.ClientProcess.Length > 0 || flow.ClientPath.Length > 0 ||
-                    flow.ServerProcess.Length > 0 || flow.ServerPath.Length > 0;
-            if (flow.EndpointProcess.Length > 0 || flow.EndpointPath.Length > 0)
-                attributed = true;
-            if (dimension == "Collector computer")
-                application = peer = "";
-            else if (dimension == "Server name")
+            var client = flow.ClientPath.Length > 0 ? flow.ClientPath : flow.ClientProcess;
+            var server = flow.ServerPath.Length > 0 ? flow.ServerPath : flow.ServerProcess;
+            var endpoint = flow.EndpointPath.Length > 0 ? flow.EndpointPath : flow.EndpointProcess;
+            var byApplication = dimension is "Client application" or "Server application";
+            var application = dimension == "Server application" ? server : client;
+            var attributed = endpoint.Length > 0 || (byApplication ? application.Length > 0 :
+                client.Length > 0 || server.Length > 0);
+            if (!byApplication)
                 application = "";
+            else if (dimension == "Client application" && application.Length == 0)
+                application = endpoint;
+            var peer = dimension == "Collector computer" ? "" :
+                flow.ServerName + (profile.Port > 0 ? ":" + profile.Port : "");
             var key = string.Join('\u001f', flow.Computer, application, peer, flow.Transport);
             ReadinessRow? asset = null;
             if (includeReadiness && flow.Protocol is ("TLS" or "DTLS"))
@@ -615,7 +620,7 @@ public static class PqcInsights
                     {
                         Key = key,
                         Computer = flow.Computer,
-                        Application = application.Length == 0 && dimension.EndsWith("application") ?
+                        Application = application.Length == 0 && byApplication ?
                             "Unattributed" : application,
                         Peer = peer,
                         ServerName = dimension == "Collector computer" ? "" : flow.ServerName,
@@ -630,7 +635,7 @@ public static class PqcInsights
                     asset.Counts[countKey] = asset.Counts.GetValueOrDefault(countKey) + observations;
                 asset.Add("Process attribution", attributed ? "Attributed" : "Unattributed", observations);
             }
-            var statuses = new HashSet<string>();
+            string? worstStatus = null;
             for (var index = 0; index < compiled.Length; ++index)
             {
                 if (!compiled[index].Policy.Applies(flow))
@@ -640,36 +645,37 @@ public static class PqcInsights
                 {
                     if (policyResults.Count >= MaximumPolicyResultCache)
                         policyResults.Clear();
-                    result = compiled[index].Evaluate(flow)!;
+                    result = compiled[index].EvaluateApplicable(flow);
                     policyResults.Add(policyKey, result);
                 }
                 var summary = summaries[index];
                 summary.Applicable += observations;
-                if (result.Status == "Pass")
+                if (result.Status == PolicyResult.Pass)
                     summary.Pass += observations;
-                else if (result.Status == "Violation")
+                else if (result.Status == PolicyResult.Violation)
                     summary.Violations += observations;
                 else
                     summary.Insufficient += observations;
-                statuses.Add(result.Status);
+
+                // A violation takes precedence over missing evidence, which takes precedence over a pass.
+                if (worstStatus is null or PolicyResult.Pass || result.Status == PolicyResult.Violation)
+                    worstStatus = result.Status;
                 foreach (var issue in result.Issues)
                 {
                     var issueKey = issue.Status + ": " + issue.Message;
                     summary.Issues[issueKey] = summary.Issues.GetValueOrDefault(issueKey) + observations;
                 }
-                if (result.Status != "Pass" && summary.Examples.Count < MaximumPolicyExamples)
+                if (result.Status != PolicyResult.Pass && summary.Examples.Count < MaximumPolicyExamples)
                     summary.Examples.Add(new(flow.Id, flow.Computer, application, peer, result.Status,
                         string.Join("; ", result.Issues.Select(issue => issue.Message)), flow.EndpointEventId,
                             flow.ServerName));
             }
-            if (statuses.Count > 0)
+            if (worstStatus is not null)
             {
                 policyObservations += observations;
                 firstPolicyUs = Math.Min(firstPolicyUs, flow.FirstUs);
             }
-            asset?.Add("Policy results", statuses.Contains("Violation") ? "Violation" :
-                statuses.Contains("Insufficient evidence") ? "Insufficient evidence" :
-                statuses.Contains("Pass") ? "Pass" : "No applicable policy", observations);
+            asset?.Add("Policy results", worstStatus ?? "No applicable policy", observations);
         }
         void FlushProfiles()
         {
@@ -746,14 +752,12 @@ public static class PqcInsights
                 {
                     cancellation.ThrowIfCancellationRequested();
                     string Text(int ordinal) => reader.IsDBNull(ordinal) ? "" : reader.GetString(ordinal);
-                    var json = Text(14);
-                    var evidenceKey = (json,
-                        Text(15), Text(12), Text(13), reader.IsDBNull(10) ? 0 : Convert.ToInt32(reader[10]),
-                        Convert.ToInt32(reader[16]) != 0);
+                    EvidenceKey evidenceKey = (Text(14), Text(15), Text(12), Text(13),
+                        reader.IsDBNull(10) ? 0 : Convert.ToInt32(reader[10]), Convert.ToInt32(reader[16]) != 0);
                     if (!evidenceCache.TryGetValue(evidenceKey, out var evidence))
                     {
-                        var bytes = 2L * (json.Length + (long)evidenceKey.Item2.Length +
-                            evidenceKey.Item3.Length + evidenceKey.Item4.Length);
+                        var bytes = 2L * (evidenceKey.Json.Length + (long)evidenceKey.Certificates.Length +
+                            evidenceKey.Exchange.Length + evidenceKey.Authentication.Length);
                         if (evidenceCache.Count >= MaximumEvidenceCache ||
                             !local && evidenceBytes + bytes > MaximumEvidenceCacheBytes)
                         {
@@ -764,17 +768,17 @@ public static class PqcInsights
                         }
                         try
                         {
-                            evidence = new FlowEvidence { Tls = evidenceKey.Item5, EchOffered = evidenceKey.Item6 }
-                                .Decode(evidenceKey.Item1, evidenceKey.Item2, evidenceKey.Item3, evidenceKey.Item4,
-                                    compact: true);
+                            evidence = new FlowEvidence { Tls = evidenceKey.Tls, EchOffered = evidenceKey.Ech }
+                                .Decode(evidenceKey.Json, evidenceKey.Certificates, evidenceKey.Exchange,
+                                    evidenceKey.Authentication, compact: true);
                         }
                         catch (Exception error) when (error is JsonException or InvalidOperationException or
                             FormatException or OverflowException)
                         {
                             evidence = new FlowEvidence
                             {
-                                Tls = evidenceKey.Item5,
-                                EchOffered = evidenceKey.Item6,
+                                Tls = evidenceKey.Tls,
+                                EchOffered = evidenceKey.Ech,
                                 EvidenceError = "Recorded cryptographic evidence could not be read"
                             }.Decode("{}", "", "", "");
                         }
@@ -785,7 +789,7 @@ public static class PqcInsights
                         }
                     }
                     var sni = Text(7);
-                    var key = (Text(2), Text(3), Text(4), Text(5), Text(6),
+                    ProfileKey key = (Text(2), Text(3), Text(4), Text(5), Text(6),
                         sni.Length > 0 ? sni : Text(8), Convert.ToInt32(reader[9]), evidence);
                     if (!profiles.TryGetValue(key, out var profile))
                     {
@@ -794,14 +798,14 @@ public static class PqcInsights
                         profile = new Assessment(evidence with
                         {
                             Id = Convert.ToInt64(reader[0]),
-                            Computer = key.Item1,
-                            ClientProcess = key.Item2,
-                            ClientPath = key.Item3,
-                            ServerProcess = key.Item4,
-                            ServerPath = key.Item5,
-                            ServerName = key.Item6,
+                            Computer = key.Computer,
+                            ClientProcess = key.Client,
+                            ClientPath = key.ClientPath,
+                            ServerProcess = key.Server,
+                            ServerPath = key.ServerPath,
+                            ServerName = key.Peer,
                             GroupName = Text(11)
-                        }, evidence, key.Item7);
+                        }, key.Evidence, key.Port);
                         profiles.Add(key, profile);
                     }
                     profile.Count += Convert.ToInt64(reader[17]);

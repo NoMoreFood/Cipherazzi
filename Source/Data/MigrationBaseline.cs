@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 
 namespace Cipherazzi.Data;
@@ -12,6 +13,8 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
     public const int MaximumRows = 20000;
     public const int MaximumWindowMinutes = 525600;
     private const long MaximumFileBytes = 32 * 1024 * 1024;
+    private static readonly string[] ExclusivePrefixes =
+        [ReadinessRow.KeyEstablishment + ": ", ReadinessRow.ServerAuth + ": ", ReadinessRow.Completion + ": "];
     private const int MaximumRules = 128;
     private const int MaximumScopeKeyLength = 32768;
     private const int MaximumDatabaseIdLength = 256;
@@ -20,10 +23,11 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
     private const int MaximumFieldLength = 4096;
     private const int MaximumCountEntries = 256;
     private const int MaximumCountKeyLength = 512;
-    private const long MaximumRowTimeUs = 253402300799999000;
-    private const double PqKeyDecreaseThresholdPercent = 5.0;
-    private const double UnknownAuthIncreaseThresholdPercent = 10.0;
-    private const double FailureIncreaseThresholdPercent = 5.0;
+    private const long MaximumRowTimeUs = DatabaseSource.MaximumTimeUs -
+        DatabaseSource.MaximumTimeUs % DatabaseSource.MicrosecondsPerMillisecond;
+    private const int PqKeyDecreaseThresholdPercent = 5;
+    private const int UnknownAuthIncreaseThresholdPercent = 10;
+    private const int FailureIncreaseThresholdPercent = 5;
 
     public static MigrationBaseline Capture(PqcSnapshot snapshot, int windowMinutes) =>
         new(CurrentSchemaVersion, DateTimeOffset.UtcNow, snapshot.DatabaseId, snapshot.ScopeKey,
@@ -59,6 +63,8 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
 
     private void Validate()
     {
+        static bool InvalidField(string? value) => value is null || value.Length > MaximumFieldLength;
+
         // Comparison categories are exclusive per observation; decimal sums also reject overflowing input.
         if (Schema != CurrentSchemaVersion || Rows is null || Rows.Count > MaximumRows ||
             ClassificationRules is null || ClassificationRules.Count > MaximumRules ||
@@ -67,17 +73,16 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
             ClassificationRules.Any(rule => string.IsNullOrEmpty(rule) || rule.Length > MaximumRuleLength) ||
             WindowMinutes is < 0 or > MaximumWindowMinutes ||
             Rows.Any(row => row is null || string.IsNullOrEmpty(row.Key) || row.Key.Length > MaximumRowKeyLength ||
-                new[] { row.Computer, row.Application, row.Peer,
-                row.Transport }.Any(value => value is null || value.Length > MaximumFieldLength) ||
+                InvalidField(row.Computer) || InvalidField(row.Application) ||
+                InvalidField(row.Peer) || InvalidField(row.Transport) ||
                 row.FirstUs < 0 || row.LastUs < row.FirstUs || row.LastUs > MaximumRowTimeUs ||
                 row.Counts is null || row.Counts.Count > MaximumCountEntries ||
                 row.Counts.Keys.Any(key => key.Length > MaximumCountKeyLength) ||
                 row.Total < 0 || row.Counts.Values.Any(count => count < 0 || count > row.Total) ||
-                new[] { "Key establishment: ", "Server authentication: ", "Completion: " }.Any(prefix =>
+                ExclusivePrefixes.Any(prefix =>
                     row.Counts.Where(count => count.Key.StartsWith(prefix, StringComparison.Ordinal))
                         .Sum(count => (decimal)count.Value) > row.Total)) ||
-            Rows.Select(row => row.Key).Distinct(StringComparer
-                .OrdinalIgnoreCase).Count() != Rows.Count)
+            Rows.DistinctBy(row => row.Key, StringComparer.OrdinalIgnoreCase).Count() != Rows.Count)
             throw new InvalidDataException("The baseline format or counts are invalid.");
     }
 
@@ -112,21 +117,19 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
                 Add("Classical key establishment newly observed after PQ selection");
             if (baseline.PqAuth > 0 && baseline.ClassicalAuth == 0 && row.ClassicalAuth > 0)
                 Add("Classical server authentication newly observed after PQ authentication");
-            foreach (var (label, first, last, threshold, decrease) in new[]
+            void CompareShare(string label, long first, long last, int threshold, bool decrease = false)
             {
-                ("PQ key-selection share decreased", baseline.PqKeys, row.PqKeys,
-                    PqKeyDecreaseThresholdPercent, true),
-                ("Unknown server-authentication share increased", baseline.UnknownAuth, row.UnknownAuth,
-                    UnknownAuthIncreaseThresholdPercent, false),
-                ("Endpoint-reported failure share increased", baseline.Failures, row.Failures,
-                    FailureIncreaseThresholdPercent, false)
-            })
-            {
-                var firstPercent = first * 100.0 / baseline.Total;
-                var lastPercent = last * 100.0 / row.Total;
-                if ((decrease ? firstPercent - lastPercent : lastPercent - firstPercent) >= threshold)
-                    Add(label, firstPercent, lastPercent);
+                // Compare exact ratios even at the threshold and with 64-bit observation counts.
+                var difference = (BigInteger)last * baseline.Total - (BigInteger)first * row.Total;
+                if ((decrease ? -difference : difference) * 100 >= (BigInteger)threshold * baseline.Total * row.Total)
+                    Add(label, first * 100.0 / baseline.Total, last * 100.0 / row.Total);
             }
+            CompareShare("PQ key-selection share decreased", baseline.PqKeys, row.PqKeys,
+                PqKeyDecreaseThresholdPercent, decrease: true);
+            CompareShare("Unknown server-authentication share increased", baseline.UnknownAuth, row.UnknownAuth,
+                UnknownAuthIncreaseThresholdPercent);
+            CompareShare("Endpoint-reported failure share increased", baseline.Failures, row.Failures,
+                FailureIncreaseThresholdPercent);
         }
         foreach (var row in before.Values)
             changes.Add(new(row.Key, row.Computer, row.Application, row.Peer, "Cohort not observed in current scope",

@@ -84,17 +84,12 @@ internal sealed class ViewerSettings
     private void Read(string path)
     {
         // Validate a complete candidate before replacing active settings.
-        using var input = File.OpenRead(path);
-        if (input.Length > DatabaseSource.MaximumConfigBytes)
-            throw new InvalidDataException("Configuration exceeds 256 KiB.");
-        var root = XDocument.Load(input).Root;
+        var root = ConfigurationXml.ReadRoot(path);
         if (root?.Name != "cipherazzi")
             throw new InvalidDataException("Expected a cipherazzi configuration element.");
         void Content(XElement element, string[] attributes, string[] children, bool repeated = false)
         {
-            if (element.Attributes().Any(attribute => !attributes.Any(name => attribute.Name == name)) ||
-                element.Elements().Any(child => !children.Any(name => child.Name == name)) ||
-                element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)) ||
+            if (ConfigurationXml.HasUnexpectedContent(element, attributes, children) ||
                 !repeated && element.Elements().GroupBy(child => child.Name).Any(group => group.Count() > 1))
                 throw new InvalidDataException("Configuration contains an unknown, duplicate, or misplaced setting.");
         }
@@ -122,22 +117,35 @@ internal sealed class ViewerSettings
         var live = (bool?)view.Attribute("live") ?? Live;
         var showHttp = (bool?)view.Attribute("showHttp") ?? ShowHttp;
         var showLoopback = (bool?)view.Attribute("showLoopback") ?? ShowLoopback;
+        List<ColumnSetting> ReadColumns(XElement parent, bool mainGrid)
+        {
+            var result = new List<ColumnSetting>();
+            foreach (var column in parent.Elements("column"))
+            {
+                Content(column, ["name", "visible", "width"], []);
+                var name = (string?)column.Attribute("name") ?? "";
+                var visible = true;
+                var width = DefaultColumnWidth;
+                if (mainGrid)
+                {
+                    var definition = ColumnDefinitions.All.SingleOrDefault(item => item.Name == name) ??
+                        throw new InvalidDataException($"Unknown column: {name}");
+                    if (result.Any(item => item.Name == name))
+                        throw new InvalidDataException($"Duplicate column: {name}");
+                    visible = definition.Visible;
+                    width = definition.Width;
+                }
+                result.Add(new(name, (bool?)column.Attribute("visible") ?? visible,
+                    Number(column, "width", width, MinimumColumnWidth, MaximumColumnWidth)));
+            }
+            return result;
+        }
+
         var columns = Columns.ToList();
         if (view.Element("columns") is { } list)
         {
             Content(list, [], ["column"], repeated: true);
-            columns.Clear();
-            foreach (var column in list.Elements("column"))
-            {
-                Content(column, ["name", "visible", "width"], []);
-                var name = (string?)column.Attribute("name") ?? "";
-                var definition = ColumnDefinitions.All.SingleOrDefault(item => item.Name == name) ??
-                    throw new InvalidDataException($"Unknown column: {name}");
-                if (columns.Any(item => item.Name == name))
-                    throw new InvalidDataException($"Duplicate column: {name}");
-                columns.Add(new(name, (bool?)column.Attribute("visible") ?? definition.Visible,
-                    Number(column, "width", definition.Width, MinimumColumnWidth, MaximumColumnWidth)));
-            }
+            columns = ReadColumns(list, mainGrid: true);
             foreach (var definition in ColumnDefinitions.All.Where(item => columns.All(c => c.Name != item.Name)))
                 columns.Add(new(definition.Name, false, definition.Width));
             if (columns.All(column => !column.Visible))
@@ -157,10 +165,7 @@ internal sealed class ViewerSettings
         {
             Content(policies, [], ["policy"], repeated: true);
             scoped = policies.Elements("policy").Select(CryptoPolicy.FromXml).ToList();
-            if (scoped.Count > PolicyEvaluator.MaximumPolicies ||
-                scoped.Select(item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != scoped.Count)
-                throw new InvalidDataException(
-                    $"Policy names must be unique; at most {PolicyEvaluator.MaximumPolicies} policies are supported.");
+            PolicyEvaluator.ValidateNames(scoped.Select(policy => policy.Name));
         }
         var searches = SavedSearches;
         if (root.Element("savedSearches") is { } saved)
@@ -183,13 +188,7 @@ internal sealed class ViewerSettings
             {
                 Content(table, ["name"], ["column"], repeated: true);
                 var name = (string?)table.Attribute("name") ?? "";
-                var definitions = table.Elements("column").Select(column =>
-                {
-                    Content(column, ["name", "visible", "width"], []);
-                    return new ColumnSetting((string?)column.Attribute("name") ?? "",
-                        (bool?)column.Attribute("visible") ?? true,
-                        Number(column, "width", DefaultColumnWidth, MinimumColumnWidth, MaximumColumnWidth));
-                }).ToList();
+                var definitions = ReadColumns(table, mainGrid: false);
                 if (name.Length is 0 or > MaximumGridNameLength || definitions.Count is 0 or > MaximumGridColumns ||
                     definitions.Any(column => column.Name.Length is 0 or > MaximumGridNameLength) ||
                     definitions.Select(column => column.Name).Distinct().Count() != definitions.Count ||
@@ -241,8 +240,7 @@ internal sealed class ViewerSettings
         ExportFile.Write(target, stream =>
         {
             document.Save(stream);
-            if (stream.Length > DatabaseSource.MaximumConfigBytes)
-                throw new InvalidDataException("Configuration exceeds 256 KiB.");
+            ConfigurationXml.CheckSize(stream);
         });
     }
 }

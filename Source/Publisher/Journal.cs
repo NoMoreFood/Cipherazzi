@@ -411,8 +411,8 @@ internal sealed class Journal(string path, string destination,
         var alerts = new List<PublishedEvent>();
         foreach (var result in policies!.Evaluate(flow))
         {
-            if (policyResults == "violations" && result.Status != "Violation" ||
-                policyResults == "nonpassing" && result.Status == "Pass")
+            if (policyResults == "violations" && result.Status != PolicyResult.Violation ||
+                policyResults == "nonpassing" && result.Status == PolicyResult.Pass)
                 continue;
 
             // One bounded event per policy preserves every result and supports receiver deduplication after retries.
@@ -460,7 +460,7 @@ internal sealed class Journal(string path, string destination,
             alerts.Add(snapshot with
             {
                 Json = json,
-                Severity = result.Status == "Pass" ? SeverityInformational : SeverityWarning,
+                Severity = result.Status == PolicyResult.Pass ? SeverityInformational : SeverityWarning,
                 EventKind = KindPolicy,
                 Alerts = []
             });

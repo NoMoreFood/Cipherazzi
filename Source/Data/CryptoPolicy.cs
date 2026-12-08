@@ -169,6 +169,10 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
                 _ => property.Category == "VPN"
             }).ToArray(), readOnly: true);
 
+    internal string[] NamedAlgorithmLists() =>
+        [AllowedSshKeyExchanges, AllowedSshHostKeys, AllowedSshCiphers, AllowedSshMacs,
+            AllowedVpnCiphers, AllowedVpnKeyExchanges, AllowedOpenVpnControlCiphers];
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Name) || Name.Length > MaximumNameLength ||
@@ -187,12 +191,18 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             _ = Ids(value);
         foreach (var value in new[] { AllowedCertificateKeys, AllowedCertificateSignatures })
             _ = Oids(value);
-        foreach (var value in new[] { AllowedSshKeyExchanges, AllowedSshHostKeys, AllowedSshCiphers, AllowedSshMacs,
-            AllowedVpnCiphers, AllowedVpnKeyExchanges, AllowedOpenVpnControlCiphers })
+        foreach (var value in NamedAlgorithmLists())
             _ = Names(value);
         if (Names(AllowedSshHostKeyFingerprints).Any(value =>
             value.Length != Sha256HexLength || value.Any(c => !Uri.IsHexDigit(c))))
             throw new InvalidDataException("SSH fingerprints must be hexadecimal SHA-256 values.");
+    }
+
+    internal static int AlgorithmId(string text)
+    {
+        var hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        return int.TryParse(hex ? text[2..] : text, hex ? NumberStyles.HexNumber : NumberStyles.None,
+            CultureInfo.InvariantCulture, out var id) ? id : -1;
     }
 
     public static HashSet<int> Ids(string value)
@@ -200,9 +210,8 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         var result = new HashSet<int>();
         foreach (var part in Parts(value))
         {
-            var hex = part.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
-            if (!int.TryParse(hex ? part[2..] : part, hex ? NumberStyles.HexNumber : NumberStyles.None,
-                CultureInfo.InvariantCulture, out var id) || id is < 0 or > MaximumAlgorithmId)
+            var id = AlgorithmId(part);
+            if (id is < 0 or > MaximumAlgorithmId)
                 throw new InvalidDataException("Algorithm IDs must be between 0 and 65535, decimal or 0x hexadecimal.");
             result.Add(id);
         }
@@ -267,21 +276,21 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     }
 
     private static string AttributeName(string name) => char.ToLowerInvariant(name[0]) + name[1..];
-    public XElement ToXml() => new("policy", GetType().GetProperties().Select(property =>
-        new XAttribute(AttributeName(property.Name), property.GetValue(this)!)));
+    private static readonly (string Name, System.Reflection.PropertyInfo Property)[] XmlProperties =
+        typeof(CryptoPolicy).GetProperties().Select(property => (AttributeName(property.Name), property)).ToArray();
+    private static readonly HashSet<string> XmlNames = XmlProperties.Select(item => item.Name).ToHashSet();
+
+    public XElement ToXml() => new("policy", XmlProperties.Select(item =>
+        new XAttribute(item.Name, item.Property.GetValue(this)!)));
 
     public static CryptoPolicy FromXml(XElement element)
     {
         var policy = new CryptoPolicy();
-        var names = typeof(CryptoPolicy).GetProperties().Select(property => AttributeName(property.Name)).ToHashSet();
-        if (element.Name != "policy" || element.HasElements ||
-            element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)) ||
-            element.Attributes().Any(attribute => attribute.Name.NamespaceName.Length > 0 ||
-                !names.Contains(attribute.Name.LocalName)))
+        if (element.Name != "policy" || ConfigurationXml.HasUnexpectedContent(element, XmlNames))
             throw new InvalidDataException("A policy contains an unknown setting.");
-        foreach (var property in typeof(CryptoPolicy).GetProperties())
+        foreach (var (name, property) in XmlProperties)
         {
-            if (element.Attribute(AttributeName(property.Name)) is not { } attribute)
+            if (element.Attribute(name) is not { } attribute)
                 continue;
             var value = TypeDescriptor.GetConverter(property.PropertyType).ConvertFromInvariantString(attribute.Value);
             property.SetValue(policy, value);
@@ -312,21 +321,28 @@ public sealed class TlsVersionConverter : Int32Converter
         CryptoPolicy.Ssl30Version, CryptoPolicy.Tls10Version, CryptoPolicy.Tls11Version,
         CryptoPolicy.Tls12Version, CryptoPolicy.Tls13Version
     ];
+    internal static int? FromName(string name) =>
+        Array.IndexOf(Names, name) is >= 0 and var index ? Versions[index] : null;
+
     public override bool GetStandardValuesSupported(ITypeDescriptorContext? context) => true;
     public override bool GetStandardValuesExclusive(ITypeDescriptorContext? context) => true;
     public override StandardValuesCollection GetStandardValues(ITypeDescriptorContext? context) => new(Versions);
     public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) =>
-        value is string name && Array.IndexOf(Names, name) is >= 0 and var index ?
-            CryptoPolicy.Ssl30Version + index : base.ConvertFrom(context, culture, value);
+        value is string name && FromName(name) is { } version ? version : base.ConvertFrom(context, culture, value);
     public override object? ConvertTo(ITypeDescriptorContext? context,
         CultureInfo? culture, object? value, Type destinationType) =>
         destinationType == typeof(string) && value is int version &&
-            version is >= CryptoPolicy.Ssl30Version and <= CryptoPolicy.Tls13Version ?
-            Names[version - CryptoPolicy.Ssl30Version] : base.ConvertTo(context, culture, value, destinationType);
+            Array.IndexOf(Versions, version) is >= 0 and var index ?
+            Names[index] : base.ConvertTo(context, culture, value, destinationType);
 }
 
 public sealed record PolicyIssue(string Status, string Message);
-public sealed record PolicyResult(string Name, string Status, List<PolicyIssue> Issues);
+public sealed record PolicyResult(string Name, string Status, List<PolicyIssue> Issues)
+{
+    public const string Pass = "Pass";
+    public const string Violation = "Violation";
+    public const string Insufficient = "Insufficient evidence";
+}
 
 internal sealed class CompiledPolicy
 {
@@ -345,21 +361,17 @@ internal sealed class CompiledPolicy
         clientSignatures = CryptoPolicy.Ids(Policy.AllowedClientSignatures);
         certificateKeys = CryptoPolicy.Oids(Policy.AllowedCertificateKeys);
         certificateSignatures = CryptoPolicy.Oids(Policy.AllowedCertificateSignatures);
-        protocolNames = new[] { Policy.AllowedSshKeyExchanges, Policy.AllowedSshHostKeys, Policy.AllowedSshCiphers,
-            Policy.AllowedSshMacs, Policy.AllowedSshHostKeyFingerprints, Policy.AllowedVpnCiphers,
-            Policy.AllowedVpnKeyExchanges, Policy.AllowedOpenVpnControlCiphers }.Distinct()
+        protocolNames = Policy.NamedAlgorithmLists().Append(Policy.AllowedSshHostKeyFingerprints).Distinct()
             .ToDictionary(value => value, CryptoPolicy.Names);
         protocolIds = new[] { Policy.AllowedSmbCiphers, Policy.AllowedSmbSigningAlgorithms }.Distinct()
             .ToDictionary(value => value, CryptoPolicy.Ids);
     }
 
-    public PolicyResult? Evaluate(FlowEvidence flow)
+    public PolicyResult EvaluateApplicable(FlowEvidence flow)
     {
-        if (!Policy.Applies(flow))
-            return null;
         var issues = new List<PolicyIssue>();
         if (flow.EvidenceError.Length > 0)
-            issues.Add(new("Insufficient evidence", flow.EvidenceError));
+            issues.Add(new(PolicyResult.Insufficient, flow.EvidenceError));
         if (Policy.Protocol != PolicyProtocol.Tls)
             return EvaluateProtocol(flow, issues);
 
@@ -464,10 +476,7 @@ internal sealed class CompiledPolicy
         {
             if (value.ValueKind == JsonValueKind.Number)
                 return value.TryGetInt32(out var number) ? number : -1;
-            var text = String(value);
-            var hex = text.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
-            return int.TryParse(hex ? text[2..] : text, hex ? NumberStyles.HexNumber : NumberStyles.None,
-                CultureInfo.InvariantCulture, out var selected) ? selected : -1;
+            return CryptoPolicy.AlgorithmId(String(value));
         }
         int Number(params string[] path) => Integer(Value(path));
         void Approved(string list, string selected, string label)
@@ -582,9 +591,8 @@ internal sealed class CompiledPolicy
             }
             if (Policy.Protocol == PolicyProtocol.OpenVpn)
             {
-                var version = Text("openvpn_tls_version");
-                var selected = Array.IndexOf(new[] { "SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3" }, version);
-                Require(issues, selected >= 0, CryptoPolicy.Ssl30Version + selected >= Policy.MinimumOpenVpnTls,
+                var version = TlsVersionConverter.FromName(Text("openvpn_tls_version"));
+                Require(issues, version.HasValue, version >= Policy.MinimumOpenVpnTls,
                     "OpenVPN control TLS selection not observed", "OpenVPN control TLS is below the minimum");
                 Approved(Policy.AllowedOpenVpnControlCiphers, Text("openvpn_tls", "selected_cipher"),
                     "OpenVPN control TLS cipher");
@@ -597,15 +605,16 @@ internal sealed class CompiledPolicy
         string missing, string violation)
     {
         if (!observed)
-            issues.Add(new("Insufficient evidence", missing));
+            issues.Add(new(PolicyResult.Insufficient, missing));
         else if (!accepted)
-            issues.Add(new("Violation", violation));
+            issues.Add(new(PolicyResult.Violation, violation));
     }
 
     private PolicyResult Result(List<PolicyIssue> issues)
     {
         issues = issues.Distinct().ToList();
-        return new(Policy.Name, issues.Any(issue => issue.Status == "Violation") ? "Violation" :
-            issues.Count > 0 ? "Insufficient evidence" : "Pass", issues);
+        return new(Policy.Name, issues.Any(issue => issue.Status == PolicyResult.Violation) ?
+            PolicyResult.Violation :
+            issues.Count > 0 ? PolicyResult.Insufficient : PolicyResult.Pass, issues);
     }
 }

@@ -7,6 +7,30 @@ using System.Text;
 
 namespace Cipherazzi.Data;
 
+public static class ConfigurationXml
+{
+    public static XElement? ReadRoot(string path, string description = "Configuration")
+    {
+        using var input = File.OpenRead(path);
+        CheckSize(input, description);
+        return XDocument.Load(input).Root;
+    }
+
+    public static void CheckSize(Stream stream, string description = "Configuration")
+    {
+        if (stream.Length > DatabaseSource.MaximumConfigBytes)
+            throw new InvalidDataException($"{description} exceeds {DatabaseSource.MaximumConfigBytes / 1024} KiB.");
+    }
+
+    public static bool HasUnexpectedContent(XElement element, IReadOnlyCollection<string> attributes,
+        params string[] children) =>
+        element.Attributes().Any(attribute => attribute.Name.Namespace != XNamespace.None ||
+            !attributes.Contains(attribute.Name.LocalName)) ||
+        element.Elements().Any(child => child.Name.Namespace != XNamespace.None ||
+            !children.Contains(child.Name.LocalName)) ||
+        element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value));
+}
+
 public sealed class PolicyEvaluator
 {
     public const int MaximumPolicies = 128;
@@ -18,31 +42,33 @@ public sealed class PolicyEvaluator
     public PolicyEvaluator(IEnumerable<CryptoPolicy> policies)
     {
         this.policies = policies.Select(policy => new CompiledPolicy(policy)).ToArray();
-        if (this.policies.Length > MaximumPolicies || this.policies.Select(policy => policy.Policy.Name)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Count() != this.policies.Length)
-            throw new InvalidDataException(
-                $"Policy names must be unique; at most {MaximumPolicies} policies are supported.");
+        ValidateNames(this.policies.Select(policy => policy.Policy.Name));
         Fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n',
             this.policies.Select(policy => policy.Policy.ToXml().ToString(SaveOptions.DisableFormatting))))));
+    }
+
+    public static void ValidateNames(IEnumerable<string> names)
+    {
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+            if (!unique.Add(name) || unique.Count > MaximumPolicies)
+                throw new InvalidDataException(
+                    $"Policy names must be unique; at most {MaximumPolicies} policies are supported.");
     }
 
     public static PolicyEvaluator Load(string path)
     {
         // Accept the policy section exported by the viewer without requiring desktop settings.
-        using var input = File.OpenRead(path);
-        if (input.Length > DatabaseSource.MaximumConfigBytes)
-            throw new InvalidDataException("Policy configuration exceeds 256 KiB.");
-        var root = XDocument.Load(input).Root;
+        var root = ConfigurationXml.ReadRoot(path, "Policy configuration");
         if (root?.Name != "cipherazzi" || root.Elements("policies").Count() != 1 ||
-            root.Element("policies") is not { } section || section.HasAttributes ||
-            section.Elements().Any(element => element.Name != "policy") ||
-            section.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)))
+            root.Element("policies") is not { } section ||
+            ConfigurationXml.HasUnexpectedContent(section, [], "policy"))
             throw new InvalidDataException("Expected a cipherazzi configuration with a policies section.");
         return new(section.Elements("policy").Select(CryptoPolicy.FromXml));
     }
 
-    public List<PolicyResult> Evaluate(FlowEvidence flow) => policies.Select(policy => policy.Evaluate(flow))
-        .OfType<PolicyResult>().ToList();
+    public List<PolicyResult> Evaluate(FlowEvidence flow) => policies.Where(policy => policy.Policy.Applies(flow))
+        .Select(policy => policy.EvaluateApplicable(flow)).ToList();
 
     public static string EndpointMatchSql(DatabaseSource source, string document, string connection) =>
         $"{connection}.run_id={source.JsonScalar(document, "matched_run_id")} AND " +

@@ -107,21 +107,14 @@ public sealed record SavedSearch(string Name, InvestigationTarget Target, Query 
     public static SavedSearch FromXml(XElement element)
     {
         // Validate the serialized scope before restoring its typed conditions.
-        if (element.Name != "search" || element.Elements().Any(child => child.Name != "condition") ||
-            element.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)) ||
-            element.Attributes().Any(attribute => attribute.Name.NamespaceName.Length > 0 ||
-                attribute.Name.LocalName is not ("name" or "target" or "text" or "protocol" or
-                    "partial" or "fromUs" or "toUs")))
+        if (element.Name != "search" || ConfigurationXml.HasUnexpectedContent(element,
+            ["name", "target", "text", "protocol", "partial", "fromUs", "toUs"], "condition"))
             throw new InvalidDataException("Saved search contains an unknown setting.");
         if (!Enum.TryParse<InvestigationTarget>((string?)element.Attribute("target"), out var target))
             throw new InvalidDataException("Choose a supported saved-search target.");
         var conditions = element.Elements("condition").Select(condition =>
         {
-            if (condition.HasElements ||
-                condition.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)) ||
-                condition.Attributes().Any(attribute =>
-                    attribute.Name.NamespaceName.Length > 0 ||
-                    attribute.Name.LocalName is not ("field" or "comparison" or "value")) ||
+            if (ConfigurationXml.HasUnexpectedContent(condition, ["field", "comparison", "value"]) ||
                 !Enum.TryParse<ObservationField>((string?)condition.Attribute("field"), out var field) ||
                 !Enum.TryParse<FilterComparison>((string?)condition.Attribute("comparison"), out var comparison))
                 throw new InvalidDataException("Saved search contains an unsupported condition.");
