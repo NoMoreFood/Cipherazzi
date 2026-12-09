@@ -109,12 +109,12 @@ internal sealed class PoliciesView : JournalView
         list.SelectedIndexChanged += (_, _) => Selection();
         grid.CurrentCellChanged += (_, _) => ResultSelection();
         examples.CurrentCellChanged += (_, _) => ExampleSelection();
-        editor.PropertyValueChanged += (_, _) =>
+        void Edited(int selected)
         {
-            var selected = list.SelectedIndex;
             UpdateList(selected);
             Status.Text = "Policy edits are pending. Apply policies to save and evaluate.";
-        };
+        }
+        editor.PropertyValueChanged += (_, _) => Edited(list.SelectedIndex);
         add.Click += (_, _) =>
         {
             if (candidates.Count >= PolicyEvaluator.MaximumPolicies)
@@ -123,8 +123,7 @@ internal sealed class PoliciesView : JournalView
             while (candidates.Any(policy => policy.Name == "Policy " + number))
                 ++number;
             candidates.Add(new() { Name = "Policy " + number });
-            UpdateList(candidates.Count - 1);
-            Status.Text = "Policy edits are pending. Apply policies to save and evaluate.";
+            Edited(candidates.Count - 1);
         };
         remove.Click += (_, _) =>
         {
@@ -132,8 +131,7 @@ internal sealed class PoliciesView : JournalView
                 return;
             var index = list.SelectedIndex;
             candidates.RemoveAt(index);
-            UpdateList(Math.Min(index, candidates.Count - 1));
-            Status.Text = "Policy edits are pending. Apply policies to save and evaluate.";
+            Edited(Math.Min(index, candidates.Count - 1));
         };
         apply.Click += (_, _) => ApplyPolicies(null);
         export.Click += (_, _) =>
@@ -199,20 +197,11 @@ internal sealed class PoliciesView : JournalView
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
     {
         fixedRange = query.HasDateRange;
-        window.Parent!.Visible = !fixedRange;
-        var policies = Settings.ScopedPolicies.Select(policy => policy.Clone()).ToArray();
-        var since = Since(WindowMinutes(window));
-        return (connection, token) => PqcInsights.Read(source, query, since, long.MaxValue, "Client application",
-            policies, token, includeReadiness: false, connection: connection);
+        return PreparePqcRead(source, query, window, "Client application", includeReadiness: false);
     }
 
-    protected override DateTime NextTimedRefresh(object result)
-    {
-        var snapshot = (PqcSnapshot)result;
-        return fixedRange || WindowMinutes(window) == 0 || snapshot.FirstPolicyUs == long.MaxValue ? DateTime.MaxValue :
-            DateTimeOffset.FromUnixTimeMilliseconds(snapshot.FirstPolicyUs / DatabaseSource.MicrosecondsPerMillisecond)
-                .AddMinutes(WindowMinutes(window)).AddMilliseconds(1).UtcDateTime;
-    }
+    protected override DateTime NextTimedRefresh(object result) => fixedRange ? DateTime.MaxValue :
+        NextWindowExpiry(((PqcSnapshot)result).FirstPolicyUs, WindowMinutes(window));
 
     internal Query ExportQuery(Query query) => query.HasDateRange ? query :
         query with { FromUs = Since(WindowMinutes(window)) };

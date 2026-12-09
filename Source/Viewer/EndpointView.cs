@@ -49,10 +49,8 @@ internal sealed class EndpointView : JournalView
     }
 
     protected override string ScopeKey => Settings.PageSize.ToString();
-    protected override TimeSpan RefreshInterval => UiTheme.LiveViewPollInterval;
     protected override bool HoldsPage => pages.Page > 0;
     protected override bool PagedByJournal => true;
-    protected override DateTime NextTimedRefresh(object result) => DateTime.MaxValue;
     protected override void ShowLoading() => Status.Text = "Loading endpoint events…";
 
     private void Selection()
@@ -92,14 +90,10 @@ internal sealed class EndpointView : JournalView
         rows = page.Rows;
         grid.Rows.Clear();
         foreach (var row in rows)
-            grid.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(
-                    row.TimestampUs / DatabaseSource.MicrosecondsPerMillisecond)
+            grid.Rows.Add(DatabaseSource.FromUnixMicroseconds(row.TimestampUs)
                 .ToLocalTime().ToString("MM-dd HH:mm:ss.fff"), row.Provider, row.Kind, row.Result,
                 row.Pid == "0" ? "Not supplied" : row.Pid, row.Peer, row.Protocol, row.Cipher, row.CertificateId);
-        if (position.Selected >= 0)
-            grid.CurrentCell = grid.Rows[position.Selected].Cells[0];
-        if (position.FirstVisible >= 0)
-            grid.FirstDisplayedScrollingRowIndex = position.FirstVisible;
+        grid.RestorePosition(position);
         previous.Enabled = pages.Page > 0;
         next.Enabled = page.HasMore;
         Status.Text = $"{rows.Count:N0} events · page {pages.Page + 1} · " +

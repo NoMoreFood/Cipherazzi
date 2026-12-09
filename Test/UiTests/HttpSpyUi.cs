@@ -67,7 +67,7 @@ internal static class HttpSpyUi
                 var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace views");
                 var search = controls.OfType<TextBox>().Single(control => control.PlaceholderText.Length > 0);
                 tabs.SelectedIndex = 7;
-                var view = controls.OfType<HttpSpyView>().Single();
+                var view = tabs.SelectedTab!.Controls.OfType<HttpSpyView>().Single();
                 var grid = Descendants(view).OfType<DataGridView>().Single(control => control.Name == "HttpSpyGrid");
                 var request = Descendants(view).OfType<TextBox>().Single(control =>
                     control.AccessibleName == "Request message");

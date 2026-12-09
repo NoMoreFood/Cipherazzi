@@ -58,6 +58,8 @@ internal sealed class ViewerSettings
     public static string UserPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Cipherazzi", "Viewer.config");
 
+    public CryptoPolicy[] SnapshotPolicies() => ScopedPolicies.Select(policy => policy.Clone()).ToArray();
+
     public static ViewerSettings Load(string? explicitPath = null)
     {
         var settings = new ViewerSettings();

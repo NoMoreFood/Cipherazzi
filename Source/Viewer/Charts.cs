@@ -108,8 +108,7 @@ internal sealed class MetricChart : Control
             const long MicrosecondsPerHour = 3600L * DatabaseSource.MicrosecondsPerSecond;
 
             static DateTimeOffset LocalTime(long timestampUs) =>
-                DateTimeOffset.FromUnixTimeMilliseconds(timestampUs / DatabaseSource.MicrosecondsPerMillisecond)
-                    .ToLocalTime();
+                DatabaseSource.FromUnixMicroseconds(timestampUs).ToLocalTime();
 
             var max = Math.Max(1, Timeline.Max(point => point.Count));
             var first = Timeline[0].TimestampUs;

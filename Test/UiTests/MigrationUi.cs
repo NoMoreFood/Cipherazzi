@@ -86,14 +86,10 @@ internal static class MigrationUi
                             1000.0 * captured / Stopwatch.Frequency;
                     }
                 }
-                var controls = Descendants(window).ToList();
+                var controls = Descendants(window);
                 var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace views");
                 var refresh = controls.OfType<Button>().Single(control => control.Text == "&Refresh");
                 var connections = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
-                var readiness = controls.OfType<ReadinessView>().Single();
-                var inventory = controls.OfType<DataGridView>().Single(control => control.Name == "CertificatesGrid");
-                var uses = controls.OfType<DataGridView>().Single(control => control.Name == "CertificateUsesGrid");
-                var policyGrid = controls.OfType<DataGridView>().Single(control => control.Name == "PolicyGrid");
                 await Until(() => connections.RowCount > 0 && refresh.Enabled);
                 measurements["startup_ms"] = startup.Elapsed.TotalMilliseconds;
 
@@ -129,6 +125,7 @@ internal static class MigrationUi
                 stage = "readiness";
                 tabs.SelectedIndex = 4;
                 measurements["readiness_tab_selection_ms"] = watch.Elapsed.TotalMilliseconds;
+                var readiness = controls.OfType<ReadinessView>().Single();
                 await Until(() => readiness.Snapshot is not null, () => string.Join(" | ",
                     Descendants(readiness).OfType<Label>().Select(label => label.Text)));
                 measurements["readiness_ms"] = watch.Elapsed.TotalMilliseconds;
@@ -163,8 +160,7 @@ internal static class MigrationUi
                             UPDATE connections SET crypto_json=json_set(crypto_json,'$.group_class','Classical',
                                 '$.selected_group_id',29,'$.group_standardization','Assigned'),group_name='X25519',
                                 change_revision=(SELECT revision FROM metadata) WHERE sni='case-1.migration.test';
-                            COMMIT;
-                            """;
+                            """ + DatabaseSource.RebuildEvidenceColumns + "COMMIT;";
                         watch.Restart();
                         command.ExecuteNonQuery();
                     });
@@ -182,6 +178,8 @@ internal static class MigrationUi
                 stage = "certificates";
                 tabs.SelectedIndex = 5;
                 measurements["certificates_tab_selection_ms"] = watch.Elapsed.TotalMilliseconds;
+                var inventory = controls.OfType<DataGridView>().Single(control => control.Name == "CertificatesGrid");
+                var uses = controls.OfType<DataGridView>().Single(control => control.Name == "CertificateUsesGrid");
                 await Until(() => inventory.RowCount > 0);
                 var linked = inventory.Rows.Cast<DataGridViewRow>().First(row =>
                     Convert.ToInt64(row.Cells["Observations"].Value) > 0);
@@ -197,6 +195,7 @@ internal static class MigrationUi
                 stage = "policies";
                 tabs.SelectedIndex = 6;
                 measurements["policies_tab_selection_ms"] = watch.Elapsed.TotalMilliseconds;
+                var policyGrid = controls.OfType<DataGridView>().Single(control => control.Name == "PolicyGrid");
                 await Until(() => policyGrid.RowCount > 0);
                 measurements["policies_ms"] = watch.Elapsed.TotalMilliseconds;
                 if (!performance)

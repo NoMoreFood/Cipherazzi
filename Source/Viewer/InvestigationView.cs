@@ -1,5 +1,22 @@
 namespace Cipherazzi.Viewer;
 
+internal static class ViewCancellation
+{
+    public static void Release(ref CancellationTokenSource? source)
+    {
+        source?.Cancel();
+        source?.Dispose();
+        source = null;
+    }
+
+    public static CancellationToken Restart(ref CancellationTokenSource? source, CancellationToken lifetime = default)
+    {
+        Release(ref source);
+        source = lifetime.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(lifetime) : new();
+        return source.Token;
+    }
+}
+
 internal abstract class InvestigationView : UserControl
 {
     protected readonly ViewerSettings Settings;
@@ -15,6 +32,7 @@ internal abstract class InvestigationView : UserControl
     private readonly CancellationTokenSource lifetime = new();
     protected CancellationToken ClosingToken => lifetime.Token;
     private CancellationTokenSource? cancellation;
+    private CancellationTokenSource? detailCancellation;
     private readonly HashSet<Task> pending = [];
     private string context = "";
     private DateTime updated;
@@ -65,12 +83,15 @@ internal abstract class InvestigationView : UserControl
     protected abstract void ApplyResult(object result);
     protected abstract void ClearResult();
     protected virtual void ApplyStatusResult(object result) { }
-    protected virtual DateTime NextTimedRefresh(object result) => DateTime.UtcNow.AddMinutes(1);
-    protected virtual TimeSpan RefreshInterval => TimeSpan.FromSeconds(Settings.AnalyticsRefreshSeconds);
 
     // A paged view keeps its current page until the user moves, and restarts when the journal is replaced.
     protected virtual bool HoldsPage => false;
     protected virtual bool PagedByJournal => false;
+    private TimeSpan RefreshInterval => PagedByJournal ? UiTheme.LiveViewPollInterval :
+        TimeSpan.FromSeconds(Settings.AnalyticsRefreshSeconds);
+    protected virtual DateTime NextTimedRefresh(object result) =>
+        PagedByJournal ? DateTime.MaxValue : DateTime.UtcNow.AddMinutes(1);
+
     protected virtual void ShowLoading() => Status.Text = "Loading…";
 
     protected virtual void ShowError(Exception error)
@@ -98,11 +119,16 @@ internal abstract class InvestigationView : UserControl
         Reset();
     }
 
-    public virtual void Reset()
+    private void InvalidateLoad()
     {
         ++generation;
         cancellation?.Cancel();
         loading = false;
+    }
+
+    public virtual void Reset()
+    {
+        InvalidateLoad();
         context = "";
         updated = default;
         stamp = null;
@@ -113,9 +139,7 @@ internal abstract class InvestigationView : UserControl
 
     public virtual void Pause()
     {
-        ++generation;
-        cancellation?.Cancel();
-        loading = false;
+        InvalidateLoad();
         Status.Text = "Viewer updates: paused.";
     }
 
@@ -129,16 +153,12 @@ internal abstract class InvestigationView : UserControl
         var key = string.Join('\0', source.CacheKey, source.Provider, QueryKey(query));
         if (context != key)
         {
-            Source = source;
-            Reset();
+            SetSource(source);
             context = key;
         }
         if (!force && (loading || HoldsPage || DateTime.UtcNow - updated < RefreshInterval))
             return;
-        cancellation?.Cancel();
-        cancellation?.Dispose();
-        cancellation = new();
-        var token = cancellation.Token;
+        var token = ViewCancellation.Restart(ref cancellation);
         var current = ++generation;
         loading = true;
         if (force || stamp is null)
@@ -192,6 +212,10 @@ internal abstract class InvestigationView : UserControl
         }
     }
 
+    protected void CancelDetailLoad() => detailCancellation?.Cancel();
+
+    protected CancellationToken RestartDetailLoad() => ViewCancellation.Restart(ref detailCancellation, ClosingToken);
+
     protected async Task TrackAsync(Task task)
     {
         pending.Add(task);
@@ -214,10 +238,9 @@ internal abstract class InvestigationView : UserControl
     {
         if (disposing)
         {
+            ViewCancellation.Release(ref detailCancellation);
             lifetime.Cancel();
-            cancellation?.Cancel();
-            cancellation?.Dispose();
-            cancellation = null;
+            ViewCancellation.Release(ref cancellation);
             lifetime.Dispose();
         }
         base.Dispose(disposing);
@@ -241,16 +264,25 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
             readStatus is null ? null : connection => readStatus(connection, token)), token);
     }
 
-    protected const int AllObservationsWindowIndex = 3;
-    private const int Window15Minutes = 15;
-    private const int WindowHourMinutes = 60;
-    private const int WindowDayMinutes = 1440;
-    private const int CustomWindowIndex = 4;
+    private static readonly (int Minutes, string Label)[] Windows =
+    [
+        (15, "Last 15 minutes"), (60, "Last hour"), (1440, "Last 24 hours"), (0, "All observations")
+    ];
+    protected static readonly int AllObservationsWindowIndex = Array.FindIndex(Windows, item => item.Minutes == 0);
 
-    protected DateTime NextWindowExpiry(PqcSnapshot snapshot, int minutes) => minutes == 0 || snapshot.Rows.Count == 0 ?
-        DateTime.MaxValue : DateTimeOffset.FromUnixTimeMilliseconds(
-            snapshot.Rows.Min(row => row.FirstUs) / DatabaseSource.MicrosecondsPerMillisecond)
-            .UtcDateTime.AddMinutes(minutes).AddMilliseconds(1);
+    protected Func<DbConnection, CancellationToken, object> PreparePqcRead(DatabaseSource source, Query query,
+        ComboBox window, string group, bool includeReadiness)
+    {
+        window.Parent!.Visible = !query.HasDateRange;
+        var policies = Settings.SnapshotPolicies();
+        var since = Since(WindowMinutes(window));
+        return (connection, token) => PqcInsights.Read(source, query, since, long.MaxValue, group, policies, token,
+            includeReadiness: includeReadiness, connection: connection);
+    }
+
+    protected static DateTime NextWindowExpiry(long firstUs, int minutes) =>
+        minutes == 0 || firstUs == long.MaxValue ? DateTime.MaxValue :
+            DatabaseSource.FromUnixMicroseconds(firstUs).UtcDateTime.AddMinutes(minutes).AddMilliseconds(1);
 
     protected static FlowLayoutPanel Toolbar() => new()
     {
@@ -279,32 +311,22 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
             AutoSize = true,
             AccessibleName = "Investigation time window"
         };
-        window.Items.AddRange(["Last 15 minutes", "Last hour", "Last 24 hours", "All observations"]);
-        window.SelectedIndex = Settings.AnalyticsMinutes switch
-        {
-            Window15Minutes => 0,
-            WindowHourMinutes => 1,
-            WindowDayMinutes => 2,
-            _ => AllObservationsWindowIndex
-        };
-        if (Settings.AnalyticsMinutes is not (0 or Window15Minutes or WindowHourMinutes or WindowDayMinutes))
-        {
-            window.Items.Add($"Last {Settings.AnalyticsMinutes:N0} minutes");
-            window.SelectedIndex = CustomWindowIndex;
-        }
+        foreach (var item in Windows)
+            window.Items.Add(item.Label);
+        window.SelectedIndex = Array.FindIndex(Windows, item => item.Minutes == Settings.AnalyticsMinutes);
+        if (window.SelectedIndex < 0)
+            window.SelectedIndex = window.Items.Add($"Last {Settings.AnalyticsMinutes:N0} minutes");
         window.AutoFitItems();
         window.SelectedIndexChanged += (_, _) => { Reset(); RequestRefresh(); };
         return window;
     }
 
-    protected int WindowMinutes(ComboBox window) => window.SelectedIndex switch
+    protected int WindowMinutes(ComboBox window)
     {
-        0 => Window15Minutes,
-        1 => WindowHourMinutes,
-        2 => WindowDayMinutes,
-        CustomWindowIndex => Settings.AnalyticsMinutes,
-        _ => 0
-    };
+        var index = window.SelectedIndex;
+        return index < 0 ? 0 : index < Windows.Length ? Windows[index].Minutes : Settings.AnalyticsMinutes;
+    }
+
     protected static long Since(int minutes) => minutes == 0 ? 0 :
         DateTimeOffset.UtcNow.AddMinutes(-minutes).ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond;
     protected static DataGridViewCell FirstVisibleCell(DataGridViewRow row) => row.Cells.Cast<DataGridViewCell>()

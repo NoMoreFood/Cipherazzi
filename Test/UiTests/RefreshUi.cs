@@ -71,6 +71,10 @@ internal static class RefreshUi
                 live.Checked = true;
                 await Until(() => !Field<bool>(window, "loading"));
                 var rows = Field<List<ConnectionRow>>(window, "rows");
+                var firstColumn = grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index;
+                grid.CurrentCell = grid.Rows[1].Cells[firstColumn];
+                var inspector = Field<PropertyInspector>(window, "details").Grid;
+                await Until(() => inspector.SelectedObject is not null);
                 var stamp = Database.ReadStamp(source, default);
                 command.CommandText = "UPDATE metadata SET revision=revision+1;" +
                     "UPDATE capture_sessions SET packets=packets+1,updated_us=@now," +
@@ -84,11 +88,28 @@ internal static class RefreshUi
                 Check(ReferenceEquals(rows, Field<List<ConnectionRow>>(window, "rows")) &&
                     Database.ReadStamp(source, default) == stamp,
                     "Repeated health checks and heartbeat-only revisions preserve the connection page");
+                var inspected = inspector.SelectedObject;
+                command.CommandText = """
+                    BEGIN IMMEDIATE;
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    UPDATE connections SET detail='Updated live observation',
+                        change_revision=(SELECT revision FROM metadata) WHERE id=@id;
+                    COMMIT;
+                    """;
+                command.Parameters.AddWithValue("@id", rows[0].Id);
+                command.ExecuteNonQuery();
+                command.Parameters.Clear();
+                await Until(() => Field<List<ConnectionRow>>(window, "rows")[0].Value("Note") ==
+                    "Updated live observation");
+                var updatedRows = Field<List<ConnectionRow>>(window, "rows");
+                Check(!ReferenceEquals(rows[0], updatedRows[0]) && ReferenceEquals(rows[1], updatedRows[1]) &&
+                    grid.CurrentRow?.Index == 1 && ReferenceEquals(inspector.SelectedObject, inspected),
+                    "A live update replaces its decoded row and preserves the untouched inspector and selection");
                 live.Checked = false;
 
                 // Each inactive data set stays cached while readiness coverage can still change.
                 tabs.SelectedIndex = 2;
-                var analytics = Field<AnalyticsView>(window, "analytics");
+                var analytics = tabs.SelectedTab!.Controls.OfType<AnalyticsView>().Single();
                 await Until(() => Field<AnalyticsSnapshot?>(analytics, "snapshot") is not null &&
                     !Field<bool>(analytics, "loading"));
                 var snapshot = Field<AnalyticsSnapshot>(analytics, "snapshot");
@@ -177,7 +198,7 @@ internal static class RefreshUi
                     Field<Button>(analytics, "export").Enabled,
                     "Analytics and export recover after the database becomes readable");
                 tabs.SelectedIndex = 3;
-                var endpoints = Field<EndpointView>(window, "endpoints");
+                var endpoints = tabs.SelectedTab!.Controls.OfType<EndpointView>().Single();
                 await Until(() => !Field<bool>(endpoints, "loading"));
                 var events = Field<List<EndpointRow>>(endpoints, "rows");
                 await Task.Delay(2100);
@@ -185,7 +206,7 @@ internal static class RefreshUi
                 Check(ReferenceEquals(events, Field<List<EndpointRow>>(endpoints, "rows")),
                     "Unchanged endpoint pages skip decoding and grid replacement");
                 tabs.SelectedIndex = 4;
-                var readiness = Field<ReadinessView>(window, "readiness");
+                var readiness = tabs.SelectedTab!.Controls.OfType<ReadinessView>().Single();
                 await Until(() => readiness.Snapshot is not null && !Field<bool>(readiness, "loading"));
                 var cohorts = readiness.Snapshot!.Rows;
                 var packets = readiness.Snapshot.Coverage.Sum(row => row.Packets);
@@ -318,7 +339,7 @@ internal static class RefreshUi
                         tls_name='TLS 1.2',tls_version=771,crypto_json='{}',group_name='X25519',key_exchange='X25519'
                     WHERE id=(SELECT min(id) FROM connections);
                     UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
-                    """;
+                    """ + DatabaseSource.RebuildEvidenceColumns;
                 using var drilldownReadiness = new ReadinessView(settings);
                 using var drilldownPolicies = new PoliciesView(settings);
                 var clicked = typeof(DataGridView).GetMethod("OnCellDoubleClick",

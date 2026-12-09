@@ -36,11 +36,16 @@ internal sealed class CertificatesView : JournalView
     private readonly CommandButton next = new() { Text = "&Next", AutoSize = true, Enabled = false };
     private readonly Label usageStatus = new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false };
     private readonly PageNavigator<string> pages = new("");
-    private CancellationTokenSource? detailCancellation;
     private bool applying;
     private string selectedKey = "";
     private List<CertificateRow> rows = [];
     protected override string ScopeKey => filter.Text;
+
+    internal static void DisplayCertificate(byte[] der, IntPtr owner)
+    {
+        using var certificate = X509CertificateLoader.LoadCertificate(der);
+        X509Certificate2UI.DisplayCertificate(certificate, owner);
+    }
 
     public CertificatesView(ViewerSettings settings) : base(settings)
     {
@@ -190,7 +195,7 @@ internal sealed class CertificatesView : JournalView
         export.Visible = inspect.Visible = row is not null;
         if (row is null || Source is null)
         {
-            detailCancellation?.Cancel();
+            CancelDetailLoad();
             selectedKey = "";
             uses.Rows.Clear();
             details.Clear("Select a certificate to inspect metadata and observed usage.");
@@ -207,10 +212,7 @@ internal sealed class CertificatesView : JournalView
         if (selectedKey == key)
             return;
         selectedKey = key;
-        detailCancellation?.Cancel();
-        detailCancellation?.Dispose();
-        detailCancellation = CancellationTokenSource.CreateLinkedTokenSource(ClosingToken);
-        var token = detailCancellation.Token;
+        var token = RestartDetailLoad();
         var source = Source;
         uses.Rows.Clear();
         usageStatus.Text = "Loading certificate usage…";
@@ -270,10 +272,7 @@ internal sealed class CertificatesView : JournalView
             if (IsDisposed || Source != source || cancellation.IsCancellationRequested)
                 return;
             if (nativeViewer)
-            {
-                using var certificate = X509CertificateLoader.LoadCertificate(der);
-                X509Certificate2UI.DisplayCertificate(certificate, Handle);
-            }
+                DisplayCertificate(der, Handle);
             else
             {
                 var contents = pem ? Encoding.ASCII.GetBytes(PemEncoding.WriteString("CERTIFICATE", der)) : der;
@@ -304,14 +303,14 @@ internal sealed class CertificatesView : JournalView
 
     public override void Pause()
     {
-        detailCancellation?.Cancel();
+        CancelDetailLoad();
         selectedKey = "";
         base.Pause();
     }
 
     protected override void ClearResult()
     {
-        detailCancellation?.Cancel();
+        CancelDetailLoad();
         selectedKey = "";
         rows = [];
         applying = true;
@@ -325,16 +324,5 @@ internal sealed class CertificatesView : JournalView
         grid.SetEmptyState(Source is null ? "No certificate evidence loaded" : "Loading certificates…",
             "Connect to a capture with observed public certificates.", Source is null ? "Connect…" : "",
             Source is null ? Connect : null);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-        {
-            detailCancellation?.Cancel();
-            detailCancellation?.Dispose();
-            detailCancellation = null;
-        }
-        base.Dispose(disposing);
     }
 }

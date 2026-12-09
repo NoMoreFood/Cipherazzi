@@ -60,7 +60,6 @@ internal sealed class HttpSpyView : InvestigationView
     private HttpBodyFile? requestFile, responseFile;
     private string summaryText = "", notice = "";
     internal HttpBodyFile? ResponseFile => responseFile;
-    private CancellationTokenSource? detailCancellation;
     public event Action<HttpExchangeRow>? ConnectionRequested;
 
     public HttpSpyView(ViewerSettings settings) : base(settings)
@@ -204,10 +203,7 @@ internal sealed class HttpSpyView : InvestigationView
             if (detail is null)
                 return;
             var loaded = detail;
-            detailCancellation?.Cancel();
-            detailCancellation?.Dispose();
-            detailCancellation = CancellationTokenSource.CreateLinkedTokenSource(ClosingToken);
-            var token = detailCancellation.Token;
+            var token = RestartDetailLoad();
             try { await TrackAsync(PresentAsync(loaded, token)); }
             catch (OperationCanceledException) { }
             catch (Exception error)
@@ -484,14 +480,14 @@ internal sealed class HttpSpyView : InvestigationView
 
     private async Task SelectionAsync()
     {
-        detailCancellation?.Cancel();
         if (grid.CurrentRow is not { Index: >= 0 } selected || selected.Index >= rows.Count || Source is null)
+        {
+            CancelDetailLoad();
             return;
+        }
+        var token = RestartDetailLoad();
         var row = rows[selected.Index];
         Clear("Reading message…");
-        detailCancellation?.Dispose();
-        detailCancellation = CancellationTokenSource.CreateLinkedTokenSource(ClosingToken);
-        var token = detailCancellation.Token;
         var selectedSource = Source;
         try
         {
@@ -555,10 +551,8 @@ internal sealed class HttpSpyView : InvestigationView
     }
 
     protected override string QueryKey(Query query) => query.Search;
-    protected override TimeSpan RefreshInterval => UiTheme.LiveViewPollInterval;
     protected override bool HoldsPage => pages.Page > 0;
     protected override bool PagedByJournal => true;
-    protected override DateTime NextTimedRefresh(object result) => DateTime.MaxValue;
     protected override void ShowLoading() => Status.Text = "Reading HTTP Spy messages…";
 
     public override void Reset()
@@ -569,7 +563,7 @@ internal sealed class HttpSpyView : InvestigationView
 
     protected override void ClearResult()
     {
-        detailCancellation?.Cancel();
+        CancelDetailLoad();
         summaryText = "";
         rows.Clear();
         grid.Rows.Clear();
@@ -595,8 +589,7 @@ internal sealed class HttpSpyView : InvestigationView
         rows = snapshot.Rows;
         grid.Rows.Clear();
         foreach (var row in rows)
-            grid.Rows.Add(DateTimeOffset.FromUnixTimeMilliseconds(
-                    row.StartedUs / DatabaseSource.MicrosecondsPerMillisecond).ToLocalTime()
+            grid.Rows.Add(DatabaseSource.FromUnixMicroseconds(row.StartedUs).ToLocalTime()
                 .ToString("MM-dd HH:mm:ss.fff", CultureInfo.CurrentCulture), row.Process,
                 row.State == "encrypted" ? "TLS" : row.Method,
                 row.Status?.ToString(CultureInfo.CurrentCulture) ?? "",
@@ -614,10 +607,7 @@ internal sealed class HttpSpyView : InvestigationView
                     "encrypted" => "Encrypted",
                     _ => row.State
                 });
-        if (position.Selected >= 0)
-            grid.CurrentCell = grid.Rows[position.Selected].Cells[0];
-        if (position.FirstVisible >= 0)
-            grid.FirstDisplayedScrollingRowIndex = position.FirstVisible;
+        grid.RestorePosition(position);
         previous.Enabled = pages.Page > 0;
         next.Enabled = snapshot.HasMore;
         var summary = snapshot.Summary;
@@ -658,12 +648,7 @@ internal sealed class HttpSpyView : InvestigationView
     protected override void Dispose(bool disposing)
     {
         if (disposing)
-        {
             hints.Dispose();
-            detailCancellation?.Cancel();
-            detailCancellation?.Dispose();
-            detailCancellation = null;
-        }
         base.Dispose(disposing);
     }
 }

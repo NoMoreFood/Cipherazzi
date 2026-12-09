@@ -59,6 +59,8 @@ internal sealed class ReadinessView : JournalView
 
     public ReadinessView(ViewerSettings settings) : base(settings)
     {
+        // Lay out the nested evidence and coverage tables once their initial content is ready.
+        SuspendLayout();
         window = WindowChoice();
         dimension.Items.AddRange(PqcInsights.Dimensions);
         dimension.SelectedIndex = 0;
@@ -80,6 +82,7 @@ internal sealed class ReadinessView : JournalView
             ColumnCount = 1,
             RowCount = 4
         };
+        root.SuspendLayout();
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
         root.RowStyles.Add(new(SizeType.AutoSize));
         root.RowStyles.Add(new(SizeType.AutoSize));
@@ -209,6 +212,8 @@ internal sealed class ReadinessView : JournalView
                 Filter(row.ServerName);
         };
         ClearResult();
+        root.ResumeLayout(false);
+        ResumeLayout(true);
     }
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -233,17 +238,16 @@ internal sealed class ReadinessView : JournalView
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
     {
         fixedRange = query.HasDateRange;
-        window.Parent!.Visible = !fixedRange;
-        var minutes = WindowMinutes(window);
-        var group = dimension.Text;
-        var policies = Settings.ScopedPolicies.Select(policy => policy.Clone()).ToArray();
-        var since = Since(minutes);
-        return (connection, token) => PqcInsights.Read(source, query, since, long.MaxValue, group, policies, token,
-            connection: connection);
+        return PreparePqcRead(source, query, window, dimension.Text, includeReadiness: true);
     }
 
-    protected override DateTime NextTimedRefresh(object result) => fixedRange ? DateTime.MaxValue :
-        NextWindowExpiry((PqcSnapshot)result, WindowMinutes(window));
+    protected override DateTime NextTimedRefresh(object result)
+    {
+        var minutes = BaselineMinutes;
+        var rows = ((PqcSnapshot)result).Rows;
+        return minutes == 0 || rows.Count == 0 ? DateTime.MaxValue :
+            NextWindowExpiry(rows.Min(row => row.FirstUs), minutes);
+    }
 
     protected override Func<DbConnection, CancellationToken, object> PrepareStatusRead(DatabaseSource source,
         Query query)
@@ -370,11 +374,7 @@ internal sealed class ReadinessView : JournalView
             var candidate = MigrationBaseline.Capture(snapshot, BaselineMinutes);
             Status.Text = "Saving migration baseline…";
             await candidate.SaveAsync(path, ClosingToken);
-            if (IsDisposed || ClosingToken.IsCancellationRequested)
-                return;
-            baseline = candidate;
-            Status.Text = "Migration baseline saved.";
-            UpdateComparison();
+            ApplyBaseline(candidate, "Migration baseline saved.");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException)
@@ -396,16 +396,21 @@ internal sealed class ReadinessView : JournalView
         {
             Status.Text = "Loading migration baseline…";
             var candidate = await MigrationBaseline.LoadAsync(path, ClosingToken);
-            if (IsDisposed || ClosingToken.IsCancellationRequested)
-                return;
-            baseline = candidate;
-            Status.Text = "Migration baseline loaded.";
-            UpdateComparison();
+            ApplyBaseline(candidate, "Migration baseline loaded.");
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             System.Text.Json.JsonException)
         { if (!IsDisposed) Status.Text = "Baseline could not be loaded. " + error.Message; }
         catch (OperationCanceledException) { }
+    }
+
+    private void ApplyBaseline(MigrationBaseline candidate, string message)
+    {
+        if (IsDisposed || ClosingToken.IsCancellationRequested)
+            return;
+        baseline = candidate;
+        Status.Text = message;
+        UpdateComparison();
     }
 
     private void UpdateComparison()

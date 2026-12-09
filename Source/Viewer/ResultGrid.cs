@@ -62,6 +62,9 @@ internal sealed class ResultGrid : DataGridView
             return;
 
         // Keep compact rows readable when Windows text size or monitor DPI changes.
+        void SizeHeader(DataGridViewColumn column, float spacing) =>
+            column.MinimumWidth = TextRenderer.MeasureText(column.HeaderText, grid.Font).Width +
+                (int)((column.SortMode == DataGridViewColumnSortMode.Automatic ? 28 : 12) * spacing);
         void UpdateMetrics()
         {
             var spacing = Math.Max(1, grid.DeviceDpi / UiTheme.DefaultDpiF);
@@ -70,15 +73,14 @@ internal sealed class ResultGrid : DataGridView
             foreach (DataGridViewRow row in grid.Rows)
                 row.Height = grid.RowTemplate.Height;
             foreach (DataGridViewColumn column in grid.Columns)
-                column.MinimumWidth = TextRenderer.MeasureText(column.HeaderText, grid.Font).Width +
-                    (int)((column.SortMode == DataGridViewColumnSortMode.Automatic ? 28 : 12) * spacing);
+                SizeHeader(column, spacing);
         }
         grid.FontChanged += (_, _) => UpdateMetrics();
         grid.DpiChangedAfterParent += (_, _) => UpdateMetrics();
         grid.ColumnAdded += (_, e) =>
         {
             e.Column.Width = e.Column.Width * grid.DeviceDpi / UiTheme.DefaultDpi;
-            UpdateMetrics();
+            SizeHeader(e.Column, Math.Max(1, grid.DeviceDpi / UiTheme.DefaultDpiF));
         };
         UpdateMetrics();
     }
@@ -102,6 +104,14 @@ internal sealed class ResultGrid : DataGridView
         // At the top of a live page, allow new arrivals to appear above the previous first row.
         var first = FirstDisplayedScrollingRowIndex;
         return (Find(CurrentRow?.Index ?? -1), first > 0 ? Find(first) : -1);
+    }
+
+    public void RestorePosition((int Selected, int FirstVisible) position)
+    {
+        if (position.Selected >= 0)
+            CurrentCell = Rows[position.Selected].Cells[0];
+        if (position.FirstVisible >= 0)
+            FirstDisplayedScrollingRowIndex = position.FirstVisible;
     }
 
     public void SetEmptyState(string title, string message, string actionText = "", Action? action = null)
