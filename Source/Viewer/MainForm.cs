@@ -9,30 +9,30 @@ internal sealed partial class MainForm : Form
     private readonly ResultGrid grid = new();
     private readonly InputTextBox search = new();
     private readonly ChoiceBox protocol = new() { AutoSize = true };
-    private readonly CheckBox incomplete = new() { Text = "Partial e&xchanges", AutoSize = true };
+    private readonly CheckBox incomplete = new() { Text = "Partial E&xchanges", AutoSize = true };
     private readonly CheckBox live = new() { Text = "&Live", Checked = true, AutoSize = true, Visible = false };
     private readonly CommandButton refresh = new() { Text = "&Refresh", AutoSize = true, Visible = false };
-    private readonly CommandButton health = new() { Text = "Capture &health", AutoSize = true, Visible = false };
+    private readonly CommandButton health = new() { Text = "Capture &Health", AutoSize = true, Visible = false };
     private readonly CommandButton filterDialog = new()
     {
         Text = "&Filters…",
         AutoSize = true,
-        AccessibleName = "Dates, field filters, and saved searches"
+        AccessibleName = "Dates, Field Filters, and Saved Searches"
     };
     private readonly CommandButton report = new()
     {
-        Text = "&Bulk export…",
+        Text = "&Bulk Export…",
         AutoSize = true,
         Visible = false,
-        AccessibleName = "Export matching evidence"
+        AccessibleName = "Export Matching Evidence"
     };
     private Query connectionScope = new("", "", false, PageCursor.Newest);
     private Query endpointScope = new("", "", false, PageCursor.Newest);
     private readonly CommandButton collect = new()
     {
-        Text = "La&unch collector…",
+        Text = "La&unch Collector…",
         AutoSize = true,
-        AccessibleName = "Start the collector"
+        AccessibleName = "Start the Collector"
     };
     private const int CollectorPollMilliseconds = 3000;
     private const int FilterDebounceMilliseconds = 350;
@@ -49,12 +49,12 @@ internal sealed partial class MainForm : Form
     private bool exportingHar;
     private readonly TableLayoutPanel filters;
     private readonly TableLayoutPanel navigation;
-    private readonly CommandButton previous = new() { Text = "&Newer", AutoSize = true, Enabled = false };
-    private readonly CommandButton next = new() { Text = "Ol&der", AutoSize = true, Enabled = false };
+    private readonly CommandButton previous = CommandButton.NewerPage();
+    private readonly CommandButton next = CommandButton.OlderPage();
     private readonly Label pageLabel = new()
     {
         AutoSize = true,
-        Text = "No database connected",
+        Text = "No Database Connected",
         Anchor = AnchorStyles.Left,
         UseMnemonic = false
     };
@@ -65,7 +65,7 @@ internal sealed partial class MainForm : Form
     private readonly WorkspaceTabs tabs = new()
     {
         Dock = DockStyle.Fill,
-        AccessibleName = "Workspace views",
+        AccessibleName = "Workspace Views",
         ShowToolTips = true
     };
     private readonly List<InvestigationView> views = [];
@@ -106,7 +106,7 @@ internal sealed partial class MainForm : Form
         this.settings = settings;
         live.Checked = this.settings.Live;
         timer.Interval = this.settings.PollMilliseconds;
-        Text = "Cipherazzi — Network cryptography";
+        Text = "Cipherazzi — Network Cryptography";
         Icon = applicationIcon;
         Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
@@ -126,18 +126,14 @@ internal sealed partial class MainForm : Form
             Padding = new Padding(8, 6, 8, 4)
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.StretchRow(3);
         var commands = new FlowLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
             Margin = Padding.Empty,
-            AccessibleName = "Main commands"
+            AccessibleName = "Main Commands"
         };
         var open = new CommandButton { Text = "&Connect…", AutoSize = true };
         var configure = new CommandButton { Text = "&Options…", AutoSize = true };
@@ -145,7 +141,7 @@ internal sealed partial class MainForm : Form
         live.Anchor = AnchorStyles.Left;
         live.Margin = new Padding(6, 3, 6, 3);
         commands.Controls.AddRange([open, refresh, live, collect, report, configure, health, help]);
-        databaseLabel.Text = "No database connected";
+        databaseLabel.Text = "No Database Connected";
         databaseLabel.AutoSize = true;
         databaseLabel.Dock = DockStyle.None;
         databaseLabel.TextAlign = ContentAlignment.MiddleLeft;
@@ -172,15 +168,14 @@ internal sealed partial class MainForm : Form
             Padding = new Padding(6, 4, 6, 4),
             Visible = this.settings.Warning is not null
         };
-        configurationNotice.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        configurationNotice.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        configurationNotice.StretchColumns(0);
         var configurationWarning = new Label
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
             UseMnemonic = false,
             Text = this.settings.Warning ?? "",
-            AccessibleName = "Configuration warning",
+            AccessibleName = "Configuration Warning",
             AccessibleRole = AccessibleRole.Alert
         };
         var dismiss = new CommandButton
@@ -188,7 +183,7 @@ internal sealed partial class MainForm : Form
             Text = "Dismiss",
             AutoSize = true,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            AccessibleName = "Dismiss configuration warning"
+            AccessibleName = "Dismiss Configuration Warning"
         };
         dismiss.Click += (_, _) => configurationNotice.Visible = false;
         configurationNotice.Controls.Add(configurationWarning, 0, 0);
@@ -202,16 +197,11 @@ internal sealed partial class MainForm : Form
             ColumnCount = 6,
             Margin = new Padding(0, 2, 0, 4)
         };
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        filters.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        filters.StretchColumns(1);
         filters.Controls.Add(new Label { Text = "&Search", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         search.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-        search.PlaceholderText = "SNI, address, process, cipher, or group";
-        search.AccessibleName = "Search SNI, IP address, or process name";
+        search.PlaceholderText = "SNI, Address, Process, Cipher, or Group";
+        search.AccessibleName = "Search SNI, IP Address, or Process Name";
         search.MaxLength = Query.MaximumSearchLength;
         filters.Controls.Add(search, 1, 0);
         var protocolLabel = new Label
@@ -222,10 +212,9 @@ internal sealed partial class MainForm : Form
             Margin = new Padding(8, 3, 4, 3)
         };
         filters.Controls.Add(protocolLabel, 2, 0);
-        protocol.DropDownStyle = ComboBoxStyle.DropDownList;
         protocol.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         protocol.MinimumSize = new Size(160, 0);
-        protocol.AccessibleName = "Observed protocol";
+        protocol.AccessibleName = "Observed Protocol";
         protocol.Items.AddRange(FilterDialog.ProtocolNames);
         protocol.SelectedIndex = 0;
         filters.Controls.Add(protocol, 3, 0);
@@ -238,7 +227,7 @@ internal sealed partial class MainForm : Form
         // Bound the displayed rows and avoid measuring every cell during live refresh.
         ResultGrid.Configure(grid, sizeToFont: false);
         grid.Name = "ConnectionsGrid";
-        grid.AccessibleName = "Observed connections";
+        grid.AccessibleName = "Observed Connections";
         grid.AllowUserToOrderColumns = true;
         grid.AutoGenerateColumns = false;
         grid.VirtualMode = true;
@@ -276,7 +265,7 @@ internal sealed partial class MainForm : Form
         ApplyColumns();
         var split = UiLayout.Split(Orientation.Horizontal, new(1300, 600), 370, firstMinimum: 140);
         split.Panel1.Controls.Add(grid);
-        details.AccessibleName = "Selected observation details";
+        details.AccessibleName = "Selected Observation Details";
         details.Clear("No observation selected.");
         split.Panel2.Controls.Add(details);
         // Create investigation controls on first selection, when their source and theme are known.
@@ -287,9 +276,9 @@ internal sealed partial class MainForm : Form
                 () => new AnalyticsView(settings, visual: true)),
             ("Analytics", "Compare counts of observed protocols, algorithms, and applications.",
                 () => new AnalyticsView(settings, visual: false)),
-            ("Endpoint telemetry", "Inspect cryptographic reports from applications and providers.",
+            ("Endpoint Telemetry", "Inspect cryptographic reports from applications and providers.",
                 () => new EndpointView(settings)),
-            ("PQC readiness", "Assess post-quantum cryptography use and compare migration baselines.",
+            ("PQC Readiness", "Assess post-quantum cryptography use and compare migration baselines.",
                 () => new ReadinessView(settings)),
             ("Certificates", "Inspect observed public certificates and their cryptographic properties.",
                 () => new CertificatesView(settings)),
@@ -312,9 +301,7 @@ internal sealed partial class MainForm : Form
             ColumnCount = 3,
             Margin = Padding.Empty
         };
-        navigation.ColumnStyles.Add(new(SizeType.AutoSize));
-        navigation.ColumnStyles.Add(new(SizeType.AutoSize));
-        navigation.ColumnStyles.Add(new(SizeType.Percent, 100));
+        navigation.StretchColumns(2);
         navigation.Controls.Add(previous, 0, 0);
         navigation.Controls.Add(next, 1, 0);
         pageLabel.Anchor = AnchorStyles.Left;
@@ -334,7 +321,7 @@ internal sealed partial class MainForm : Form
         collect.Click += async (_, _) => await TrackAsync(StartCollectorAsync());
         collectorTimer.Tick += (_, _) => UpdateCollectorAction();
         UpdateCollectorAction();
-        grid.SetEmptyState("Open a capture journal", "View an existing local journal or replicated server database. " +
+        grid.SetEmptyState("Open a Capture Journal", "View an existing local journal or replicated server database. " +
             "Start the collector separately.", "Connect…", OpenDatabase);
 
         // Explain viewer commands and expose the same guidance to assistive tools.
@@ -370,14 +357,14 @@ internal sealed partial class MainForm : Form
             await RefreshWorkspaceAsync(clear: true);
         };
         var columnMenu = new ContextMenuStrip();
-        columnMenu.Items.Add("Display &options…", null, (_, _) => configure.PerformClick());
+        columnMenu.Items.Add("Display &Options…", null, (_, _) => configure.PerformClick());
         grid.ColumnHeaderMouseClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Right)
                 columnMenu.Show(Cursor.Position);
         };
         refresh.Click += async (_, _) => await RefreshWorkspaceAsync();
-        health.Click += (_, _) => ShowText("Capture health", diagnostics);
+        health.Click += (_, _) => ShowText("Capture Health", diagnostics);
         details.CertificateRequested += async hash => await TrackAsync(OpenCertificateAsync(hash));
         help.Click += (_, _) =>
         {
@@ -411,10 +398,10 @@ internal sealed partial class MainForm : Form
             UpdateReportAction();
             search.PlaceholderText = ActiveView switch
             {
-                EndpointView => "Provider, event, peer, or cipher",
-                HttpSpyView => "Host, header, body, process; header:x-api, body:error, status:4xx",
-                CertificatesView => "Subject, issuer, SAN, fingerprint, computer, or application",
-                _ => "SNI, address, process, cipher, or group"
+                EndpointView => "Provider, Event, Peer, or Cipher",
+                HttpSpyView => "Host, Header, Body, Process; header:x-api, body:error, status:4xx",
+                CertificatesView => "Subject, Issuer, SAN, Fingerprint, Computer, or Application",
+                _ => "SNI, Address, Process, Cipher, or Group"
             };
             await RefreshWorkspaceAsync(clear: true);
         };
@@ -445,7 +432,7 @@ internal sealed partial class MainForm : Form
         {
             if (live.Checked && !loading && !debounce.Enabled)
             {
-                if (tabs.SelectedIndex == 0 && pages.Page == 0)
+                if (tabs.SelectedIndex == 0 && !pages.HasNewer)
                     await RefreshAsync(streaming: true);
                 else if (tabs.SelectedIndex != 0)
                     await RefreshActiveViewAsync(false);
@@ -454,7 +441,7 @@ internal sealed partial class MainForm : Form
         journalDebounce.Tick += async (_, _) =>
         {
             journalDebounce.Stop();
-            if (live.Checked && pages.Page == 0 && !loading && !debounce.Enabled)
+            if (live.Checked && !pages.HasNewer && !loading && !debounce.Enabled)
                 await RefreshWorkspaceAsync(streaming: true);
         };
         live.CheckedChanged += async (_, _) =>
@@ -465,7 +452,7 @@ internal sealed partial class MainForm : Form
                 refresh.Enabled = true;
                 PauseViews();
             }
-            if (live.Checked && pages.Page == 0)
+            if (live.Checked && !pages.HasNewer)
                 await RefreshWorkspaceAsync();
             UpdatePageLabel();
         };
@@ -521,9 +508,7 @@ internal sealed partial class MainForm : Form
             Close();
         };
         SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
-        FontChanged += (_, _) => UpdateTextMetrics();
-        DpiChanged += (_, _) => UpdateTextMetrics();
-        UpdateTextMetrics();
+        UiLayout.TrackTextMetrics(this, UpdateTextMetrics);
         UiTheme.Apply(this, this.settings.Theme);
         Shown += async (_, _) =>
         {
@@ -625,9 +610,7 @@ internal sealed partial class MainForm : Form
         else
         {
             connectionScope = query.CopyScope();
-            if (query.Protocol.Length > 0 && !protocol.Items.Contains(query.Protocol))
-                protocol.Items.Add(query.Protocol);
-            protocol.SelectedItem = query.Protocol.Length == 0 ? FilterDialog.ProtocolNames[0] : query.Protocol;
+            FilterDialog.SelectProtocol(protocol, query.Protocol);
             incomplete.Checked = query.Incomplete;
         }
         search.Text = query.Search;
@@ -733,9 +716,9 @@ internal sealed partial class MainForm : Form
             (tabs.SelectedIndex == 0 || ActiveView is EndpointView or PoliciesView or HttpSpyView);
         report.Enabled = source is not null;
         var har = exportCancellation is null ? ActiveView is HttpSpyView : exportingHar;
-        report.Text = exportCancellation is null ? har ? "&Export HAR…" : "&Bulk export…" :
-            har ? "Cancel HAR &export" : "Cancel &bulk export";
-        report.AccessibleName = har ? "Export matching HTTP Spy messages as HAR" : "Export matching evidence";
+        report.Text = exportCancellation is null ? har ? "&Export HAR…" : "&Bulk Export…" :
+            har ? "Cancel HAR &Export" : "Cancel &Bulk Export";
+        report.AccessibleName = har ? "Export Matching HTTP Spy Messages as HAR" : "Export Matching Evidence";
         UpdateFilterHint();
     }
 
@@ -750,10 +733,10 @@ internal sealed partial class MainForm : Form
         {
             using var har = new SaveFileDialog
             {
-                Filter = "HAR files (*.har)|*.har",
+                Filter = "HAR Files (*.har)|*.har",
                 DefaultExt = "har",
                 FileName = "Cipherazzi-httpspy.har",
-                Title = "Export matching HTTP Spy messages as HAR"
+                Title = "Export Matching HTTP Spy Messages as HAR"
             };
             if (har.ShowDialog(this) == DialogResult.OK)
                 await ExportHarAsync(har.FileName);
@@ -767,10 +750,10 @@ internal sealed partial class MainForm : Form
         };
         using var dialog = new SaveFileDialog
         {
-            Filter = "CSV files (*.csv)|*.csv|JSON Lines (*.jsonl)|*.jsonl",
+            Filter = "CSV Files (*.csv)|*.csv|JSON Lines (*.jsonl)|*.jsonl",
             DefaultExt = "csv",
             FileName = "Cipherazzi-" + kind.ToString().ToLowerInvariant() + ".csv",
-            Title = "Export all matching " + kind.ToString().ToLowerInvariant()
+            Title = "Export All Matching " + kind
         };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             await ExportMatchingAsync(dialog.FileName, kind);
@@ -961,7 +944,7 @@ internal sealed partial class MainForm : Form
     {
         healthRefreshed = DateTime.UtcNow;
         status.ForeColor = UiTheme.Foreground;
-        status.Text = health.Health.Replace("Latest session:", "Capture session:", StringComparison.Ordinal) +
+        status.Text = health.Health.Replace("Latest Session:", "Capture Session:", StringComparison.Ordinal) +
             $" · Checked {DateTime.Now:T}";
         hints.SetToolTip(status, status.Text);
         diagnostics = health.Diagnostics;
@@ -1000,7 +983,7 @@ internal sealed partial class MainForm : Form
         ResetPages();
         rows = [];
         grid.RowCount = 0;
-        grid.SetEmptyState("Filtering connections…", "Updating observations for the selected filters.");
+        grid.SetEmptyState("Filtering Connections…", "Updating observations for the selected filters.");
         previous.Enabled = next.Enabled = false;
         details.Clear("Filtering observations…");
         detailKey = "";
@@ -1079,9 +1062,9 @@ internal sealed partial class MainForm : Form
 
     private void UpdatePageLabel()
     {
-        pageLabel.Text = $"Page {pages.Page + 1}  •  {rows.Count:N0} observations  •  " +
-            (pages.Page > 0 ? "Viewer updates: historical page" : live.Checked ? "Viewer updates: live" :
-                "Viewer updates: paused");
+        pageLabel.Text = $"Page {pages.PageNumber}  •  {rows.Count:N0} observations  •  " +
+            (pages.HasNewer ? "Viewer Updates: historical page" : live.Checked ? "Viewer Updates: live" :
+                "Viewer Updates: paused");
     }
 
     private Task RefreshAsync(bool clear = false, bool streaming = false) =>
@@ -1104,7 +1087,7 @@ internal sealed partial class MainForm : Form
             connectionPage = null;
             rows = [];
             grid.RowCount = 0;
-            grid.SetEmptyState("Loading connections…", "Reading observations from the connected database.");
+            grid.SetEmptyState("Loading Connections…", "Reading observations from the connected database.");
             details.Clear("Loading observations…");
             pageLabel.Text = "Loading…";
         }
@@ -1133,7 +1116,7 @@ internal sealed partial class MainForm : Form
             // A replacement journal has its own row identities and pagination cursors.
             if (journalIdentity.Length > 0 && journalIdentity != snapshot.Stamp.Identity)
             {
-                var historical = pages.Page > 0;
+                var historical = pages.HasNewer;
                 ResetPages();
                 rows = [];
                 grid.RowCount = 0;
@@ -1156,9 +1139,9 @@ internal sealed partial class MainForm : Form
                 applying = true;
                 rows = snapshot.Rows;
                 grid.RowCount = rows.Count;
-                grid.SetEmptyState("No matching connections",
+                grid.SetEmptyState("No Matching Connections",
                     "Clear filters or include partial exchanges to broaden the view.",
-                    "Clear filters", ClearFilters);
+                    "Clear Filters", ClearFilters);
                 if (position.Selected >= 0)
                     grid.CurrentCell = grid.Rows[position.Selected].Cells[grid.CurrentCell?.ColumnIndex ??
                         grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index];
@@ -1173,8 +1156,7 @@ internal sealed partial class MainForm : Form
             }
             connectionPage = snapshot;
             journalIdentity = snapshot.Stamp.Identity;
-            next.Enabled = snapshot.HasMore;
-            previous.Enabled = pages.Page > 0;
+            pages.UpdateButtons(previous, next, snapshot.HasMore);
             UpdatePageLabel();
         }
         catch (OperationCanceledException) { }
@@ -1189,8 +1171,8 @@ internal sealed partial class MainForm : Form
             if (clear)
             {
                 details.Clear(error.Message);
-                pageLabel.Text = "No observations";
-                grid.SetEmptyState("Connections unavailable", "Check the database connection and refresh to retry.",
+                pageLabel.Text = "No Observations";
+                grid.SetEmptyState("Connections Unavailable", "Check the database connection and refresh to retry.",
                     "Refresh", () => refresh.PerformClick());
             }
         }
@@ -1265,7 +1247,7 @@ internal sealed partial class MainForm : Form
         catch (OperationCanceledException) { return; }
         catch (Exception error)
         {
-            properties = [new("Certificates", "Read status", error.Message)];
+            properties = [new("Certificates", "Read Status", error.Message)];
         }
         if (IsDisposed || key != detailKey || token.IsCancellationRequested || SelectedRow is not { } current ||
             current.Id != row.Id)

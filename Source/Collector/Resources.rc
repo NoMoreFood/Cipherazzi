@@ -19,7 +19,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Cipherazzi"
-            VALUE "FileDescription", "Cipherazzi network cryptography collector"
+            VALUE "FileDescription", "Cipherazzi Network Cryptography Collector"
             VALUE "FileVersion", CIPHERAZZI_VERSION_TEXT ".0"
             VALUE "InternalName", "Cipherazzi.Collector"
             VALUE "OriginalFilename", "Cipherazzi.Collector.exe"

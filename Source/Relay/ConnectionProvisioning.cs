@@ -79,7 +79,7 @@ internal static class ConnectionProvisioning
 
     private static string ReadConnection()
     {
-        Console.Error.Write("Connection string (input hidden): ");
+        Console.Error.Write("Connection String (Input Hidden): ");
         if (Console.IsInputRedirected)
         {
             Console.InputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);

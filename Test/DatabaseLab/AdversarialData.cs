@@ -112,7 +112,7 @@ internal static class AdversarialData
         var page = Database.Read(source, new Query("", "", false, PageCursor.Newest), default);
         var damaged = page.Rows.MinBy(row => row.Id)!;
         if (page.Rows.Count != 2 || !damaged.Value("Findings").Contains("could not be read") ||
-            damaged.Properties.All(property => property.Name != "Read status") ||
+            damaged.Properties.All(property => property.Name != "Read Status") ||
             page.Rows.MaxBy(row => row.Id)!.Value("GroupClass") != "Classical")
             throw new InvalidOperationException("A damaged row hid its neighbor or lost the evidence warning.");
         results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });

@@ -7,7 +7,7 @@ internal sealed class ImagePreviewDialog : Form
     {
         Dock = DockStyle.Fill,
         Margin = Padding.Empty,
-        AccessibleName = "Image preview"
+        AccessibleName = "Image Preview"
     };
 
     public Size ImageSize => picture.Image?.Size ?? Size.Empty;
@@ -35,8 +35,7 @@ internal sealed class ImagePreviewDialog : Form
         };
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.StretchRow(0);
         layout.Controls.Add(picture, 0, 0);
         layout.Controls.Add(close, 0, 1);
         Controls.Add(layout);

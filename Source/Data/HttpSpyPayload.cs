@@ -73,7 +73,7 @@ public static class HttpPayload
             if (decoded.Length > 0)
             {
                 var value = HttpMessageText.LooksLikeText(decoded) ? Encoding.UTF8.GetString(decoded) : "";
-                return "Gzip body\r\n\r\n" + (Format(type is "application/gzip" or "application/x-gzip" ?
+                return "Gzip Body\r\n\r\n" + (Format(type is "application/gzip" or "application/x-gzip" ?
                     "application/octet-stream" : contentType, decoded, value, depth + 1) ??
                     (value.Length > 0 ? value : HttpMessageText.HexDump(decoded, MaximumInlineStringBytes))) +
                     (note.Length > 0 ? "\r\n\r\n(" + note + ")" : "");
@@ -87,7 +87,7 @@ public static class HttpPayload
         if (type.Contains("protobuf") || type is "application/proto" or "application/vnd.google.protobuf")
             return Protobuf(body, false);
         if (untyped && body.Length >= 2 && !HttpMessageText.LooksLikeText(body) &&
-            Identify(body).Kind == "Binary data" && Protobuf(body, false) is { } protobuf)
+            Identify(body).Kind == "Binary Data" && Protobuf(body, false) is { } protobuf)
             return protobuf;
         if (type is "application/x-ndjson" or "application/jsonl" or "application/x-jsonlines")
         {
@@ -150,7 +150,7 @@ public static class HttpPayload
                 var wire = (int)(tag & 7);
                 if (number is 0 or > MaximumProtobufFieldNumber)
                     throw new InvalidDataException();
-                output.Append("Field ").Append(number).Append(" (wire ").Append(wire).Append("): ");
+                output.Append("Field ").Append(number).Append(" (Wire ").Append(wire).Append("): ");
                 if (wire == 0)
                     output.Append("varint ").Append(Varint(end));
                 else if (wire is 1 or 5)
@@ -203,7 +203,7 @@ public static class HttpPayload
                 offset += 5;
                 if (length > body.Length - offset)
                     return null;
-                output.Append("gRPC message ").Append(message).Append("\r\n");
+                output.Append("gRPC Message ").Append(message).Append("\r\n");
                 if (compressed)
                 {
                     var bytes = body.AsSpan(offset, (int)length).ToArray();
@@ -369,9 +369,9 @@ public static class HttpPayload
             using var certificate = text.StartsWith("-----BEGIN", StringComparison.Ordinal) ?
                 X509Certificate2.CreateFromPem(text) : X509CertificateLoader.LoadCertificate(body);
             return string.Join("\r\n", $"Subject = {certificate.Subject}", $"Issuer = {certificate.Issuer}",
-                $"Serial number = {certificate.SerialNumber}",
-                $"Valid from = {certificate.NotBefore.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC",
-                $"Valid to = {certificate.NotAfter.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC",
+                $"Serial Number = {certificate.SerialNumber}",
+                $"Valid From = {certificate.NotBefore.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC",
+                $"Valid To = {certificate.NotAfter.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC",
                 $"Signature = {certificate.SignatureAlgorithm.FriendlyName}",
                 $"SHA-256 = {certificate.GetCertHashString(HashAlgorithmName.SHA256)}");
         }
@@ -386,28 +386,28 @@ public static class HttpPayload
     {
         bool Starts(ReadOnlySpan<byte> prefix) => bytes.AsSpan().StartsWith(prefix);
         if (Starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) && bytes.Length >= 24)
-            return ("PNG image", "png", true);
+            return ("PNG Image", "png", true);
         if (Starts("GIF8"u8) && bytes.Length >= 10)
-            return ("GIF image", "gif", true);
+            return ("GIF Image", "gif", true);
         if (Starts([0xff, 0xd8, 0xff]))
-            return ("JPEG image", "jpg", true);
+            return ("JPEG Image", "jpg", true);
         if (Starts("RIFF"u8) && bytes.Length >= 12 && bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8))
-            return ("WebP image", "webp", true);
+            return ("WebP Image", "webp", true);
         if (Starts("BM"u8) && bytes.Length >= 26 && bytes[14] is 12 or 40 or 108 or 124)
-            return ("BMP image", "bmp", true);
+            return ("BMP Image", "bmp", true);
         if (Starts([0, 0, 1, 0]) && bytes.Length >= 6)
             return ("Icon", "ico", true);
         if (Starts("%PDF-"u8))
-            return ("PDF document", "pdf", false);
+            return ("PDF Document", "pdf", false);
         if (Starts("PK\u0003\u0004"u8))
-            return ("ZIP archive", "zip", false);
+            return ("ZIP Archive", "zip", false);
         if (Starts("\0asm"u8))
-            return ("WebAssembly module", "wasm", false);
+            return ("WebAssembly Module", "wasm", false);
         if (Starts("SQLite format 3\0"u8))
-            return ("SQLite database", "db", false);
+            return ("SQLite Database", "db", false);
         if (Starts("MZ"u8))
-            return ("Windows executable", "exe", false);
-        return Starts("\u007fELF"u8) ? ("ELF executable", "bin", false) : ("Binary data", "bin", false);
+            return ("Windows Executable", "exe", false);
+        return Starts("\u007fELF"u8) ? ("ELF Executable", "bin", false) : ("Binary Data", "bin", false);
     }
 
     // The kind of content, with the pixel size of the pictures that state it up front.
@@ -415,10 +415,10 @@ public static class HttpPayload
     {
         var data = bytes.AsSpan();
         var kind = Identify(bytes).Kind;
-        if (kind == "PNG image")
+        if (kind == "PNG Image")
             kind += $", {BinaryPrimitives.ReadUInt32BigEndian(data[16..])} × " +
                 $"{BinaryPrimitives.ReadUInt32BigEndian(data[20..])} pixels";
-        else if (kind == "GIF image")
+        else if (kind == "GIF Image")
             kind += $", {BinaryPrimitives.ReadUInt16LittleEndian(data[6..])} × " +
                 $"{BinaryPrimitives.ReadUInt16LittleEndian(data[8..])} pixels";
         return $"{kind} · {bytes.Length.ToString("N0", CultureInfo.CurrentCulture)} bytes";
@@ -496,11 +496,11 @@ public static class HttpPayload
         }
         var parts = startLine.Split(' ');
         if (parts.Length > 1 && !parts[0].StartsWith("HTTP/", StringComparison.Ordinal))
-            Query("query string", parts[1]);
-        Query("Location header", HttpMessageText.Header(headers, "Location"));
+            Query("Query String", parts[1]);
+        Query("Location Header", HttpMessageText.Header(headers, "Location"));
         if (HttpMessageText.Header(headers, "Content-Type").Contains("x-www-form-urlencoded",
             StringComparison.OrdinalIgnoreCase))
-            Add("form body", body.Trim());
+            Add("Form Body", body.Trim());
         else if (body.Contains("<input", StringComparison.OrdinalIgnoreCase))
             foreach (Match input in HtmlInput.Matches(body))
             {
@@ -515,7 +515,7 @@ public static class HttpPayload
                         value = text;
                 }
                 if (name is not null && value is not null)
-                    fields.Add(("HTML form field", name, value));
+                    fields.Add(("HTML Form Field", name, value));
             }
         return fields;
     }
@@ -560,7 +560,7 @@ public static class HttpPayload
                 output.Append("  ").Append(name).Append(" = ").Append(value).Append("\r\n");
         }
         if (output.Length == 0 && body.Contains('%'))
-            output.Append("body\r\n").Append(Unescape(body));
+            output.Append("Body\r\n").Append(Unescape(body));
         return output.ToString().TrimEnd();
     }
 
@@ -577,7 +577,7 @@ public static class HttpPayload
 
         // SOAP and artifact resolution exchange the XML directly in the body.
         if (output.Length == 0 && body.Contains("urn:oasis:names:tc:SAML", StringComparison.Ordinal))
-            output.Append("SAML message (body)\r\n").Append(DescribeSaml(Encoding.UTF8.GetBytes(body)));
+            output.Append("SAML Message (Body)\r\n").Append(DescribeSaml(Encoding.UTF8.GetBytes(body)));
         var relay = fields.FirstOrDefault(field => field.Name == "RelayState").Value;
         if (output.Length > 0 && !string.IsNullOrEmpty(relay))
             output.Append("\r\n\r\nRelayState = ").Append(relay);
@@ -618,7 +618,7 @@ public static class HttpPayload
         if (!xml.StartsWith('<') && HttpMessageText.Decode(data, "deflate", out _) is { Length: > 0 } inflated)
         {
             xml = Encoding.UTF8.GetString(inflated).TrimStart('﻿', ' ', '\r', '\n', '\t');
-            compression = "Deflate compressed\r\n";
+            compression = "Deflate Compressed\r\n";
         }
         if (!xml.StartsWith('<') || Parse(xml) is not { Root: { } root } document)
             return "The decoded value is not XML.\r\n" + Readable(data);
@@ -640,15 +640,15 @@ public static class HttpPayload
         Line("Subject", All("NameID").FirstOrDefault()?.Value);
         if (All("Conditions").FirstOrDefault() is { } conditions)
         {
-            Line("Not before", conditions.Attribute("NotBefore")?.Value);
-            Line("Not on or after", conditions.Attribute("NotOnOrAfter")?.Value);
+            Line("Not Before", conditions.Attribute("NotBefore")?.Value);
+            Line("Not on or After", conditions.Attribute("NotOnOrAfter")?.Value);
         }
         Line("Audience", string.Join(", ", All("Audience").Select(element => element.Value.Trim())));
         foreach (var attribute in All("Attribute").Take(MaximumSamlAttributes))
             Line("Attribute " + attribute.Attribute("Name")?.Value, string.Join(", ", attribute.Elements()
                 .Where(element => element.Name.LocalName == "AttributeValue").Select(element => element.Value.Trim())));
         Line("Signature", All("Signature").Any() ? "present, not verified" : null);
-        Line("Encrypted assertion", All("EncryptedAssertion").Any() ? "present, not decrypted" : null);
+        Line("Encrypted Assertion", All("EncryptedAssertion").Any() ? "present, not decrypted" : null);
         return summary.Append("\r\n").Append(Pretty(document)).ToString();
     }
 
@@ -668,7 +668,7 @@ public static class HttpPayload
                     .Append(Pretty(Encoding.UTF8.GetString(header))).Append("\r\nPayload\r\n")
                     .Append(Pretty(Encoding.UTF8.GetString(payload))).Append("\r\n");
                 using var claims = JsonDocument.Parse(payload);
-                foreach (var (name, label) in new[] { ("exp", "Expires"), ("nbf", "Not before"), ("iat", "Issued") })
+                foreach (var (name, label) in new[] { ("exp", "Expires"), ("nbf", "Not Before"), ("iat", "Issued") })
                     if (claims.RootElement.ValueKind == JsonValueKind.Object &&
                         claims.RootElement.TryGetProperty(name, out var value) &&
                         value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var seconds) &&

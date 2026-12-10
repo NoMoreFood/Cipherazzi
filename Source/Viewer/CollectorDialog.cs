@@ -5,29 +5,27 @@ internal sealed class CollectorDialog : Form
 {
     private readonly ChoiceBox mode = new()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
         AutoSize = true,
-        AccessibleName = "Collector mode"
+        AccessibleName = "Collector Mode"
     };
-    private readonly InputTextBox journal = new() { AccessibleName = "Journal file" };
-    private readonly InputTextBox capture = new() { AccessibleName = "Capture file to replay" };
-    private readonly InputTextBox keyLog = new() { AccessibleName = "TLS key log" };
-    private readonly CommandButton target = new() { Text = "Launch target app with key log…", AutoSize = true };
+    private readonly InputTextBox journal = new() { AccessibleName = "Journal File" };
+    private readonly InputTextBox capture = new() { AccessibleName = "Capture File to Replay" };
+    private readonly InputTextBox keyLog = new() { AccessibleName = "TLS Key Log" };
+    private readonly CommandButton target = new() { Text = "Launch Target App With Key Log…", AutoSize = true };
     private string targetApp = "";
     private readonly ChoiceBox traffic = new()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
         AutoSize = true,
-        AccessibleName = "Traffic to capture"
+        AccessibleName = "Traffic to Capture"
     };
     private readonly NumericUpDown duration = Number(0, CollectorOptions.MaximumDurationSeconds, 0);
-    private readonly CheckBox processes = new() { Text = "Attribute connections to &processes", Checked = true };
-    private readonly CheckBox schannel = new() { Text = "Collect Schannel e&vents" };
-    private readonly CheckBox http = new() { Text = "Monitor &HTTP metadata", Checked = true };
-    private readonly CheckBox endpoint = new() { Text = "&Endpoint events only" };
-    private readonly CheckBox classify = new() { Text = "&Classify unknown traffic" };
-    private readonly CheckBox spy = new() { Text = "Decode &web traffic (HTTP Spy)" };
-    private readonly CheckBox credentials = new() { Text = "Keep cookies and c&redentials" };
+    private readonly CheckBox processes = new() { Text = "Attribute Connections to &Processes", Checked = true };
+    private readonly CheckBox schannel = new() { Text = "Collect Schannel E&vents" };
+    private readonly CheckBox http = new() { Text = "Monitor &HTTP Metadata", Checked = true };
+    private readonly CheckBox endpoint = new() { Text = "&Endpoint Events Only" };
+    private readonly CheckBox classify = new() { Text = "&Classify Unknown Traffic" };
+    private readonly CheckBox spy = new() { Text = "Decode &Web Traffic (HTTP Spy)" };
+    private readonly CheckBox credentials = new() { Text = "Keep Cookies and C&redentials" };
     private readonly NumericUpDown bodyKilobytes = Number(0, CollectorOptions.MaximumBodyKilobytes,
         CollectorOptions.DefaultBodyKilobytes);
     private readonly NumericUpDown spyDays = Number(0, CollectorOptions.MaximumRetentionDays,
@@ -48,9 +46,9 @@ internal sealed class CollectorDialog : Form
         Multiline = true,
         ReadOnly = true,
         ScrollBars = ScrollBars.Vertical,
-        AccessibleName = "Collector command line"
+        AccessibleName = "Collector Command Line"
     };
-    private readonly CommandButton start = new() { Text = "&Start collector", AutoSize = true };
+    private readonly CommandButton start = new() { Text = "&Start Collector", AutoSize = true };
     private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly TableLayoutPanel fields;
     private readonly TableLayoutPanel limitsTable;
@@ -63,61 +61,36 @@ internal sealed class CollectorDialog : Form
     public CollectorDialog(string? connectedJournal, string collector)
     {
         this.collector = collector;
-        Text = "Launch collector";
-        Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        MinimumSize = new Size(680, 0);
-        StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MinimizeBox = MaximizeBox = false;
-        Padding = new Padding(12);
-        fields = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 12 };
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var index = 0; index < fields.RowCount; ++index)
-            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        mode.Items.AddRange(["Live capture", "Replay a capture file"]);
-        traffic.Items.AddRange(["Network and same-host traffic", "Network only", "Same-host traffic only"]);
+        Text = "Launch Collector";
+        UiLayout.ConfigureDialog(this, 680);
+        fields = UiLayout.DialogFields(12);
+        mode.Items.AddRange(["Live Capture", "Replay a Capture File"]);
+        traffic.Items.AddRange(["Network and Same-Host Traffic", "Network Only", "Same-Host Traffic Only"]);
         mode.SelectedIndex = traffic.SelectedIndex = 0;
         fields.AddField("&Mode", mode, 0);
-        var journalRow = UiLayout.FilePicker(journal, () =>
+        var journalRow = UiLayout.FilePicker(this, journal, () => new SaveFileDialog
         {
-            using var dialog = new SaveFileDialog
-            {
-                Title = "Choose the capture journal",
-                Filter = "SQLite databases|*.db;*.sqlite;*.sqlite3|All files|*.*",
-                OverwritePrompt = false,
-                CheckPathExists = true
-            };
-            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+            Title = "Choose the Capture Journal",
+            Filter = UiLayout.DatabaseFilter,
+            OverwritePrompt = false,
+            CheckPathExists = true
         });
         fields.AddField("&Journal", journalRow, 1);
-        var captureRow = UiLayout.FilePicker(capture, () =>
+        var captureRow = UiLayout.FilePicker(this, capture, () => new OpenFileDialog
         {
-            using var dialog = new OpenFileDialog
-            {
-                Title = "Choose a capture to replay",
-                Filter = "Packet captures|*.pcap;*.pcapng|All files|*.*"
-            };
-            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+            Title = "Choose a Capture to Replay",
+            Filter = "Packet Captures|*.pcap;*.pcapng|All Files|*.*"
         });
-        fields.AddField("Capture &file", captureRow, 2);
-        var keyRow = UiLayout.FilePicker(keyLog, () =>
+        fields.AddField("Capture &File", captureRow, 2);
+        var keyRow = UiLayout.FilePicker(this, keyLog, () => new OpenFileDialog
         {
-            using var dialog = new OpenFileDialog
-            {
-                Title = "Choose the TLS key log",
-                Filter = "Key logs|*.log;*.txt|All files|*.*",
-                CheckFileExists = false
-            };
-            return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+            Title = "Choose the TLS Key Log",
+            Filter = "Key Logs|*.log;*.txt|All Files|*.*",
+            CheckFileExists = false
         });
-        fields.AddField("&Key log", keyRow, 3);
+        fields.AddField("&Key Log", keyRow, 3);
         fields.AddField("&Traffic", traffic, 4);
-        fields.AddField("&Duration (seconds)", duration, 5);
+        fields.AddField("&Duration (Seconds)", duration, 5);
 
         // Collection choices sit in two columns to keep the dialog short.
         var checks = new TableLayoutPanel
@@ -127,8 +100,7 @@ internal sealed class CollectorDialog : Form
             Dock = DockStyle.Fill,
             Margin = Padding.Empty
         };
-        checks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        checks.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        checks.StretchColumns(0, 1);
         var boxes = new[] { processes, schannel, http, endpoint, classify, spy, null, credentials };
         for (var index = 0; index < boxes.Length; ++index)
             if (boxes[index] is { } box)
@@ -143,7 +115,11 @@ internal sealed class CollectorDialog : Form
         checks.SetColumnSpan(target, 2);
         target.Click += (_, _) =>
         {
-            using var dialog = new OpenFileDialog { Title = "Choose the target application", Filter = "Applications|*.exe" };
+            using var dialog = new OpenFileDialog
+            {
+                Title = "Choose the Target Application",
+                Filter = "Applications|*.exe"
+            };
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
             targetApp = dialog.FileName;
@@ -161,16 +137,13 @@ internal sealed class CollectorDialog : Form
             Dock = DockStyle.Fill,
             Margin = Padding.Empty
         };
-        limitsTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        limitsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        limitsTable.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        limitsTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        limitsTable.StretchColumns(1, 3);
         foreach (var (caption, value, applies) in new (string, NumericUpDown, Func<bool>)[]
         {
-            ("Keep metadata (days)", retentionDays, () => true), ("Journal size (MB)", retentionMegabytes, () => true),
-            ("Max connections", flows, () => Live), ("Buffer (MB)", buffer, () => Live),
-            ("Body limit (KB)", bodyKilobytes, () => spyActive), ("Keep decoded (days)", spyDays, () => spyActive),
-            ("Decoded store (MB)", spyMegabytes, () => spyActive)
+            ("Keep Metadata (Days)", retentionDays, () => true), ("Journal Size (MB)", retentionMegabytes, () => true),
+            ("Max Connections", flows, () => Live), ("Buffer (MB)", buffer, () => Live),
+            ("Body Limit (KB)", bodyKilobytes, () => spyActive), ("Keep Decoded (Days)", spyDays, () => spyActive),
+            ("Decoded Store (MB)", spyMegabytes, () => spyActive)
         })
         {
             var label = new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left };
@@ -188,18 +161,7 @@ internal sealed class CollectorDialog : Form
         fields.SetColumnSpan(message, 2);
         message.Margin = new Padding(0, 3, 0, 3);
         fields.AddField("Command", command, 10);
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        var cancel = new CommandButton { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
-        start.TabIndex = 0;
-        cancel.TabIndex = 1;
-        buttons.Controls.Add(cancel);
-        buttons.Controls.Add(start);
+        var buttons = UiLayout.DialogButtons(out var cancel, start);
         fields.Controls.Add(buttons, 0, 11);
         fields.SetColumnSpan(buttons, 2);
         Controls.Add(fields);

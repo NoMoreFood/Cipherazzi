@@ -233,7 +233,7 @@ internal static class EndpointRecovery
                         Conditions = [new(ObservationField.Process, FilterComparison.NotObserved)]
                     }, long.MaxValue, "\uffff", 0, CancellationToken.None).Rows;
                     return rows.Count == 1 && rows[0].Provider == "Recovery adapter" &&
-                        rows[0].Properties.Any(property => property.Category == "Endpoint evidence" &&
+                        rows[0].Properties.Any(property => property.Category == "Endpoint Evidence" &&
                             property.Value == "Recorded endpoint metadata could not be read");
                 });
             }
@@ -539,7 +539,7 @@ internal static class EndpointRecovery
             {
                 var properties = Insights.ReadCertificates(source, ["server|" + hash, "client|" + hash],
                     CancellationToken.None);
-                return new[] { "server certificate", "client certificate" }.All(category =>
+                return new[] { "Server Certificate", "Client Certificate" }.All(category =>
                     properties.Any(property => property.Category == category && property.Name == "SHA-256" &&
                         property.Value == hash) && (!notice || properties.Any(property =>
                         property.Category == category && property.Name == "Metadata")));
@@ -817,8 +817,8 @@ internal static class EndpointRecovery
             using var healthy = JsonDocument.Parse(spareMetadata);
             isolation = properties.Where(property => property.Name == "SHA-256").Select(property => property.Value)
                 .SequenceEqual(new[] { hash, spareHash }) &&
-                properties.Any(property => property.Category == "server certificate" && property.Name == "Metadata") &&
-                properties.Any(property => property.Category == "client certificate" && property.Name == "Subject" &&
+                properties.Any(property => property.Category == "Server Certificate" && property.Name == "Metadata") &&
+                properties.Any(property => property.Category == "Client Certificate" && property.Name == "Subject" &&
                     property.Value == healthy.RootElement.GetProperty("subject").GetString()) &&
                 CertificateInventory.ReadDer(source, hash, CancellationToken.None).SequenceEqual(originalDer);
         }
@@ -850,9 +850,9 @@ internal static class EndpointRecovery
             var use = CertificateInventory.ReadUses(source, hash, CancellationToken.None)
                 .Single(use => use.Evidence == "Packet");
             timestampPassed = row.Observations > 0 &&
-                row.Properties.Any(property => property.Name == "First observed" &&
+                row.Properties.Any(property => property.Name == "First Observed" &&
                     property.Value == "Invalid timestamp") &&
-                row.Properties.Any(property => property.Name == "Last observed" &&
+                row.Properties.Any(property => property.Name == "Last Observed" &&
                     property.Value == "Invalid timestamp") &&
                 CertificateInventory.At(use.FirstUs) == "Invalid timestamp" &&
                 CertificateInventory.At(use.LastUs) == "Invalid timestamp" &&

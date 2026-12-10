@@ -51,11 +51,11 @@ internal static class ProtocolUi
                 var controls = Descendants(window).ToList();
                 var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
                 var filter = controls.OfType<ComboBox>().Single(control =>
-                    control.AccessibleName == "Observed protocol");
+                    control.AccessibleName == "Observed Protocol");
                 var refresh = controls.OfType<Button>().Single(control => control.Text == "&Refresh");
-                var partial = controls.OfType<CheckBox>().Single(control => control.Text == "Partial e&xchanges");
+                var partial = controls.OfType<CheckBox>().Single(control => control.Text == "Partial E&xchanges");
                 var details = controls.OfType<PropertyInspector>().Single(control =>
-                    control.AccessibleName == "Selected observation details");
+                    control.AccessibleName == "Selected Observation Details");
                 await Until(() => grid.RowCount == all.Count && refresh.Enabled);
 
                 // Inspect captured protocol evidence through the actual filters and property grid.
@@ -103,16 +103,16 @@ internal static class ProtocolUi
                         .GetValue(details.Grid.SelectedObject)?.ToString() ?? "";
                     if (roce)
                     {
-                        Require(Value("SMB negotiation", "SMB Transport Framing") == "SMB Direct / RoCEv2" &&
+                        Require(Value("SMB Negotiation", "SMB Transport Framing") == "SMB Direct / RoCEv2" &&
                             Descendants(details).Any(control => control.Text.Contains("Cipher: AES-128-GCM")) &&
-                            Value("Server selection", "Encryption algorithm") == "AES-128-GCM" &&
-                            Value("Server selection", "Symmetric key bits") == "128" &&
-                            Value("RoCE transport", "RoCE Invariant CRC Checked") == "True" &&
-                            Value("RoCE transport", "RoCE Queue Pair Pairing") == "Connection management" &&
-                            int.Parse(Value("RoCE transport", "RoCE Client Queue Pair")) > 65535 &&
-                            Value("SMB RDMA read", "Type") == "Signing" &&
-                            Value("SMB RDMA write", "Descriptor Count") == "1" &&
-                            Value("SMB negotiation", "SMB Encrypted Transform Observed") == "True",
+                            Value("Server Selection", "Encryption Algorithm") == "AES-128-GCM" &&
+                            Value("Server Selection", "Symmetric Key Bits") == "128" &&
+                            Value("RoCE Transport", "RoCE Invariant CRC Checked") == "True" &&
+                            Value("RoCE Transport", "RoCE Queue Pair Pairing") == "Connection management" &&
+                            int.Parse(Value("RoCE Transport", "RoCE Client Queue Pair")) > 65535 &&
+                            Value("SMB RDMA Read", "Type") == "Signing" &&
+                            Value("SMB RDMA Write", "Descriptor Count") == "1" &&
+                            Value("SMB Negotiation", "SMB Encrypted Transform Observed") == "True",
                             "RoCE queue pairs and RDMA protection metadata were missing from the viewer.");
                         foreach (var transport in new[] { "RoCEv1", "RoCEv2" })
                         {
@@ -134,30 +134,30 @@ internal static class ProtocolUi
                     }
                     else if (iwarp)
                     {
-                        Require(Value("SMB negotiation", "SMB Transport Framing") == "SMB Direct / iWARP" &&
-                            Value("SMB negotiation", "SMB iWARP Markers") == "True" &&
-                            Value("SMB negotiation", "SMB iWARP CRC Checked") == "True" &&
-                            Value("SMB negotiation", "SMB Signed Message Observed") == "True" &&
-                            Value("SMB negotiation", "SMB Encrypted Transform Observed") == "True" &&
-                            Value("SMB Direct server", "Selected Version") == "0x0100",
+                        Require(Value("SMB Negotiation", "SMB Transport Framing") == "SMB Direct / iWARP" &&
+                            Value("SMB Negotiation", "SMB iWARP Markers") == "True" &&
+                            Value("SMB Negotiation", "SMB iWARP CRC Checked") == "True" &&
+                            Value("SMB Negotiation", "SMB Signed Message Observed") == "True" &&
+                            Value("SMB Negotiation", "SMB Encrypted Transform Observed") == "True" &&
+                            Value("SMB Direct Server", "Selected Version") == "0x0100",
                             "SMB Direct's transport negotiation and protected framing were missing from the viewer.");
                     }
                     else if (network)
                     {
-                        Require(snapshot.Diagnostics.Contains("Retention age:"),
+                        Require(snapshot.Diagnostics.Contains("Retention Age:"),
                             "Capture health omitted the automatic retention configuration.");
-                        Require(Value("Server selection", "Cipher suite").StartsWith("TLS_"),
+                        Require(Value("Server Selection", "Cipher Suite").StartsWith("TLS_"),
                             "The network observation lost its selected cipher.");
                         if (protocol.StartsWith("DTLS"))
                         {
-                            Require(Value("DTLS", "Cookie exchange") == "Observed" &&
+                            Require(Value("DTLS", "Cookie Exchange") == "Observed" &&
                                 properties.All(property => !property.Category.StartsWith("QUIC")),
                                 "DTLS properties lost cookie evidence or retained QUIC-only fields.");
                         }
                         else
                         {
-                            Require(properties.Any(property => property.Category == "QUIC path 02") &&
-                                Value("QUIC", "Path association evidence").Contains("unverified"),
+                            Require(properties.Any(property => property.Category == "QUIC Path 02") &&
+                                Value("QUIC", "Path Association Evidence").Contains("unverified"),
                                 "QUIC path details omitted the migration evidence limit.");
                         }
                     }
@@ -167,18 +167,18 @@ internal static class ProtocolUi
                         int Rows(string name, string value) => expected.Count(row => row.Properties.Any(
                             property => property.Name == name && property.Value == value));
                         if (protocol == "Kerberos")
-                            Require(Value("Kerberos exchange", "Kerberos Password Reply: Result") ==
+                            Require(Value("Kerberos Exchange", "Kerberos Password Reply: Result") ==
                                     "KRB5_KPASSWD_ACCESSDENIED" &&
-                                Value("Kerberos exchange", "Kerberos Error: Name") == "KRB_ERR_GENERIC" &&
+                                Value("Kerberos Exchange", "Kerberos Error: Name") == "KRB_ERR_GENERIC" &&
                                 Rows("Kerberos Password Request: Operation", "Change password") == 3 &&
                                 Rows("Kerberos Password Request: Operation", "Set or change password") == 1 &&
                                 Rows("Kerberos As Reply: Ticket Encryption", "rc4-hmac") == 1 &&
-                                properties.All(property => property.DisplayName != "Handshake completed"),
+                                properties.All(property => property.DisplayName != "Handshake Completed"),
                                 "Change-password evidence was lost or implied a completed change.");
                         else if (protocol == "TDS")
-                            Require(Value("TDS negotiation", "TDS Negotiated Encryption") == "None" &&
-                                Value("TDS authentication", "TDS Unencrypted Login Observed") == "True" &&
-                                Value("TDS client PRELOGIN", "Encryption") == "Not supported" &&
+                            Require(Value("TDS Negotiation", "TDS Negotiated Encryption") == "None" &&
+                                Value("TDS Authentication", "TDS Unencrypted Login Observed") == "True" &&
+                                Value("TDS Client PRELOGIN", "Encryption") == "Not supported" &&
                                 Rows("TDS Negotiated Encryption", "Login only") == 1 &&
                                 Rows("TDS Negotiated Encryption", "Entire session") == 1 &&
                                 Rows("TDS Negotiated Encryption", "Incompatible settings") == 1 &&
@@ -189,18 +189,18 @@ internal static class ProtocolUi
                             // The export cipher's key length differs from its name, and the hello in SSL 2.0 format
                             // that TLS 1.0 answered keeps its offers under the selected version.
                             var answered = all.Single(row => row.Source.EndsWith(":42052", StringComparison.Ordinal));
-                            Require(Value("Server selection", "Cipher suite") == "SSL_CK_RC4_128_EXPORT40_WITH_MD5" &&
-                                Value("Server selection", "Key exchange") == "RSA" &&
-                                Value("Server selection", "Encryption algorithm") == "RC4_40" &&
-                                Value("Server selection", "Symmetric key bits") == "40" &&
-                                Value("SSL 2.0 handshake", "SSL 2.0 Server Ciphers") ==
+                            Require(Value("Server Selection", "Cipher Suite") == "SSL_CK_RC4_128_EXPORT40_WITH_MD5" &&
+                                Value("Server Selection", "Key Exchange") == "RSA" &&
+                                Value("Server Selection", "Encryption Algorithm") == "RC4_40" &&
+                                Value("Server Selection", "Symmetric Key Bits") == "40" &&
+                                Value("SSL 2.0 Handshake", "SSL 2.0 Server Ciphers") ==
                                     "SSL_CK_RC4_128_WITH_MD5, SSL_CK_RC4_128_EXPORT40_WITH_MD5" &&
-                                Value("Client offers", "Protocol versions") == "SSL 2.0" &&
-                                Value("Client offers", "Cipher suites") == "0x0700C0, 0x010080, 0x020080" &&
-                                Value("Negotiation 01 · ClientHello", "Cipher suite IDs") ==
+                                Value("Client Offers", "Protocol Versions") == "SSL 2.0" &&
+                                Value("Client Offers", "Cipher Suites") == "0x0700C0, 0x010080, 0x020080" &&
+                                Value("Negotiation 01 · ClientHello", "Cipher Suite IDs") ==
                                     "0x0700C0, 0x010080, 0x020080" &&
-                                Value("Certificates", "Server certificate SHA-256").Length == 64 &&
-                                Rows("Cipher suite", "SSL_CK_RC4_128_WITH_MD5") == 1 &&
+                                Value("Certificates", "Server Certificate SHA-256").Length == 64 &&
+                                Rows("Cipher Suite", "SSL_CK_RC4_128_WITH_MD5") == 1 &&
                                 answered.Tls == "TLS 1.0" && answered.Cipher == "TLS_RSA_WITH_RC4_128_MD5" &&
                                 answered.Value("OfferedVersions") == "TLS 1.0, SSL 2.0" &&
                                 answered.Value("OfferedCiphers") == "0x0004, 0x000A, 0x010080" &&
@@ -212,26 +212,26 @@ internal static class ProtocolUi
                             // The selected bind used NTLMv1 and negotiated no security layer; the connection that
                             // began with StartTLS is listed under the TLS version that followed.
                             var upgraded = all.Single(row => row.Source.EndsWith(":42063", StringComparison.Ordinal));
-                            Require(Value("LDAP authentication", "LDAP Bind Request: Method") == "SASL" &&
-                                Value("LDAP authentication", "LDAP Bind Request: Mechanism") == "GSS-SPNEGO" &&
-                                Value("LDAP authentication", "LDAP Bind Response: Result") == "success" &&
-                                Value("LDAP authentication", "LDAP Messages After Bind") == "Plain" &&
-                                Value("LDAP authentication", "LDAP Session Protection") == "None" &&
-                                Value("NTLM authentication", "NTLM Authenticate: Nt Response") == "NTLMv1" &&
+                            Require(Value("LDAP Authentication", "LDAP Bind Request: Method") == "SASL" &&
+                                Value("LDAP Authentication", "LDAP Bind Request: Mechanism") == "GSS-SPNEGO" &&
+                                Value("LDAP Authentication", "LDAP Bind Response: Result") == "success" &&
+                                Value("LDAP Authentication", "LDAP Messages After Bind") == "Plain" &&
+                                Value("LDAP Authentication", "LDAP Session Protection") == "None" &&
+                                Value("NTLM Authentication", "NTLM Authenticate: Nt Response") == "NTLMv1" &&
                                 Rows("LDAP Bind Request: Form", "Password") == 1 &&
                                 Rows("LDAP Plaintext Password", "True") == 1 &&
                                 Rows("LDAP Session Protection", "Sealed") == 1 && upgraded.Tls == "TLS 1.0" &&
-                                upgraded.Properties.Any(property => property.Category == "LDAP authentication" &&
+                                upgraded.Properties.Any(property => property.Category == "LDAP Authentication" &&
                                     property.Name == "LDAP StartTLS Requested" && property.Value == "True") &&
                                 all.All(row => row.Properties.All(property => !property.Value.Contains("horse") &&
                                     !property.Value.Contains("alice"))),
                                 "LDAP binds, their protection, or StartTLS were not displayed.");
                         }
                         else
-                            Require(Value("SMB negotiation", "SMB Legacy Selected Dialect") == "NT LM 0.12" &&
-                                Value("SMB negotiation", "SMB Legacy Selected Dialect Index") == "2" &&
-                                Value("SMB negotiation", "SMB Legacy Nt Response") == "NTLMv1" &&
-                                Value("SMB negotiation", "SMB Legacy Lm Response") == "LM" &&
+                            Require(Value("SMB Negotiation", "SMB Legacy Selected Dialect") == "NT LM 0.12" &&
+                                Value("SMB Negotiation", "SMB Legacy Selected Dialect Index") == "2" &&
+                                Value("SMB Negotiation", "SMB Legacy Nt Response") == "NTLMv1" &&
+                                Value("SMB Negotiation", "SMB Legacy Lm Response") == "LM" &&
                                 Rows("SMB Legacy Plaintext Password", "True") == 1,
                                 "The SMB1 dialect or session setup password forms were not resolved in the viewer.");
 
@@ -239,7 +239,7 @@ internal static class ProtocolUi
                         int Found(string finding) => grid.Rows.Cast<DataGridViewRow>().Count(row =>
                             row.Cells["Findings"].Value?.ToString()?.Contains(finding) == true);
                         bool Overview(string findings) => Descendants(details).Any(control =>
-                            control.Text.Contains("findings: " + findings));
+                            control.Text.Contains("Findings: " + findings));
                         Require(protocol == "Kerberos" ? Found("Legacy Kerberos encryption observed") == 2 &&
                                 Found("observed") == 2 && Overview("Legacy Kerberos encryption observed") :
                             protocol == "TDS" ? Found("Unencrypted TDS login observed") == 1 &&
@@ -264,84 +264,84 @@ internal static class ProtocolUi
                     {
                         if (protocol == "SSH 2.0")
                         {
-                            Require(Value("SSH host certificate", "Type") == "Host" &&
-                                Value("SSH host certificate", "Key ID") == "cipherazzi-test-host" &&
-                                Value("SSH host certificate", "Principals") ==
+                            Require(Value("SSH Host Certificate", "Type") == "Host" &&
+                                Value("SSH Host Certificate", "Key ID") == "cipherazzi-test-host" &&
+                                Value("SSH Host Certificate", "Principals") ==
                                     "service.example.test, alias.example.test" &&
-                                Value("SSH host certificate", "Critical Options") == "None" &&
-                                Value("SSH host certificate", "Valid Before") == "2030-01-01 00:00:00 UTC" &&
-                                Value("SSH host certificate", "Trust") == "Not verified",
+                                Value("SSH Host Certificate", "Critical Options") == "None" &&
+                                Value("SSH Host Certificate", "Valid Before") == "2030-01-01 00:00:00 UTC" &&
+                                Value("SSH Host Certificate", "Trust") == "Not verified",
                                 "SSH certificate identity, validity, or trust boundaries were not displayed.");
                         }
                         else if (protocol == "SMB")
-                            Require(Value("SMB negotiation", "SMB Compression Decoded") == "True" &&
-                                Value("SMB negotiation", "SMB Signed Message Observed") == "True" &&
-                                Value("SMB negotiation", "SMB Transport Framing") == "NetBIOS over TCP",
+                            Require(Value("SMB Negotiation", "SMB Compression Decoded") == "True" &&
+                                Value("SMB Negotiation", "SMB Signed Message Observed") == "True" &&
+                                Value("SMB Negotiation", "SMB Transport Framing") == "NetBIOS over TCP",
                                 "SMB transport and compressed signing evidence were missing.");
                         else if (protocol == "RDP")
                         {
-                            Require(Value("RDP negotiation", "RDP Requested Protocols") == "TLS, CredSSP (HYBRID)" &&
-                                Value("RDP negotiation", "RDP Correlation ID") == "0102030405060708090a0b0c0d0e0f10",
+                            Require(Value("RDP Negotiation", "RDP Requested Protocols") == "TLS, CredSSP (HYBRID)" &&
+                                Value("RDP Negotiation", "RDP Correlation ID") == "0102030405060708090a0b0c0d0e0f10",
                                 "RDP correlation displaced its requested security protocols.");
                             var failed = all.Single(row => row.Destination.EndsWith(":3390", StringComparison.Ordinal));
-                            Require(failed.Properties.Any(property => property.Category == "RDP negotiation" &&
+                            Require(failed.Properties.Any(property => property.Category == "RDP Negotiation" &&
                                 property.Name == "RDP Failure Code" &&
                                 property.Value == "Entra authentication required by server"),
                                 "The RDP negotiation failure was not decoded.");
                         }
                         else
-                            Require(Value("TDS client PRELOGIN", "Encryption") ==
+                            Require(Value("TDS Client PRELOGIN", "Encryption") ==
                                 (protocol == "TDS" ? "Available, on" : "Required") &&
-                                Value("TDS server PRELOGIN", "Product Version") == "16.0.6210.0",
+                                Value("TDS Server PRELOGIN", "Product Version") == "16.0.6210.0",
                                 "TDS PRELOGIN roles and encryption requirements were lost through TLS transition.");
                     }
                     else
                     {
-                        Require(properties.All(property => property.Category is not ("Client offers" or "QUIC" or
-                            "PQC evidence" or "Certificates" or "Session behavior")),
+                        Require(properties.All(property => property.Category is not ("Client Offers" or "QUIC" or
+                            "PQC Evidence" or "Certificates" or "Session Behavior")),
                             "TLS-only properties were presented as evidence for another protocol.");
-                        Require(properties.All(property => property.DisplayName != "ClientHello observed"),
+                        Require(properties.All(property => property.DisplayName != "ClientHello Observed"),
                             "The selected protocol retained TLS timing properties.");
                         if (protocol == "SSH 2.0")
                         {
-                            Require(properties.Any(property => property.Category.StartsWith("SSH client offers")),
+                            Require(properties.Any(property => property.Category.StartsWith("SSH Client Offers")),
                                 "SSH initial offers were missing from the property inspector.");
                         }
                         else if (protocol == "Kerberos")
                         {
-                            Require(Value("Kerberos exchange", "Kerberos Tgs Reply: Ticket Encryption") == "rc4-hmac" &&
+                            Require(Value("Kerberos Exchange", "Kerberos Tgs Reply: Ticket Encryption") == "rc4-hmac" &&
                                 expected[0].State == "Kerberos reply" &&
-                                properties.All(property => property.DisplayName != "Handshake completed"),
+                                properties.All(property => property.DisplayName != "Handshake Completed"),
                                 "The viewer lost Kerberos encryption evidence or implied authenticated completion.");
                         }
                         else if (protocol == "Unknown")
                         {
                             Require(details.Summary.Contains("Possible encryption"),
                                 "The raw observation summary omitted its uncertain classification.");
-                            Require(Value("Raw classification", "Classification") == "Possible encryption" &&
-                                int.Parse(Value("Raw classification", "Sample bytes")) is >= 4096 and <= 8192,
+                            Require(Value("Raw Classification", "Classification") == "Possible encryption" &&
+                                int.Parse(Value("Raw Classification", "Sample Bytes")) is >= 4096 and <= 8192,
                                 "Raw classification lost its uncertainty or sample bounds.");
-                            Require(Value("Server selection", "Cipher suite") == "Not observed",
+                            Require(Value("Server Selection", "Cipher Suite") == "Not observed",
                                 "The viewer presented a cipher guessed from ciphertext.");
                             if (args.Contains("--require-endpoint"))
-                                Require(Value("Raw endpoint", "Reported encryption algorithm") != "Not observed",
+                                Require(Value("Raw Endpoint", "Reported Encryption Algorithm") != "Not observed",
                                     "A matched public algorithm report was missing from the viewer.");
                         }
                         else
                         {
-                            Require(Value("VPN evidence", "VPN Authentication") == "Unverified",
+                            Require(Value("VPN Evidence", "VPN Authentication") == "Unverified",
                                 "The viewer omitted the VPN authentication limit.");
-                            Require(Value("Server selection", "Cipher suite") == "Not observed",
+                            Require(Value("Server Selection", "Cipher Suite") == "Not observed",
                                 "The viewer assigned a TLS cipher to a VPN protocol.");
                             if (protocol == "OpenVPN")
-                                Require(properties.Any(property => property.Category == "OpenVPN control TLS" &&
+                                Require(properties.Any(property => property.Category == "OpenVPN Control TLS" &&
                                     property.DisplayName == "Offered Ciphers"),
                                     "Encapsulated OpenVPN TLS offers were missing.");
                             var item = details.Grid.SelectedGridItem;
                             while (item?.Parent is { } parent)
                                 item = parent;
                             foreach (GridItem category in item!.GridItems)
-                                if (category.Label == (protocol == "OpenVPN" ? "OpenVPN control TLS" : "VPN evidence"))
+                                if (category.Label == (protocol == "OpenVPN" ? "OpenVPN Control TLS" : "VPN Evidence"))
                                     foreach (GridItem property in category.GridItems)
                                         if (property.Label ==
                                             (protocol == "OpenVPN" ? "Offered Ciphers" : "VPN Authentication"))
@@ -364,13 +364,13 @@ internal static class ProtocolUi
                             var item = details.Grid.SelectedGridItem;
                             while (item?.Parent is { } parent)
                                 item = parent;
-                            var categoryName = kerberos || protocol == "Kerberos" ? "Kerberos exchange" :
-                                negotiation && protocol == "TDS" ? "TDS negotiation" : roce ? "RoCE transport" :
-                                protocol == "SSL 2.0" ? "SSL 2.0 handshake" :
-                                protocol == "LDAP" ? "LDAP authentication" :
-                                protocol == "SSH 2.0" ? "SSH host certificate" :
-                                protocol == "SMB" ? "SMB negotiation" : protocol == "RDP" ? "RDP negotiation" :
-                                "TDS client PRELOGIN";
+                            var categoryName = kerberos || protocol == "Kerberos" ? "Kerberos Exchange" :
+                                negotiation && protocol == "TDS" ? "TDS Negotiation" : roce ? "RoCE Transport" :
+                                protocol == "SSL 2.0" ? "SSL 2.0 Handshake" :
+                                protocol == "LDAP" ? "LDAP Authentication" :
+                                protocol == "SSH 2.0" ? "SSH Host Certificate" :
+                                protocol == "SMB" ? "SMB Negotiation" : protocol == "RDP" ? "RDP Negotiation" :
+                                "TDS Client PRELOGIN";
                             var propertyName = kerberos ? "Kerberos Tgs Reply: Ticket Encryption" :
                                 negotiation ? protocol == "Kerberos" ? "Kerberos Password Reply: Result" :
                                 protocol == "TDS" ? "TDS Negotiated Encryption" :

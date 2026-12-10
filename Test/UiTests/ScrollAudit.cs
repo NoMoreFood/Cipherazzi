@@ -51,7 +51,7 @@ internal static class ScrollAudit
                 var refresh = controls.OfType<Button>().Single(control => control.Text == "&Refresh");
                 var live = controls.OfType<CheckBox>().Single(control => control.Text == "&Live");
                 var details = controls.OfType<PropertyInspector>().Single(control =>
-                    control.AccessibleName == "Selected observation details");
+                    control.AccessibleName == "Selected Observation Details");
                 await Until(() => grid.RowCount == settings.PageSize && refresh.Enabled);
                 live.Checked = false;
                 var valueRequests = 0;

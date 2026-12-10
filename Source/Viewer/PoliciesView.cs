@@ -7,7 +7,7 @@ internal sealed class PoliciesView : JournalView
         Dock = DockStyle.Fill,
         DisplayMember = nameof(CryptoPolicy.Name),
         IntegralHeight = false,
-        AccessibleName = "Scoped cryptographic policies"
+        AccessibleName = "Scoped Cryptographic Policies"
     };
     private readonly PropertyGrid editor = new()
     {
@@ -15,14 +15,14 @@ internal sealed class PoliciesView : JournalView
         ToolbarVisible = false,
         HelpVisible = true,
         PropertySort = PropertySort.Categorized,
-        AccessibleName = "Cryptographic policy editor"
+        AccessibleName = "Cryptographic Policy Editor"
     };
     private readonly ComboBox window;
-    private readonly ResultGrid grid = new() { Name = "PolicyGrid", AccessibleName = "Scoped policy results" };
+    private readonly ResultGrid grid = new() { Name = "PolicyGrid", AccessibleName = "Scoped Policy Results" };
     private readonly ResultGrid examples = new()
     {
         Name = "PolicyExamplesGrid",
-        AccessibleName = "Policy evidence examples"
+        AccessibleName = "Policy Evidence Examples"
     };
     private readonly PropertyInspector details = new();
     private readonly Label note = new()
@@ -33,7 +33,7 @@ internal sealed class PoliciesView : JournalView
         Text = "Matching protocol policies apply. Missing evidence is separate from observed violations."
     };
     private readonly CommandButton remove = new() { Text = "Re&move", AutoSize = true, Enabled = false };
-    private readonly CommandButton apply = new() { Text = "Appl&y policies", AutoSize = true };
+    private readonly CommandButton apply = new() { Text = "Appl&y Policies", AutoSize = true };
     private readonly List<CryptoPolicy> candidates;
     private List<PolicySummary> results = [];
     private bool fixedRange;
@@ -45,19 +45,14 @@ internal sealed class PoliciesView : JournalView
         candidates = settings.ScopedPolicies.Select(policy => policy.Clone()).ToList();
         window = WindowChoice();
         var tools = Toolbar();
-        tools.Controls.Add(Choice("&Time range", window));
-        var add = new CommandButton { Text = "&Add policy", AutoSize = true };
-        var export = new CommandButton { Text = "&Export configuration…", AutoSize = true };
+        tools.Controls.Add(Choice("&Time Range", window));
+        var add = new CommandButton { Text = "&Add Policy", AutoSize = true };
+        var export = new CommandButton { Text = "&Export Configuration…", AutoSize = true };
         tools.Controls.Add(add);
         tools.Controls.Add(remove);
         tools.Controls.Add(apply);
         tools.Controls.Add(export);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
-        root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
+        var root = ResultsLayout(4, contentRow: 2);
         root.Controls.Add(tools, 0, 0);
         root.Controls.Add(note, 0, 1);
         root.Controls.Add(Status, 0, 3);
@@ -90,7 +85,7 @@ internal sealed class PoliciesView : JournalView
         ConfigureColumns(examples);
         var right = UiLayout.Split(Orientation.Horizontal, new(800, 600), 340);
         var tabs = new WorkspaceTabs { Dock = DockStyle.Fill };
-        foreach (var (name, table) in new[] { ("Policy results", grid), ("Evidence examples", examples) })
+        foreach (var (name, table) in new[] { ("Policy Results", grid), ("Evidence Examples", examples) })
         {
             var tab = new TabPage(name);
             tab.Controls.Add(table);
@@ -101,9 +96,9 @@ internal sealed class PoliciesView : JournalView
         split.Panel2.Controls.Add(right);
         root.Controls.Add(split, 0, 2);
         Controls.Add(root);
-        grid.SetEmptyState("Policy results need observations", "Connect to a capture to evaluate the enabled policies.",
+        grid.SetEmptyState("Policy Results Need Observations", "Connect to a capture to evaluate the enabled policies.",
             "Connect…", Connect);
-        examples.SetEmptyState("Select a policy result",
+        examples.SetEmptyState("Select a Policy Result",
             "Observed violations and insufficient evidence are listed separately.");
         UpdateList();
         list.SelectedIndexChanged += (_, _) => Selection();
@@ -112,7 +107,7 @@ internal sealed class PoliciesView : JournalView
         void Edited(int selected)
         {
             UpdateList(selected);
-            Status.Text = "Policy edits are pending. Apply policies to save and evaluate.";
+            Status.Text = "Policy edits are pending. Apply Policies to save and evaluate.";
         }
         editor.PropertyValueChanged += (_, _) => Edited(list.SelectedIndex);
         add.Click += (_, _) =>
@@ -136,11 +131,7 @@ internal sealed class PoliciesView : JournalView
         apply.Click += (_, _) => ApplyPolicies(null);
         export.Click += (_, _) =>
         {
-            using var dialog = new SaveFileDialog
-            {
-                Filter = "Configuration (*.config)|*.config",
-                FileName = "Cipherazzi.Viewer.config"
-            };
+            using var dialog = SettingsDialog.ExportDialog();
             if (dialog.ShowDialog(this) == DialogResult.OK)
                 ApplyPolicies(dialog.FileName);
         };
@@ -219,7 +210,7 @@ internal sealed class PoliciesView : JournalView
         Status.Text = $"{snapshot.PolicyObservations:N0} applicable observations · " +
             $"{results.Count:N0} enabled policies · Representative evidence examples are capped at " +
             $"{PqcInsights.MaximumPolicyExamples} per policy.";
-        grid.SetEmptyState(results.Count == 0 ? "No enabled policies" : "No policy observations",
+        grid.SetEmptyState(results.Count == 0 ? "No Enabled Policies" : "No Policy Observations",
             "Add or enable a policy, or widen the time range to evaluate more observations.");
         ResultSelection();
     }
@@ -231,16 +222,16 @@ internal sealed class PoliciesView : JournalView
         var properties = new List<ObservationProperty>
         {
             new("Policy", "Name", summary.Name), new("Policy",
-                "Applicable observations", summary.Applicable.ToString("N0")),
+                "Applicable Observations", summary.Applicable.ToString("N0")),
             new("Policy", "Pass", summary.Pass.ToString("N0")), new("Policy",
                 "Violations", summary.Violations.ToString("N0")),
-            new("Policy", "Insufficient evidence", summary.Insufficient.ToString("N0"))
+            new("Policy", "Insufficient Evidence", summary.Insufficient.ToString("N0"))
         };
         properties.AddRange(summary.Issues.OrderByDescending(item => item.Value).Select(item =>
             new ObservationProperty("Findings", item.Key, item.Value.ToString("N0"))));
         details.Show(summary.Name, summary.Name, properties, summary:
             $"Pass: {summary.Pass:N0} · Violations: {summary.Violations:N0} · " +
-            $"Insufficient evidence: {summary.Insufficient:N0}");
+            $"Insufficient Evidence: {summary.Insufficient:N0}");
         examples.Rows.Clear();
         const int EventIdPrefixLength = 16;
         foreach (var example in summary.Examples)
@@ -257,13 +248,13 @@ internal sealed class PoliciesView : JournalView
         if (examples.CurrentRow?.Tag is not PolicyExample example)
             return;
         var identity = example.EndpointEventId.Length > 0 ? example.EndpointEventId : example.Id.ToString();
-        details.Show(identity, example.EndpointEventId.Length > 0 ? "Endpoint report" : "Observation " + identity, new()
+        details.Show(identity, example.EndpointEventId.Length > 0 ? "Endpoint Report" : "Observation " + identity, new()
         {
-            new("Policy evidence", "Evidence ID", identity),
-            new("Policy evidence", "Computer", example.Computer),
-                new("Policy evidence", "Application", example.Application),
-            new("Policy evidence", "Server", example.Peer), new("Policy evidence", "Result", example.Status),
-            new("Policy evidence", "Findings", example.Reasons)
+            new("Policy Evidence", "Evidence ID", identity),
+            new("Policy Evidence", "Computer", example.Computer),
+                new("Policy Evidence", "Application", example.Application),
+            new("Policy Evidence", "Server", example.Peer), new("Policy Evidence", "Result", example.Status),
+            new("Policy Evidence", "Findings", example.Reasons)
         });
     }
 

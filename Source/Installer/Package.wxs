@@ -64,13 +64,13 @@
       <ComponentRef Id="PublishingSchema" />
       <ComponentRef Id="CollectorExample" />
     </Feature>
-    <Feature Id="Relay" Title="Database relay service" Level="1000" AllowAdvertise="no"
+    <Feature Id="Relay" Title="Database Relay Service" Level="1000" AllowAdvertise="no"
              Description="Automatically uploads metadata. Requires the RELAYCONFIG configuration file property.">
       <ComponentRef Id="Relay" />
       <ComponentRef Id="RelayExample" />
       <ComponentRef Id="CaptureDirectory" />
     </Feature>
-    <Feature Id="Publisher" Title="Event publishing service" Level="1000" AllowAdvertise="no"
+    <Feature Id="Publisher" Title="Event Publishing Service" Level="1000" AllowAdvertise="no"
              Description="Automatically publishes events. Requires the PUBLISHERCONFIG configuration file property.">
       <ComponentRef Id="Publisher" />
       <ComponentRef Id="PublisherExample" />

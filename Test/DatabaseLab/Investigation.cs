@@ -203,7 +203,7 @@ internal static class Investigation
         Check(single.Count > 0 && repeated.Count == single.Count * 2 &&
             repeated.Take(single.Count).SequenceEqual(single) &&
             repeated.Skip(single.Count).SequenceEqual(single.Select(property => property with
-            { Category = "client certificate" })),
+            { Category = "Client Certificate" })),
             "Batched certificate details preserve reference order and roles while skipping missing references");
         var scoped = query with
         {

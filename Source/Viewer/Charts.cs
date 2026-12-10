@@ -99,7 +99,7 @@ internal sealed class MetricChart : Control
         var area = new Rectangle(pad, pad * 2 + Font.Height, Width - pad * 2, Height - pad * 3 - Font.Height);
         if ((TimeSeries ? Timeline.Count : Bars.Count) == 0)
         {
-            TextRenderer.DrawText(graphics, "No observations in this scope", Font, area, UiTheme.Muted,
+            TextRenderer.DrawText(graphics, "No Observations in This Scope", Font, area, UiTheme.Muted,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
             return;
         }

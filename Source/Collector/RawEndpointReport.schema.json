@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Cipherazzi public raw encryption report",
+  "title": "Cipherazzi Public Raw Encryption Report",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "provider", "pid", "process_started_us", "operation_started_us", "timestamp_us",

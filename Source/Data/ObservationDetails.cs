@@ -94,7 +94,7 @@ public static class ObservationDetails
                     ["Tls"] = row.Tls, ["Cipher"] = row.Cipher, ["Evidence"] = Unavailable,
                     ["Findings"] = Unavailable, ["Run"] = text("run_id"), ["Flow"] = text("flow_id")
                 },
-                Properties = [new("Evidence", "Read status", Unavailable)],
+                Properties = [new("Evidence", "Read Status", Unavailable)],
                 Certificates = []
             };
         }
@@ -269,7 +269,7 @@ public static class ObservationDetails
                 try { return BuildProperties(expanded.Value, encoded); }
                 catch (Exception error) when (InvalidEvidence(error))
                 {
-                    return [new("Evidence", "Read status", Unavailable)];
+                    return [new("Evidence", "Read Status", Unavailable)];
                 }
             },
             Certificates = certificates
@@ -422,8 +422,8 @@ public static class ObservationDetails
         foreach (var definition in ColumnDefinitions.All)
         {
             var protocol = values.GetValueOrDefault("Protocol", "TLS");
-            if (protocol is not "TLS" and not "DTLS" && definition.Category is "QUIC" or "PQC evidence" or
-                "Client offers" or "Session behavior" or "Extensions" or "Certificates" or "Endpoint authentication")
+            if (protocol is not "TLS" and not "DTLS" && definition.Category is "QUIC" or "PQC Evidence" or
+                "Client Offers" or "Session Behavior" or "Extensions" or "Certificates" or "Endpoint Authentication")
                 continue;
             if (protocol is not "TLS" and not "DTLS" && definition.Name is "ClientHello" or "ServerHello" or
                 "HelloLatency" or "Retry" or "RetryTime" or "RetryGroup" or "Alert" or "AlertLevel" or "AlertSide" or
@@ -431,24 +431,24 @@ public static class ObservationDetails
                 "ClientSignature" or "ClientAuth" or "Compression" or "Visibility" or "PrfHash" or "HkdfHash" or
                 "Ech" or "SelectedAlpn" or "Hash")
                 continue;
-            if (protocol != "Unknown" && definition.Category == "Raw classification" ||
+            if (protocol != "Unknown" && definition.Category == "Raw Classification" ||
                 protocol != "DTLS" && definition.Category == "DTLS" ||
                 values.GetValueOrDefault("Transport") != "QUIC" && definition.Category == "QUIC" ||
                 protocol != "SSH" && definition.Category == "SSH" ||
-                protocol != "Unknown" && definition.Category == "Raw endpoint")
+                protocol != "Unknown" && definition.Category == "Raw Endpoint")
                 continue;
             if (protocol == "HTTP" && (definition.Name == "Sni" || definition.Category == "Authentication" ||
-                definition.Category == "Server selection" && definition.Name != "Encryption"))
+                definition.Category == "Server Selection" && definition.Name != "Encryption"))
                 continue;
             var value = values.GetValueOrDefault(definition.Name, "");
             var category = protocol == "HTTP" && definition.Name == "Encryption" ? "HTTP" :
-                protocol == "SSH" && definition.Category == "Server selection" ?
-                "SSH negotiation" : definition.Category;
+                protocol == "SSH" && definition.Category == "Server Selection" ?
+                "SSH Negotiation" : definition.Category;
             var caption = protocol == "HTTP" && definition.Name == "Encryption" ? "Protection" :
                 protocol == "SSH" ? definition.Name switch
                 {
                     "Cipher" => "Cipher",
-                    "Authentication" => "Host-key algorithm",
+                    "Authentication" => "Host-Key Algorithm",
                     _ => definition.Caption
                 } : definition.Caption;
             properties.Add(new(category, caption, value.Length == 0 ? "Not observed" : value,
@@ -470,12 +470,12 @@ public static class ObservationDetails
             }) + ")";
             if (crypto.TryGetProperty("srtp_offered_profiles", out var profiles) &&
                 profiles.ValueKind == JsonValueKind.Array && profiles.GetArrayLength() > 0)
-                properties.Add(new("DTLS-SRTP", "Offered profiles",
+                properties.Add(new("DTLS-SRTP", "Offered Profiles",
                     string.Join(", ", profiles.EnumerateArray().Select(profile => Profile(profile.GetInt32()))),
                     "Client offers do not establish a selected protection profile or media use."));
             if (crypto.TryGetProperty("srtp_selected_profile", out var selected) &&
                 selected.ValueKind == JsonValueKind.Number)
-                properties.Add(new("DTLS-SRTP", "Server-selected profile", Profile(selected.GetInt32()),
+                properties.Add(new("DTLS-SRTP", "Server-Selected Profile", Profile(selected.GetInt32()),
                     "Visible server selection; authentication and media use are not established."));
         }
 
@@ -486,21 +486,21 @@ public static class ObservationDetails
             var index = 0;
             foreach (var peer in peers.EnumerateArray())
             {
-                var category = rolesKnown ? index == 0 ? "SSH client offers" : "SSH server offers" :
-                    index == 0 ? "SSH source offers" : "SSH destination offers";
+                var category = rolesKnown ? index == 0 ? "SSH Client Offers" : "SSH Server Offers" :
+                    index == 0 ? "SSH Source Offers" : "SSH Destination Offers";
                 AddObject(category, peer,
                     "Observed initial SSH messages. Roles require captured TCP connection setup.");
                 index++;
             }
             if (crypto.TryGetProperty("ssh_selection", out var selection))
                 foreach (var field in selection.EnumerateObject())
-                    properties.Add(new("SSH negotiation", Insights.Label(field.Name),
+                    properties.Add(new("SSH Negotiation", Insights.Label(field.Name),
                         field.Value.ToString() is { Length: > 0 } selected ? selected : "Not observed",
                         Value(crypto, "ssh_selection_evidence")));
             foreach (var field in new[] { "ssh_host_key_type", "ssh_host_key_sha256", "ssh_host_key_bits",
                 "ssh_exchange_signature", "ssh_host_key_trust" })
                 if (Value(crypto, field) is { Length: > 0 } value)
-                    properties.Add(new("SSH host key", Insights.Label(field), value,
+                    properties.Add(new("SSH Host Key", Insights.Label(field), value,
                         "Observed public key metadata; SHA-256 is hexadecimal. " +
                         "Signature validity and host trust are unverified."));
             if (crypto.TryGetProperty("ssh_host_certificate", out var certificate) &&
@@ -519,7 +519,7 @@ public static class ObservationDetails
                             seconds <= DatabaseSource.MaximumTimeSeconds ?
                             DateTimeOffset.FromUnixTimeSeconds((long)seconds).ToString("yyyy-MM-dd HH:mm:ss 'UTC'") :
                             $"{seconds} seconds since Unix epoch";
-                    properties.Add(new("SSH host certificate", Insights.Label(field.Name), value,
+                    properties.Add(new("SSH Host Certificate", Insights.Label(field.Name), value,
                         "Public certificate metadata. CA signature validity, certificate validity, " +
                         "and host trust are unverified."));
                 }
@@ -536,41 +536,41 @@ public static class ObservationDetails
                     field.Name.StartsWith("vpn_", StringComparison.Ordinal))
                 {
                     if (field.Name == "openvpn_tls" && field.Value.ValueKind == JsonValueKind.Object)
-                        AddObject("OpenVPN control TLS", field.Value,
+                        AddObject("OpenVPN Control TLS", field.Value,
                             "Visible control-channel TLS; data-channel cipher is unverified.");
                     else
-                        properties.Add(new("VPN evidence", Insights.Label(field.Name),
+                        properties.Add(new("VPN Evidence", Insights.Label(field.Name),
                             field.Value.ToString(), "Observed public protocol fields; authentication is unverified."));
                 }
             }
 
         foreach (var field in crypto.EnumerateObject())
         {
-            var category = field.Name == "smb_named_pipe_rpc_observed" ? "DCE/RPC bind" :
-                field.Name.StartsWith("smb_", StringComparison.Ordinal) ? "SMB negotiation" :
-                field.Name.StartsWith("roce_", StringComparison.Ordinal) ? "RoCE transport" :
-                field.Name.StartsWith("rdp_", StringComparison.Ordinal) ? "RDP negotiation" :
+            var category = field.Name == "smb_named_pipe_rpc_observed" ? "DCE/RPC Bind" :
+                field.Name.StartsWith("smb_", StringComparison.Ordinal) ? "SMB Negotiation" :
+                field.Name.StartsWith("roce_", StringComparison.Ordinal) ? "RoCE Transport" :
+                field.Name.StartsWith("rdp_", StringComparison.Ordinal) ? "RDP Negotiation" :
                 field.Name.StartsWith("tds_", StringComparison.Ordinal) ?
-                field.Name == "tds_packet_framing_observed" ? "TDS framing" :
+                field.Name == "tds_packet_framing_observed" ? "TDS Framing" :
                 field.Name.StartsWith("tds_sspi_", StringComparison.Ordinal) ||
                     field.Name.StartsWith("tds_login_", StringComparison.Ordinal) ||
-                    field.Name == "tds_unencrypted_login_observed" ? "TDS authentication" : "TDS negotiation" :
-                field.Name.StartsWith("krb_", StringComparison.Ordinal) ? "Kerberos exchange" :
-                field.Name.StartsWith("ntlm_", StringComparison.Ordinal) ? "NTLM authentication" :
-                field.Name.StartsWith("spnego_", StringComparison.Ordinal) ? "SPNEGO negotiation" :
-                field.Name.StartsWith("ldap_", StringComparison.Ordinal) ? "LDAP authentication" :
+                    field.Name == "tds_unencrypted_login_observed" ? "TDS Authentication" : "TDS Negotiation" :
+                field.Name.StartsWith("krb_", StringComparison.Ordinal) ? "Kerberos Exchange" :
+                field.Name.StartsWith("ntlm_", StringComparison.Ordinal) ? "NTLM Authentication" :
+                field.Name.StartsWith("spnego_", StringComparison.Ordinal) ? "SPNEGO Negotiation" :
+                field.Name.StartsWith("ldap_", StringComparison.Ordinal) ? "LDAP Authentication" :
                 field.Name.StartsWith("http_", StringComparison.Ordinal) ?
                 field.Name.Contains("_auth_", StringComparison.Ordinal) ||
-                    field.Name.Contains("_challenge_", StringComparison.Ordinal) ? "HTTP authentication" : "HTTP" :
-                field.Name.StartsWith("rpc_", StringComparison.Ordinal) ? "DCE/RPC bind" :
-                field.Name.StartsWith("smtp_", StringComparison.Ordinal) ? "SMTP login" :
-                field.Name.StartsWith("imap_", StringComparison.Ordinal) ? "IMAP login" :
-                field.Name.StartsWith("pop3_", StringComparison.Ordinal) ? "POP3 login" :
-                field.Name.StartsWith("ftp_", StringComparison.Ordinal) ? "FTP login" :
-                field.Name.StartsWith("postgresql_", StringComparison.Ordinal) ? "PostgreSQL negotiation" :
-                field.Name.StartsWith("mysql_", StringComparison.Ordinal) ? "MySQL negotiation" :
-                field.Name.StartsWith("ipsec_", StringComparison.Ordinal) ? "IPsec association" :
-                field.Name.StartsWith("ssl2_", StringComparison.Ordinal) ? "SSL 2.0 handshake" : "";
+                    field.Name.Contains("_challenge_", StringComparison.Ordinal) ? "HTTP Authentication" : "HTTP" :
+                field.Name.StartsWith("rpc_", StringComparison.Ordinal) ? "DCE/RPC Bind" :
+                field.Name.StartsWith("smtp_", StringComparison.Ordinal) ? "SMTP Login" :
+                field.Name.StartsWith("imap_", StringComparison.Ordinal) ? "IMAP Login" :
+                field.Name.StartsWith("pop3_", StringComparison.Ordinal) ? "POP3 Login" :
+                field.Name.StartsWith("ftp_", StringComparison.Ordinal) ? "FTP Login" :
+                field.Name.StartsWith("postgresql_", StringComparison.Ordinal) ? "PostgreSQL Negotiation" :
+                field.Name.StartsWith("mysql_", StringComparison.Ordinal) ? "MySQL Negotiation" :
+                field.Name.StartsWith("ipsec_", StringComparison.Ordinal) ? "IPsec Association" :
+                field.Name.StartsWith("ssl2_", StringComparison.Ordinal) ? "SSL 2.0 Handshake" : "";
             if (category.Length == 0 || field.Name == "http_host")
                 continue;
 
@@ -580,7 +580,7 @@ public static class ObservationDetails
                 foreach (var bind in field.Value.EnumerateArray())
                 {
                     if (bind.ValueKind == JsonValueKind.Object)
-                        AddObject($"DCE/RPC bind {++index:00}", bind,
+                        AddObject($"DCE/RPC Bind {++index:00}", bind,
                             "Requested bind authentication; an accepted bind or protected traffic is unverified.");
                 }
                 continue;
@@ -590,7 +590,7 @@ public static class ObservationDetails
             if (field.Name is "smb_rdma_read_transform" or "smb_rdma_write_transform" &&
                 field.Value.ValueKind == JsonValueKind.Object)
             {
-                var operation = field.Name == "smb_rdma_read_transform" ? "read" : "write";
+                var operation = field.Name == "smb_rdma_read_transform" ? "Read" : "Write";
                 AddObject($"SMB RDMA {operation}", field.Value,
                     "Observed RDMA payload protection metadata. Signatures are not verified; payload protection " +
                     "and SMB message protection are separate evidence.");
@@ -599,7 +599,7 @@ public static class ObservationDetails
             if (field.Name is "smb_direct_client_negotiation" or "smb_direct_server_negotiation" &&
                 field.Value.ValueKind == JsonValueKind.Object)
             {
-                var side = field.Name.Contains("_client_", StringComparison.Ordinal) ? "client" : "server";
+                var side = field.Name.Contains("_client_", StringComparison.Ordinal) ? "Client" : "Server";
                 AddObject($"SMB Direct {side}", field.Value,
                     "Observed RDMA transport negotiation. Transport limits and versions do not establish " +
                     "SMB signing, encryption, authentication, or connection completion.");
@@ -609,7 +609,7 @@ public static class ObservationDetails
                 field.Value.ValueKind == JsonValueKind.Object)
             {
                 var side = field.Name.EndsWith("_prelogin", StringComparison.Ordinal) ?
-                    field.Name[4..^9].Replace('_', ' ') : "peer";
+                    Insights.Label(field.Name[4..^9]) : "Peer";
                 foreach (var option in field.Value.EnumerateObject())
                 {
                     var optionValue = option.Value.ToString();
@@ -743,13 +743,13 @@ public static class ObservationDetails
             var index = 0;
             foreach (var path in paths.EnumerateArray())
             {
-                var category = $"QUIC path {++index:00}";
+                var category = $"QUIC Path {++index:00}";
                 properties.Add(new(category, "Client", Value(path, "source_address") + ":" +
                     Value(path, "source_port")));
                 properties.Add(new(category, "Server", Value(path, "destination_address") + ":" +
                     Value(path, "destination_port")));
-                properties.Add(new(category, "First observed", At(Value(path, "first_us"))));
-                properties.Add(new(category, "Last observed", At(Value(path, "last_us"))));
+                properties.Add(new(category, "First Observed", At(Value(path, "first_us"))));
+                properties.Add(new(category, "Last Observed", At(Value(path, "last_us"))));
                 properties.Add(new(category, "Packets", Value(path, "packets"),
                     "Visible connection ID association; encrypted path validation is unverified."));
             }
@@ -775,33 +775,33 @@ public static class ObservationDetails
                 void Add(string name, string value, string evidence = "") => properties.Add(new(category, name,
                     value.Length == 0 ? "Not observed" : value, evidence));
                 Add("Observed", At(Value(stage, "timestamp_us")), "Time the complete handshake message was observed.");
-                Add("Handshake bytes", Value(stage, "handshake_bytes"),
+                Add("Handshake Bytes", Value(stage, "handshake_bytes"),
                     values.GetValueOrDefault("Protocol") == "DTLS" ?
                         "Includes the twelve-byte DTLS handshake header; excludes record headers." :
                         "Includes the four-byte handshake header; excludes TLS record headers.");
-                Add("Legacy version", Id(stage, "legacy_version"));
+                Add("Legacy Version", Id(stage, "legacy_version"));
                 Add("Extension IDs", Ids(stage, "extension_ids"), "Extension identifiers in wire order.");
                 if (type == "ClientHello")
                 {
                     Add("SNI", Value(stage, "sni"));
-                    Add("ECH indication", Value(stage, "ech_offered") is "True" or "1" ?
+                    Add("ECH Indication", Value(stage, "ech_offered") is "True" or "1" ?
                         "Outer hello; ECH offered / possibly GREASE" : "Not observed");
-                    Add("ALPN offers", Value(stage, "alpn"));
-                    Add("Supported version IDs", Ids(stage, "offered_version_ids"));
-                    Add("Cipher suite IDs", Ids(stage, "cipher_ids"));
-                    Add("Supported group IDs", Ids(stage, "group_ids"));
-                    Add("Signature algorithm IDs", Ids(stage, "signature_ids"));
-                    Add("Certificate signature IDs", Ids(stage, "certificate_signature_ids"));
+                    Add("ALPN Offers", Value(stage, "alpn"));
+                    Add("Supported Version IDs", Ids(stage, "offered_version_ids"));
+                    Add("Cipher Suite IDs", Ids(stage, "cipher_ids"));
+                    Add("Supported Group IDs", Ids(stage, "group_ids"));
+                    Add("Signature Algorithm IDs", Ids(stage, "signature_ids"));
+                    Add("Certificate Signature IDs", Ids(stage, "certificate_signature_ids"));
                 }
                 else
                 {
-                    Add("Selected version", Id(stage, "selected_version"));
-                    Add("Selected cipher ID", Id(stage, "cipher_id"));
-                    Add(type == "HelloRetryRequest" ? "Requested group ID" : "Selected group ID",
+                    Add("Selected Version", Id(stage, "selected_version"));
+                    Add("Selected Cipher ID", Id(stage, "cipher_id"));
+                    Add(type == "HelloRetryRequest" ? "Requested Group ID" : "Selected Group ID",
                         Id(stage, "selected_group_id"));
                 }
                 if (stage.TryGetProperty("key_shares", out var shares) && shares.ValueKind == JsonValueKind.Array)
-                    Add("Key shares", shares.GetArrayLength() == 0 ? "None" :
+                    Add("Key Shares", shares.GetArrayLength() == 0 ? "None" :
                         string.Join(", ", shares.EnumerateArray().Select(share =>
                         $"{Id(share, "group_id")} ({Value(share, "bytes")} bytes)")),
                         "Group IDs and encoded key-exchange lengths in wire order; key material is not retained.");
@@ -812,7 +812,7 @@ public static class ObservationDetails
         for (var index = 0; index < endpointEvidence.Length; index++)
         {
             var evidence = endpointEvidence[index];
-            var category = $"Endpoint evidence {index + 1}";
+            var category = $"Endpoint Evidence {index + 1}";
             if (Value(evidence, "protocol") == "Raw")
             {
                 foreach (var field in new[] { "provider", "success", "match", "pid", "process_started_us",
@@ -826,20 +826,20 @@ public static class ObservationDetails
             foreach (var (name, field) in new[]
             {
                 ("Provider", "provider"), ("Observation", "observation"),
-                ("Reported success", "success"), ("Match", "match"),
-                ("Process ID", "pid"), ("Process started", "process_started_us"), ("Local role", "local_role"),
-                ("Event ID", "event_id"), ("Reported at", "timestamp_us"),
-                ("Peer handshake signature", "handshake_signature"),
-                    ("Peer signature scheme ID", "handshake_signature_id"),
-                ("Local handshake signature", "local_handshake_signature"),
-                ("Local signature scheme ID", "local_handshake_signature_id"),
-                ("Local authentication classification", "local_authentication_class"),
-                ("Authentication classification", "authentication_class"), ("Selected ALPN", "selected_alpn")
+                ("Reported Success", "success"), ("Match", "match"),
+                ("Process ID", "pid"), ("Process Started", "process_started_us"), ("Local Role", "local_role"),
+                ("Event ID", "event_id"), ("Reported At", "timestamp_us"),
+                ("Peer Handshake Signature", "handshake_signature"),
+                    ("Peer Signature Scheme ID", "handshake_signature_id"),
+                ("Local Handshake Signature", "local_handshake_signature"),
+                ("Local Signature Scheme ID", "local_handshake_signature_id"),
+                ("Local Authentication Classification", "local_authentication_class"),
+                ("Authentication Classification", "authentication_class"), ("Selected ALPN", "selected_alpn")
             })
                 properties.Add(new(category, name, field.EndsWith("_us") ? At(Value(evidence, field)) :
                     Value(evidence, field),
                     "Public result reported by the endpoint adapter; see Match for packet association."));
-            properties.Add(new(category, "Peer verification", Value(evidence, "peer_verified") switch
+            properties.Add(new(category, "Peer Verification", Value(evidence, "peer_verified") switch
             {
                 "1" => "Endpoint reported verified",
                 "0" => "Endpoint reported unverified",
@@ -920,140 +920,140 @@ public static class ColumnDefinitions
 {
     public static readonly ColumnDefinition[] All =
     [
-        new("Peer", "Server / peer", "Connection", 170, true,
+        new("Peer", "Server / Peer", "Connection", 170, true,
             "Observed server name, or destination address when a name is unavailable."),
         new("Transport", "Transport", "Connection", 75),
-        new("QuicVersion", "QUIC version", "QUIC", 100),
-        new("QuicOriginalId", "Original destination ID", "QUIC", 250),
-        new("QuicClientId", "Client source ID", "QUIC", 220),
-        new("QuicServerId", "Server source ID", "QUIC", 220),
+        new("QuicVersion", "QUIC Version", "QUIC", 100),
+        new("QuicOriginalId", "Original Destination ID", "QUIC", 250),
+        new("QuicClientId", "Client Source ID", "QUIC", 220),
+        new("QuicServerId", "Server Source ID", "QUIC", 220),
         new("QuicRetry", "QUIC Retry", "QUIC", 100),
-        new("QuicVisibility", "QUIC visibility", "QUIC", 350),
-        new("QuicPathEvidence", "Path association evidence", "QUIC", 350),
-        new("QuicPathsDropped", "Unretained paths", "QUIC", 145),
-        new("DtlsCookie", "Cookie exchange", "DTLS", 150),
-        new("DtlsVisibility", "DTLS visibility", "DTLS", 350),
-        new("EndpointProvider", "Endpoint provider", "Endpoint authentication", 200),
-        new("EndpointSignature", "Peer endpoint signature", "Endpoint authentication", 180),
-        new("EndpointLocalSignature", "Local endpoint signature", "Endpoint authentication", 180),
-        new("EndpointLocalAuthClass", "Local endpoint authentication class", "Endpoint authentication", 220),
-        new("EndpointAuthClass", "Endpoint authentication class", "Endpoint authentication", 200),
-        new("EndpointAlpn", "Endpoint selected ALPN", "Endpoint authentication", 160),
-        new("EndpointPeerVerification", "Endpoint peer verification", "Endpoint authentication", 220),
+        new("QuicVisibility", "QUIC Visibility", "QUIC", 350),
+        new("QuicPathEvidence", "Path Association Evidence", "QUIC", 350),
+        new("QuicPathsDropped", "Unretained Paths", "QUIC", 145),
+        new("DtlsCookie", "Cookie Exchange", "DTLS", 150),
+        new("DtlsVisibility", "DTLS Visibility", "DTLS", 350),
+        new("EndpointProvider", "Endpoint Provider", "Endpoint Authentication", 200),
+        new("EndpointSignature", "Peer Endpoint Signature", "Endpoint Authentication", 180),
+        new("EndpointLocalSignature", "Local Endpoint Signature", "Endpoint Authentication", 180),
+        new("EndpointLocalAuthClass", "Local Endpoint Authentication Class", "Endpoint Authentication", 220),
+        new("EndpointAuthClass", "Endpoint Authentication Class", "Endpoint Authentication", 200),
+        new("EndpointAlpn", "Endpoint Selected ALPN", "Endpoint Authentication", 160),
+        new("EndpointPeerVerification", "Endpoint Peer Verification", "Endpoint Authentication", 220),
         new("Time", "Observed", "Connection", 100, true),
         new("Sni", "SNI", "Connection", 190),
         new("Destination", "Destination", "Connection", 155),
         new("Tls", "Protocol", "Connection", 85, true),
-        new("Cipher", "Cipher suite", "Server selection", 245),
-        new("Group", "Key-exchange group", "Server selection", 145),
-        new("GroupClass", "Key classification", "Server selection", 130, true,
+        new("Cipher", "Cipher Suite", "Server Selection", 245),
+        new("Group", "Key-Exchange Group", "Server Selection", 145),
+        new("GroupClass", "Key Classification", "Server Selection", 130, true,
             "Selected key-exchange group classification; does not assess authentication or handshake success."),
-        new("Process", "Local process", "Processes", 130, true),
-        new("Computer", "Collector computer", "Connection", 150, Description:
+        new("Process", "Local Process", "Processes", 130, true),
+        new("Computer", "Collector Computer", "Connection", 150, Description:
             "Computer running the collector. For imported captures, this is the importing computer."),
-        new("ClientOwner", "Client owner", "Processes", 180, Description:
+        new("ClientOwner", "Client Owner", "Processes", 180, Description:
             "Primary process token user as DOMAIN\\account; applies only to an attributed local process."),
-        new("ServerOwner", "Server owner", "Processes", 180, Description:
+        new("ServerOwner", "Server Owner", "Processes", 180, Description:
             "Primary process token user as DOMAIN\\account; applies only to an attributed local process."),
-        new("State", "Observed messages", "Evidence", 175, Description:
+        new("State", "Observed Messages", "Evidence", 175, Description:
             "Observed protocol messages or a bounded statistical classification; authentication is not implied."),
-        new("SshSelectionEvidence", "Selection evidence", "SSH", 330),
-        new("SshVisibility", "SSH visibility", "SSH", 350),
-        new("Classification", "Classification", "Raw classification", 180),
-        new("SampleBytes", "Sample bytes", "Raw classification", 120),
-        new("SampleEntropy", "Entropy (bits/byte)", "Raw classification", 155),
-        new("SampleDirection", "Sample direction", "Raw classification", 200),
-        new("ClassificationLimit", "Classification limits", "Raw classification", 350),
-        new("EndpointRawAlgorithm", "Reported encryption algorithm", "Raw endpoint", 230),
-        new("EndpointRawMode", "Reported encryption mode", "Raw endpoint", 210),
-        new("EndpointRawKeyBits", "Reported key bits", "Raw endpoint", 160),
+        new("SshSelectionEvidence", "Selection Evidence", "SSH", 330),
+        new("SshVisibility", "SSH Visibility", "SSH", 350),
+        new("Classification", "Classification", "Raw Classification", 180),
+        new("SampleBytes", "Sample Bytes", "Raw Classification", 120),
+        new("SampleEntropy", "Entropy (Bits/Byte)", "Raw Classification", 155),
+        new("SampleDirection", "Sample Direction", "Raw Classification", 200),
+        new("ClassificationLimit", "Classification Limits", "Raw Classification", 350),
+        new("EndpointRawAlgorithm", "Reported Encryption Algorithm", "Raw Endpoint", 230),
+        new("EndpointRawMode", "Reported Encryption Mode", "Raw Endpoint", 210),
+        new("EndpointRawKeyBits", "Reported Key Bits", "Raw Endpoint", 160),
         new("Findings", "Findings", "Evidence", 160, true,
             "Rules applied to observed parameters; unknown fields are not treated as failures."),
         new("Source", "Source", "Connection", 165),
-        new("GroupStatus", "Group registry status", "PQC evidence", 165, Description:
+        new("GroupStatus", "Group Registry Status", "PQC Evidence", 165, Description:
             "Standardization status of the selected group, independent of its cryptographic classification."),
-        new("GroupComponents", "Group components", "PQC evidence", 230),
-        new("GroupReference", "Group specification", "PQC evidence", 250),
-        new("ClassificationRules", "Classification rule version", "PQC evidence", 195, Description:
+        new("GroupComponents", "Group Components", "PQC Evidence", 230),
+        new("GroupReference", "Group Specification", "PQC Evidence", 250),
+        new("ClassificationRules", "Classification Rule Version", "PQC Evidence", 195, Description:
             "Collector rules used to classify this observation's selected group."),
-        new("NegotiationStages", "Retained hello stages", "PQC evidence", 165),
-        new("NegotiationDropped", "Unretained hello stages", "PQC evidence", 180),
-        new("NegotiationTruncated", "Stage history truncated", "PQC evidence", 175, Description:
+        new("NegotiationStages", "Retained Hello Stages", "PQC Evidence", 165),
+        new("NegotiationDropped", "Unretained Hello Stages", "PQC Evidence", 180),
+        new("NegotiationTruncated", "Stage History Truncated", "PQC Evidence", 175, Description:
             "Whether the collector's bounded history omitted stages; No does not establish complete packet capture."),
-        new("KeyExchange", "Key exchange", "Server selection", 200, Description:
+        new("KeyExchange", "Key Exchange", "Server Selection", 200, Description:
             "TLS 1.2 cipher-suite family or TLS 1.3 visible key-share/PSK selection; " +
             "resumption can reuse earlier secrets."),
-        new("Encryption", "Encryption algorithm", "Server selection", 170),
-        new("Mode", "Encryption mode", "Server selection", 135),
-        new("KeyBits", "Symmetric key bits", "Server selection", 140,
+        new("Encryption", "Encryption Algorithm", "Server Selection", 170),
+        new("Mode", "Encryption Mode", "Server Selection", 135),
+        new("KeyBits", "Symmetric Key Bits", "Server Selection", 140,
             Description: "Algorithm key length, not an overall security-strength estimate."),
-        new("Hash", "Cipher suite hash", "Server selection", 145),
-        new("RecordMac", "Record protection", "Server selection", 145),
-        new("PrfHash", "Legacy PRF", "Server selection", 130),
-        new("HkdfHash", "HKDF / transcript hash", "Server selection", 175),
-        new("Authentication", "Authentication selection", "Authentication", 195),
-        new("Signature", "Server handshake signature", "Authentication", 240),
-        new("ClientSignature", "Client handshake signature", "Authentication", 240),
-        new("ClientAuth", "Client certificate authentication", "Authentication", 260),
-        new("Certificate", "Server certificate SHA-256", "Certificates", 280),
-        new("CertificateVisibility", "Certificate visibility", "Certificates", 260),
-        new("Psk", "PSK selection", "Session behavior", 190),
-        new("PskIndex", "Selected PSK index", "Session behavior", 150),
-        new("PskOffers", "Visible PSK offers", "Session behavior", 150),
-        new("PskModes", "Offered PSK modes", "Client offers", 240),
-        new("Resumption", "Resumption evidence", "Session behavior", 270),
-        new("EarlyData", "Early data offered", "Session behavior", 155),
-        new("EarlyAccepted", "Early data acceptance", "Session behavior", 190),
-        new("Ems", "Extended master secret selected", "Extensions", 235),
-        new("EmsOffered", "Extended master secret offered", "Client offers", 235),
-        new("Renegotiation", "Secure renegotiation", "Extensions", 190),
-        new("Ticket", "Session ticket offered", "Client offers", 170),
-        new("Compression", "TLS compression", "Server selection", 140),
-        new("Downgrade", "Downgrade sentinel", "Extensions", 220),
-        new("OfferedGroups", "Supported groups", "Client offers", 320),
-        new("OfferedKeyShares", "Key shares", "Client offers", 240),
-        new("OfferedSignatures", "Signature algorithms", "Client offers", 320),
-        new("OfferedCertificateSignatures", "Certificate signature algorithms", "Client offers", 320),
-        new("OfferedCiphers", "Cipher suites", "Client offers", 320),
-        new("OfferedVersions", "Protocol versions", "Client offers", 180),
-        new("OfferedAlpn", "ALPN offers", "Client offers", 180),
-        new("SelectedAlpn", "Selected ALPN", "Server selection", 140),
-        new("ClientExtensions", "Client extension IDs", "Extensions", 280),
-        new("ServerExtensions", "Server extension IDs", "Extensions", 240),
-        new("Ech", "ECH indication", "Evidence", 240),
-        new("Visibility", "ClientHello visibility", "Evidence", 270),
-        new("Confirmation", "Endpoint result", "Evidence", 145, true,
+        new("Hash", "Cipher Suite Hash", "Server Selection", 145),
+        new("RecordMac", "Record Protection", "Server Selection", 145),
+        new("PrfHash", "Legacy PRF", "Server Selection", 130),
+        new("HkdfHash", "HKDF / Transcript Hash", "Server Selection", 175),
+        new("Authentication", "Authentication Selection", "Authentication", 195),
+        new("Signature", "Server Handshake Signature", "Authentication", 240),
+        new("ClientSignature", "Client Handshake Signature", "Authentication", 240),
+        new("ClientAuth", "Client Certificate Authentication", "Authentication", 260),
+        new("Certificate", "Server Certificate SHA-256", "Certificates", 280),
+        new("CertificateVisibility", "Certificate Visibility", "Certificates", 260),
+        new("Psk", "PSK Selection", "Session Behavior", 190),
+        new("PskIndex", "Selected PSK Index", "Session Behavior", 150),
+        new("PskOffers", "Visible PSK Offers", "Session Behavior", 150),
+        new("PskModes", "Offered PSK Modes", "Client Offers", 240),
+        new("Resumption", "Resumption Evidence", "Session Behavior", 270),
+        new("EarlyData", "Early Data Offered", "Session Behavior", 155),
+        new("EarlyAccepted", "Early Data Acceptance", "Session Behavior", 190),
+        new("Ems", "Extended Master Secret Selected", "Extensions", 235),
+        new("EmsOffered", "Extended Master Secret Offered", "Client Offers", 235),
+        new("Renegotiation", "Secure Renegotiation", "Extensions", 190),
+        new("Ticket", "Session Ticket Offered", "Client Offers", 170),
+        new("Compression", "TLS Compression", "Server Selection", 140),
+        new("Downgrade", "Downgrade Sentinel", "Extensions", 220),
+        new("OfferedGroups", "Supported Groups", "Client Offers", 320),
+        new("OfferedKeyShares", "Key Shares", "Client Offers", 240),
+        new("OfferedSignatures", "Signature Algorithms", "Client Offers", 320),
+        new("OfferedCertificateSignatures", "Certificate Signature Algorithms", "Client Offers", 320),
+        new("OfferedCiphers", "Cipher Suites", "Client Offers", 320),
+        new("OfferedVersions", "Protocol Versions", "Client Offers", 180),
+        new("OfferedAlpn", "ALPN Offers", "Client Offers", 180),
+        new("SelectedAlpn", "Selected ALPN", "Server Selection", 140),
+        new("ClientExtensions", "Client Extension IDs", "Extensions", 280),
+        new("ServerExtensions", "Server Extension IDs", "Extensions", 240),
+        new("Ech", "ECH Indication", "Evidence", 240),
+        new("Visibility", "ClientHello Visibility", "Evidence", 270),
+        new("Confirmation", "Endpoint Result", "Evidence", 145, true,
             "Endpoint-reported outcomes matched to socket, process lifetime, timing, and selected parameters."),
-        new("Evidence", "Evidence source", "Evidence", 160),
-        new("DhBits", "DH parameter bits", "Server selection", 150),
-        new("ClientHello", "ClientHello observed", "Timing", 225),
-        new("ServerHello", "ServerHello observed", "Timing", 225),
-        new("HelloLatency", "CH–SH interval", "Timing", 130, Description:
+        new("Evidence", "Evidence Source", "Evidence", 160),
+        new("DhBits", "DH Parameter Bits", "Server Selection", 150),
+        new("ClientHello", "ClientHello Observed", "Timing", 225),
+        new("ServerHello", "ServerHello Observed", "Timing", 225),
+        new("HelloLatency", "CH–SH Interval", "Timing", 130, Description:
             "Time between observed complete ClientHello and ServerHello; not full handshake duration."),
         new("Retry", "HelloRetryRequest", "Timing", 160),
-        new("RetryTime", "Retry observed", "Timing", 225),
-        new("RetryGroup", "Retry requested group", "Timing", 190),
-        new("Alert", "Plaintext alert", "Diagnostics", 210),
-        new("AlertLevel", "Alert level", "Diagnostics", 110),
-        new("AlertSide", "Alert sender", "Diagnostics", 110),
-        new("AlertTime", "Alert observed", "Timing", 225),
-        new("Ended", "Last lifecycle observation", "Timing", 225),
-        new("Termination", "Connection termination", "Diagnostics", 280),
+        new("RetryTime", "Retry Observed", "Timing", 225),
+        new("RetryGroup", "Retry Requested Group", "Timing", 190),
+        new("Alert", "Plaintext Alert", "Diagnostics", 210),
+        new("AlertLevel", "Alert Level", "Diagnostics", 110),
+        new("AlertSide", "Alert Sender", "Diagnostics", 110),
+        new("AlertTime", "Alert Observed", "Timing", 225),
+        new("Ended", "Last Lifecycle Observation", "Timing", 225),
+        new("Termination", "Connection Termination", "Diagnostics", 280),
         new("SourcePid", "Client PID", "Processes", 100),
-        new("ProcessPath", "Client executable", "Processes", 320),
-        new("ClientAccount", "Client account name", "Processes", 180),
-        new("ClientDomain", "Client account domain", "Processes", 180),
-        new("ClientSid", "Client account SID", "Processes", 310),
-        new("ProcessEvidence", "Client attribution evidence", "Processes", 300),
+        new("ProcessPath", "Client Executable", "Processes", 320),
+        new("ClientAccount", "Client Account Name", "Processes", 180),
+        new("ClientDomain", "Client Account Domain", "Processes", 180),
+        new("ClientSid", "Client Account SID", "Processes", 310),
+        new("ProcessEvidence", "Client Attribution Evidence", "Processes", 300),
         new("DestinationPid", "Server PID", "Processes", 100),
-        new("ServerProcess", "Server process", "Processes", 160),
-        new("ServerPath", "Server executable", "Processes", 320),
-        new("ServerAccount", "Server account name", "Processes", 180),
-        new("ServerDomain", "Server account domain", "Processes", 180),
-        new("ServerSid", "Server account SID", "Processes", 310),
-        new("ServerProcessEvidence", "Server attribution evidence", "Processes", 300),
-        new("Note", "Capture note", "Diagnostics", 320),
-        new("Run", "Capture session", "Evidence", 260),
+        new("ServerProcess", "Server Process", "Processes", 160),
+        new("ServerPath", "Server Executable", "Processes", 320),
+        new("ServerAccount", "Server Account Name", "Processes", 180),
+        new("ServerDomain", "Server Account Domain", "Processes", 180),
+        new("ServerSid", "Server Account SID", "Processes", 310),
+        new("ServerProcessEvidence", "Server Attribution Evidence", "Processes", 300),
+        new("Note", "Capture Note", "Diagnostics", 320),
+        new("Run", "Capture Session", "Evidence", 260),
         new("Flow", "Flow ID", "Evidence", 100)
     ];
 }

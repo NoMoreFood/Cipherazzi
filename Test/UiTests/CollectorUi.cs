@@ -54,7 +54,7 @@ internal static class CollectorUi
             try
             {
                 var start = Descendants(window).OfType<Button>().Single(control =>
-                    control.Text == "La&unch collector…");
+                    control.Text == "La&unch Collector…");
                 await Until(() => start.Visible);
                 running = true;
                 await Until(() => !start.Visible);
@@ -92,7 +92,7 @@ internal static class CollectorUi
     internal static void CheckToolbar(Form window)
     {
         var toolbar = Descendants(window).OfType<FlowLayoutPanel>().Single(control =>
-            control.AccessibleName == "Main commands");
+            control.AccessibleName == "Main Commands");
         var controls = toolbar.Controls.Cast<Control>().Where(control => control.Visible).ToArray();
         foreach (var control in controls)
         {
@@ -243,16 +243,16 @@ internal static class CollectorUi
         dialog.Show();
         var controls = Descendants(dialog).ToArray();
         T Find<T>(Func<T, bool> match) where T : Control => controls.OfType<T>().Single(match);
-        var mode = Find<ComboBox>(control => control.AccessibleName == "Collector mode");
-        var journal = Find<TextBox>(control => control.AccessibleName == "Journal file");
-        var capture = Find<TextBox>(control => control.AccessibleName == "Capture file to replay");
-        var keyLog = Find<TextBox>(control => control.AccessibleName == "TLS key log");
-        var command = Find<TextBox>(control => control.AccessibleName == "Collector command line");
-        var start = Find<Button>(control => control.Text == "&Start collector");
-        var spy = Find<CheckBox>(control => control.Text == "Decode &web traffic (HTTP Spy)");
-        var schannel = Find<CheckBox>(control => control.Text == "Collect Schannel e&vents");
-        var endpoint = Find<CheckBox>(control => control.Text == "&Endpoint events only");
-        var processes = Find<CheckBox>(control => control.Text == "Attribute connections to &processes");
+        var mode = Find<ComboBox>(control => control.AccessibleName == "Collector Mode");
+        var journal = Find<TextBox>(control => control.AccessibleName == "Journal File");
+        var capture = Find<TextBox>(control => control.AccessibleName == "Capture File to Replay");
+        var keyLog = Find<TextBox>(control => control.AccessibleName == "TLS Key Log");
+        var command = Find<TextBox>(control => control.AccessibleName == "Collector Command Line");
+        var start = Find<Button>(control => control.Text == "&Start Collector");
+        var spy = Find<CheckBox>(control => control.Text == "Decode &Web Traffic (HTTP Spy)");
+        var schannel = Find<CheckBox>(control => control.Text == "Collect Schannel E&vents");
+        var endpoint = Find<CheckBox>(control => control.Text == "&Endpoint Events Only");
+        var processes = Find<CheckBox>(control => control.Text == "Attribute Connections to &Processes");
 
         // Live capture hides the replay files, and choices that cannot combine stay unavailable.
         journal.Text = Path.Combine(output, "dialog.db");
@@ -270,7 +270,7 @@ internal static class CollectorUi
         keyLog.Text = Path.Combine(output, "new-live-keys.log");
         Require(keyLog.Visible && start.Enabled && command.Text.Contains("--keylog") &&
             Descendants(dialog).OfType<Button>().Any(button => button.Visible &&
-                button.Text == "Launch target app with key log…"), "Live key log and target launch are unavailable.");
+                button.Text == "Launch Target App With Key Log…"), "Live key log and target launch are unavailable.");
         spy.Checked = false;
         keyLog.Clear();
 

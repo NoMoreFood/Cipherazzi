@@ -5,6 +5,9 @@ namespace Cipherazzi.Viewer;
 
 internal class CommandButton : Button
 {
+    public static CommandButton NewerPage() => new() { Text = "&Newer", AutoSize = true, Enabled = false };
+    public static CommandButton OlderPage() => new() { Text = "Ol&der", AutoSize = true, Enabled = false };
+
     public CommandButton()
     {
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -60,7 +63,15 @@ internal sealed class PageNavigator<TCursor>(TCursor newest)
 {
     private readonly List<TCursor> cursors = [newest];
     public int Page { get; private set; }
+    public int PageNumber => Page + 1;
     public TCursor Cursor => cursors[Page];
+    public bool HasNewer => Page > 0;
+
+    public void UpdateButtons(Button newer, Button older, bool hasMore)
+    {
+        newer.Enabled = HasNewer;
+        older.Enabled = hasMore;
+    }
 
     public void Reset()
     {
@@ -90,7 +101,7 @@ internal sealed class PageNavigator<TCursor>(TCursor newest)
 
     public void Newer()
     {
-        if (Page > 0)
+        if (HasNewer)
             --Page;
     }
 
@@ -106,6 +117,7 @@ internal sealed class ChoiceBox : ComboBox
 {
     public ChoiceBox()
     {
+        DropDownStyle = ComboBoxStyle.DropDownList;
         DrawMode = DrawMode.OwnerDrawFixed;
         FlatStyle = FlatStyle.Flat;
     }
@@ -122,7 +134,7 @@ internal sealed class ChoiceBox : ComboBox
         if (Items.Count == 0) return;
         var padding = extraPadding > 0 ? extraPadding : 32 * DeviceDpi / UiTheme.DefaultDpi;
         var width = Items.Cast<object>()
-            .Max(item => TextRenderer.MeasureText(item?.ToString() ?? "", Font).Width) + padding;
+            .Max(item => TextRenderer.MeasureText(GetItemText(item), Font).Width) + padding;
         MinimumSize = new Size(width, 0);
         Width = width;
     }
@@ -200,6 +212,21 @@ internal sealed class WorkspaceTabs : TabControl
 
 internal static class UiLayout
 {
+    // Divide the remaining width equally after the other columns have measured their controls.
+    public static void StretchColumns(this TableLayoutPanel panel, params ReadOnlySpan<int> columns)
+    {
+        for (var index = 0; index < panel.ColumnCount; ++index)
+            panel.ColumnStyles.Add(columns.Contains(index) ? new ColumnStyle(SizeType.Percent, 100f / columns.Length) :
+                new ColumnStyle(SizeType.AutoSize));
+    }
+
+    public static void StretchRow(this TableLayoutPanel panel, int contentRow)
+    {
+        for (var row = 0; row < panel.RowCount; ++row)
+            panel.RowStyles.Add(row == contentRow ? new RowStyle(SizeType.Percent, 100) :
+                new RowStyle(SizeType.AutoSize));
+    }
+
     public static SplitContainer Split(Orientation orientation, Size size, int distance,
         int firstMinimum = 100, int secondMinimum = 120) => new()
     {
@@ -221,6 +248,36 @@ internal static class UiLayout
         }
     }
 
+    public static void TrackTextMetrics(Form form, Action update)
+    {
+        form.FontChanged += (_, _) => update();
+        form.DpiChanged += (_, _) => update();
+        update();
+    }
+
+    public static void ConfigureDialog(Form dialog, int minimumWidth)
+    {
+        dialog.Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
+        dialog.AutoScaleMode = AutoScaleMode.Dpi;
+        dialog.AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
+        dialog.AutoSize = true;
+        dialog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        dialog.MinimumSize = new Size(minimumWidth, 0);
+        dialog.StartPosition = FormStartPosition.CenterParent;
+        dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+        dialog.MinimizeBox = dialog.MaximizeBox = false;
+        dialog.Padding = new Padding(12);
+    }
+
+    public static TableLayoutPanel DialogFields(int rows)
+    {
+        var fields = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = rows };
+        fields.StretchColumns(1);
+        for (var row = 0; row < rows; ++row)
+            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        return fields;
+    }
+
     public static void AddField(this TableLayoutPanel fields, string caption, Control control, int row)
     {
         fields.Controls.Add(new Label
@@ -240,11 +297,35 @@ internal static class UiLayout
         fields.Controls.Add(control, 1, row);
     }
 
-    public static Control FilePicker(InputTextBox text, Func<string?> choose, CommandButton? browse = null)
+    public static FlowLayoutPanel DialogButtons(out CommandButton cancel, params CommandButton[] actions)
+    {
+        var panel = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false
+        };
+        cancel = new CommandButton { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+
+        // Add buttons from the right edge while keeping keyboard navigation in reading order.
+        cancel.TabIndex = actions.Length;
+        panel.Controls.Add(cancel);
+        for (var index = actions.Length - 1; index >= 0; --index)
+        {
+            actions[index].TabIndex = index;
+            panel.Controls.Add(actions[index]);
+        }
+        return panel;
+    }
+
+    public const string DatabaseFilter = "SQLite Databases|*.db;*.sqlite;*.sqlite3|All Files|*.*";
+
+    public static Control FilePicker(Form owner, InputTextBox text, Func<FileDialog> create,
+        CommandButton? browse = null)
     {
         var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill };
-        row.ColumnStyles.Add(new(SizeType.Percent, 100));
-        row.ColumnStyles.Add(new(SizeType.AutoSize));
+        row.StretchColumns(0);
         text.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         text.Margin = new Padding(0, 3, 8, 3);
         browse ??= new CommandButton { Text = "Browse…" };
@@ -252,8 +333,9 @@ internal static class UiLayout
         browse.Margin = new Padding(0, 3, 0, 3);
         browse.Click += (_, _) =>
         {
-            if (choose() is { } path)
-                text.Text = path;
+            using var dialog = create();
+            if (dialog.ShowDialog(owner) == DialogResult.OK)
+                text.Text = dialog.FileName;
         };
         row.Controls.Add(text, 0, 0);
         row.Controls.Add(browse, 1, 0);

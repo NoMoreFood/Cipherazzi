@@ -6,8 +6,8 @@ namespace Cipherazzi.Viewer;
 internal sealed class AnalyticsView : JournalView
 {
     private readonly ComboBox window;
-    private readonly Label timeLabel = new() { Text = "&Time range", AutoSize = true, Anchor = AnchorStyles.Left };
-    private readonly ChoiceBox dimension = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = true };
+    private readonly Label timeLabel = new() { Text = "&Time Range", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly ChoiceBox dimension = KeyChoice(Insights.Dimensions.Keys);
     private readonly Label summary = new()
     {
         Dock = DockStyle.Fill,
@@ -16,9 +16,9 @@ internal sealed class AnalyticsView : JournalView
         Margin = new Padding(3, 4, 3, 6),
         UseMnemonic = false
     };
-    private readonly MetricChart timeline = new() { Heading = "Observations over time", TimeSeries = true };
-    private readonly MetricChart protocols = new() { Heading = "Observed protocols" };
-    private readonly MetricChart groups = new() { Heading = "Key-exchange groups" };
+    private readonly MetricChart timeline = new() { Heading = "Observations Over Time", TimeSeries = true };
+    private readonly MetricChart protocols = new() { Heading = "Observed Protocols" };
+    private readonly MetricChart groups = new() { Heading = "Key-Exchange Groups" };
     private readonly MetricChart distribution = new() { Heading = "Distribution" };
     private readonly ResultGrid grid = new() { Name = "AnalyticsGrid" };
     private readonly EmptyState empty = new();
@@ -38,35 +38,19 @@ internal sealed class AnalyticsView : JournalView
         Status.Margin = new Padding(3, 3, 3, 0);
         Status.Text = "";
         window = WindowChoice();
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            RowCount = 4,
-            ColumnCount = 1,
-            Margin = Padding.Empty
-        };
-        root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
+        var root = ResultsLayout(4, contentRow: 2);
+        root.Margin = Padding.Empty;
         var tools = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6 };
-        tools.ColumnStyles.Add(new(SizeType.AutoSize));
-        tools.ColumnStyles.Add(new(SizeType.AutoSize));
-        tools.ColumnStyles.Add(new(SizeType.AutoSize));
-        tools.ColumnStyles.Add(new(SizeType.AutoSize));
-        tools.ColumnStyles.Add(new(SizeType.Percent, 100));
-        tools.ColumnStyles.Add(new(SizeType.AutoSize));
+        tools.StretchColumns(4);
         tools.Controls.Add(timeLabel, 0, 0);
-        window.AccessibleName = "Analytics time window";
-        dimension.Items.AddRange(Insights.Dimensions.Keys.Cast<object>().ToArray());
+        window.AccessibleName = "Analytics Time Window";
         dimension.SelectedItem = "Server name";
-        dimension.AccessibleName = "Analytics grouping";
+        dimension.AccessibleName = "Analytics Grouping";
         tools.Controls.Add(window, 1, 0);
         window.Anchor = AnchorStyles.Left;
         tools.Controls.Add(new Label
         {
-            Text = "&Group by",
+            Text = "&Group By",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             Margin = new Padding(8, 3, 3, 3)
@@ -83,8 +67,7 @@ internal sealed class AnalyticsView : JournalView
         if (visual)
         {
             var charts = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2 };
-            charts.ColumnStyles.Add(new(SizeType.Percent, 50));
-            charts.ColumnStyles.Add(new(SizeType.Percent, 50));
+            charts.StretchColumns(0, 1);
             charts.RowStyles.Add(new(SizeType.Percent, 45));
             charts.RowStyles.Add(new(SizeType.Percent, 55));
             charts.Controls.Add(timeline, 0, 0);
@@ -99,8 +82,8 @@ internal sealed class AnalyticsView : JournalView
             foreach (var (name, caption, width, type) in new[]
             {
                 ("Name", "Value", 330, typeof(string)), ("Count", "Observations", 100, typeof(long)),
-                ("Percent", "Share (%)", 90, typeof(double)), ("Mean", "Mean hello (ms)", 145, typeof(double)),
-                ("Maximum", "Max hello (ms)", 145, typeof(double))
+                ("Percent", "Share (%)", 90, typeof(double)), ("Mean", "Mean Hello (ms)", 145, typeof(double)),
+                ("Maximum", "Max Hello (ms)", 145, typeof(double))
             })
             {
                 var column = Column(name, caption, width);
@@ -128,7 +111,7 @@ internal sealed class AnalyticsView : JournalView
         }
         content.Controls.Add(empty);
         empty.BringToFront();
-        empty.Set("Explore captured traffic", "Connect to a capture journal to inspect protocols and algorithms.",
+        empty.Set("Explore Captured Traffic", "Connect to a capture journal to inspect protocols and algorithms.",
             "Connect…", Connect);
         Controls.Add(root);
         foreach (var chart in new[] { protocols, groups, distribution })
@@ -151,7 +134,7 @@ internal sealed class AnalyticsView : JournalView
         timeline.Timeline = [];
         protocols.Bars = groups.Bars = distribution.Bars = [];
         summary.Text = "Loading analytics…";
-        empty.Set("Loading analytics…", "Aggregating observations for the current filters and time range.");
+        empty.Set("Loading Analytics…", "Aggregating observations for the current filters and time range.");
         empty.Visible = true;
         Invalidate(true);
     }
@@ -167,7 +150,7 @@ internal sealed class AnalyticsView : JournalView
         base.Pause();
         export.Enabled = snapshot?.Total > 0;
         export.Visible = snapshot?.Total > 0;
-        Status.Text = "Viewer updates: paused";
+        Status.Text = "Viewer Updates: paused";
     }
 
     protected override void ShowLoading()
@@ -181,9 +164,9 @@ internal sealed class AnalyticsView : JournalView
         window.Visible = timeLabel.Visible = !query.HasDateRange;
         var minutes = WindowMinutes(window);
         var since = Since(minutes);
-        var grouping = dimension.Text;
+        var grouping = (string)dimension.SelectedItem!;
         var top = Settings.TopGroups;
-        read = (minutes, query.HasDateRange, grouping, window.Text);
+        read = (minutes, query.HasDateRange, dimension.Text, window.Text);
         return (connection, token) => Insights.ReadAnalytics(source, query, since, grouping, top, token, connection);
     }
 
@@ -202,10 +185,10 @@ internal sealed class AnalyticsView : JournalView
     {
         var result = (AnalyticsSnapshot)value;
         snapshot = result;
-        summary.Text = $"Observations: {result.Total:N0}  ·  TLS selections: {result.Selected:N0}  ·  " +
-            $"Plaintext alerts: {result.Alerts:N0}  ·  Mean hello interval: " +
+        summary.Text = $"Observations: {result.Total:N0}  ·  TLS Selections: {result.Selected:N0}  ·  " +
+            $"Plaintext Alerts: {result.Alerts:N0}  ·  Mean Hello Interval: " +
             (result.MeanHelloMs is { } mean ? $"{mean:N2} ms" : "Not observed");
-        Status.Text = $"{(read.Range ? "Explicit dates" : read.Window)} · " +
+        Status.Text = $"{(read.Range ? "Explicit Dates" : read.Window)} · " +
             $"Top {Settings.TopGroups} values · Refreshed {DateTime.Now:T}";
         timeline.Timeline = result.Timeline;
         protocols.Bars = result.Protocols;
@@ -220,9 +203,9 @@ internal sealed class AnalyticsView : JournalView
         export.Enabled = result.Total > 0;
         export.Visible = result.Total > 0;
         empty.Visible = result.Total == 0;
-        empty.Set("No observations in this scope",
+        empty.Set("No Observations in This Scope",
             "Widen the time range or clear the current search and protocol filters.",
-            "Show all observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
+            "Show All Observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
         Invalidate(true);
     }
 
@@ -231,7 +214,7 @@ internal sealed class AnalyticsView : JournalView
         ClearResult();
         Status.Text = "Analytics unavailable; refresh to retry.";
         summary.Text = error.Message;
-        empty.Set("Analytics unavailable", "Check the database connection and refresh to retry.",
+        empty.Set("Analytics Unavailable", "Check the database connection and refresh to retry.",
             "Refresh", RequestRefresh);
         empty.Visible = true;
     }
@@ -248,7 +231,7 @@ internal sealed class AnalyticsView : JournalView
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
             if (!IsDisposed)
-                MessageBox.Show(this, "The export could not be saved. " + error.Message, "Export analytics");
+                MessageBox.Show(this, "The export could not be saved. " + error.Message, "Export Analytics");
         }
     }
 
@@ -256,7 +239,7 @@ internal sealed class AnalyticsView : JournalView
         ExportFile.WriteAsync(path, (stream, _) =>
         {
             using var writer = new StreamWriter(stream, new UTF8Encoding(true), leaveOpen: true);
-            writer.WriteLine("Dimension,Value,Observations,Scope total,Mean hello ms,Maximum hello ms");
+            writer.WriteLine("Dimension,Value,Observations,Scope Total,Mean Hello ms,Maximum Hello ms");
             foreach (var row in data.Breakdown)
                 writer.WriteLine(string.Join(',', ReportExport.Quote(data.Dimension, true),
                     ReportExport.Quote(row.Name, true), row.Count, data.Total,

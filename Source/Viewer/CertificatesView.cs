@@ -6,28 +6,28 @@ namespace Cipherazzi.Viewer;
 
 internal sealed class CertificatesView : JournalView
 {
-    private readonly ChoiceBox filter = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = true };
+    private readonly ChoiceBox filter = KeyChoice(CertificateInventory.Filters);
     private readonly ResultGrid grid = new()
     {
         Name = "CertificatesGrid",
-        AccessibleName = "Unique certificate inventory"
+        AccessibleName = "Unique Certificate Inventory"
     };
     private readonly ResultGrid uses = new()
     {
         Name = "CertificateUsesGrid",
-        AccessibleName = "Certificate observation usage"
+        AccessibleName = "Certificate Observation Usage"
     };
     private readonly PropertyInspector details = new();
     private readonly CommandButton export = new()
     {
-        Text = "&Export certificate…",
+        Text = "&Export Certificate…",
         AutoSize = true,
         Enabled = false,
         Visible = false
     };
     private readonly CommandButton inspect = new()
     {
-        Text = "&Windows certificate viewer…",
+        Text = "&Windows Certificate Viewer…",
         AutoSize = true,
         Enabled = false,
         Visible = false
@@ -49,29 +49,24 @@ internal sealed class CertificatesView : JournalView
 
     public CertificatesView(ViewerSettings settings) : base(settings)
     {
-        filter.Items.AddRange(CertificateInventory.Filters);
         filter.SelectedIndex = 0;
-        filter.AccessibleName = "Certificate inventory filter";
+        filter.AccessibleName = "Certificate Inventory Filter";
         var tools = Toolbar();
         tools.Controls.Add(Choice("&Filter", filter));
         tools.Controls.Add(export);
         tools.Controls.Add(inspect);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
+        var root = ResultsLayout(3, contentRow: 1);
         root.Controls.Add(tools, 0, 0);
         foreach (var table in new[] { grid, uses })
             ResultGrid.Configure(table);
         foreach (var column in new[]
         {
-            Column("Subject", "Subject", 300), Column("Issuer", "Issuer", 250), Column("Key", "Public key", 160),
-            Column("KeyClass", "Key classification", 150), Column("Signature", "Certificate signature", 200),
-            Column("SignatureClass", "Signature classification", 175), Column("Expires", "Expires", 185),
-            Column("First", "First observed", 185), Column("Last", "Last observed", 185),
+            Column("Subject", "Subject", 300), Column("Issuer", "Issuer", 250), Column("Key", "Public Key", 160),
+            Column("KeyClass", "Key Classification", 150), Column("Signature", "Certificate Signature", 200),
+            Column("SignatureClass", "Signature Classification", 175), Column("Expires", "Expires", 185),
+            Column("First", "First Observed", 185), Column("Last", "Last Observed", 185),
             Column("Observations", "Observations", 125, true), Column("Computers", "Computers", 110, true),
-            Column("Applications", "Applications", 120, true), Column("Reuse", "SPKI reuse", 110, true),
+            Column("Applications", "Applications", 120, true), Column("Reuse", "SPKI Reuse", 110, true),
             Column("Sha256", "SHA-256", 420)
         })
             grid.Columns.Add(column);
@@ -81,12 +76,12 @@ internal sealed class CertificatesView : JournalView
             grid.Columns[name]!.Visible = false;
         foreach (var column in new[]
         {
-            Column("Computer", "Computer", 145), Column("Client", "Client application", 240),
-            Column("Server", "Server application", 240), Column("Peer", "Server name / address", 230),
-            Column("Reporter", "Reporting application", 240), Column("Evidence", "Evidence", 110),
-            Column("Role", "Certificate role", 135), Column("Position", "Chain position", 135, true),
-            Column("Observations", "Observations", 125, true), Column("First", "First observed", 185),
-            Column("Last", "Last observed", 185)
+            Column("Computer", "Computer", 145), Column("Client", "Client Application", 240),
+            Column("Server", "Server Application", 240), Column("Peer", "Server Name / Address", 230),
+            Column("Reporter", "Reporting Application", 240), Column("Evidence", "Evidence", 110),
+            Column("Role", "Certificate Role", 135), Column("Position", "Chain Position", 135, true),
+            Column("Observations", "Observations", 125, true), Column("First", "First Observed", 185),
+            Column("Last", "Last Observed", 185)
         })
             uses.Columns.Add(column);
         uses.Columns["Position"]!.DefaultCellStyle.NullValue = "Not reported";
@@ -95,32 +90,22 @@ internal sealed class CertificatesView : JournalView
         var split = UiLayout.Split(Orientation.Horizontal, new(1200, 600), 330);
         split.Panel1.Controls.Add(grid);
         var views = new WorkspaceTabs { Dock = DockStyle.Fill };
-        var properties = new TabPage("Certificate properties");
+        var properties = new TabPage("Certificate Properties");
         properties.Controls.Add(details);
         views.TabPages.Add(properties);
-        var usage = new TabPage("Observed usage");
-        var usageRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        usageRoot.ColumnStyles.Add(new(SizeType.Percent, 100));
-        usageRoot.RowStyles.Add(new(SizeType.AutoSize));
-        usageRoot.RowStyles.Add(new(SizeType.Percent, 100));
+        var usage = new TabPage("Observed Usage");
+        var usageRoot = ResultsLayout(2, contentRow: 1);
         usageRoot.Controls.Add(usageStatus, 0, 0);
         usageRoot.Controls.Add(uses, 0, 1);
         usage.Controls.Add(usageRoot);
         views.TabPages.Add(usage);
         split.Panel2.Controls.Add(views);
         root.Controls.Add(split, 0, 1);
-        var footer = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 3 };
-        footer.ColumnStyles.Add(new(SizeType.AutoSize));
-        footer.ColumnStyles.Add(new(SizeType.AutoSize));
-        footer.ColumnStyles.Add(new(SizeType.Percent, 100));
-        footer.Controls.Add(previous, 0, 0);
-        footer.Controls.Add(next, 1, 0);
-        footer.Controls.Add(Status, 2, 0);
-        root.Controls.Add(footer, 0, 2);
+        root.Controls.Add(PageToolbar(previous, next), 0, 2);
         Controls.Add(root);
-        grid.SetEmptyState("No certificate evidence loaded", "Connect to a capture with observed public certificates.",
+        grid.SetEmptyState("No Certificate Evidence Loaded", "Connect to a capture with observed public certificates.",
             "Connect…", Connect);
-        uses.SetEmptyState("Select a certificate", "Its observed usage will appear here.");
+        uses.SetEmptyState("Select a Certificate", "Its observed usage will appear here.");
         details.Clear("Select a certificate to inspect metadata and observed usage.");
         filter.SelectedIndexChanged += (_, _) => { Reset(); RequestRefresh(); };
         filter.AutoFitItems();
@@ -139,7 +124,7 @@ internal sealed class CertificatesView : JournalView
                 Filter(use.Peer);
         };
         var menu = new ContextMenuStrip();
-        var copy = menu.Items.Add("Copy &fingerprint");
+        var copy = menu.Items.Add("Copy &Fingerprint");
         copy.Click += (_, _) => { if (Selected is { } row) Clipboard.SetText(row.Sha256); };
         menu.Opening += (_, e) => e.Cancel = Selected is null;
         grid.ContextMenuStrip = menu;
@@ -149,7 +134,7 @@ internal sealed class CertificatesView : JournalView
 
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
     {
-        var selectedFilter = filter.Text;
+        var selectedFilter = (string)filter.SelectedItem!;
         var after = pages.Cursor;
         var size = Settings.PageSize;
         return (connection, token) =>
@@ -176,13 +161,12 @@ internal sealed class CertificatesView : JournalView
                 grid.CurrentCell = FirstVisibleCell(grid.Rows[index]);
         }
         applying = false;
-        previous.Enabled = pages.Page > 0;
-        next.Enabled = inventory.HasMore;
-        Status.Text = $"{rows.Count:N0} unique certificates · page {pages.Page + 1} · " +
+        pages.UpdateButtons(previous, next, inventory.HasMore);
+        Status.Text = $"{rows.Count:N0} unique certificates · page {pages.PageNumber} · " +
             "Usage covers retained negotiations and endpoint reports.";
-        grid.SetEmptyState("No matching certificates",
+        grid.SetEmptyState("No Matching Certificates",
             "Clear the search and certificate filter. Encrypted handshakes may require endpoint certificate evidence.",
-            "Clear filters", () => { filter.SelectedIndex = 0; ClearFilters(); });
+            "Clear Filters", () => { filter.SelectedIndex = 0; ClearFilters(); });
         _ = TrackAsync(SelectionAsync());
     }
 
@@ -206,7 +190,7 @@ internal sealed class CertificatesView : JournalView
         details.Show(row.Sha256, subject + (row.PublicKey.Length > 0 ? " · " + row.PublicKey : ""),
             row.Properties, summary:
             $"Expires: {CertificateInventory.At(row.NotAfterUs)}\n" +
-            $"Public key: {row.PublicKey} ({row.KeyClass}) · Certificate signature: {row.Signature}\n" +
+            $"Public Key: {row.PublicKey} ({row.KeyClass}) · Certificate Signature: {row.Signature}\n" +
             $"{row.Observations:N0} observations · Endpoint trust is assessed separately");
         var key = string.Join('\0', row.Sha256, row.Observations, row.LastUs, row.Computers, row.Applications);
         if (selectedKey == key)
@@ -321,7 +305,7 @@ internal sealed class CertificatesView : JournalView
         export.Enabled = inspect.Enabled = previous.Enabled = next.Enabled = false;
         export.Visible = inspect.Visible = false;
         details.Clear("Select a certificate to inspect metadata and observed usage.");
-        grid.SetEmptyState(Source is null ? "No certificate evidence loaded" : "Loading certificates…",
+        grid.SetEmptyState(Source is null ? "No Certificate Evidence Loaded" : "Loading Certificates…",
             "Connect to a capture with observed public certificates.", Source is null ? "Connect…" : "",
             Source is null ? Connect : null);
     }

@@ -7,28 +7,27 @@ namespace Cipherazzi.Viewer;
 // Decoded HTTP and HTTPS requests and responses from the HTTP Spy store beside the connected journal.
 internal sealed class HttpSpyView : InvestigationView
 {
-    private readonly ResultGrid grid = new() { Name = "HttpSpyGrid", AccessibleName = "Decoded HTTP messages" };
-    private readonly TextBox request = Pane("Request message");
-    private readonly TextBox response = Pane("Response message");
-    private readonly CommandButton previous = new() { Text = "&Newer", AutoSize = true, Enabled = false };
-    private readonly CommandButton next = new() { Text = "Ol&der", AutoSize = true, Enabled = false };
+    private readonly ResultGrid grid = new() { Name = "HttpSpyGrid", AccessibleName = "Decoded HTTP Messages" };
+    private readonly TextBox request = Pane("Request Message");
+    private readonly TextBox response = Pane("Response Message");
+    private readonly CommandButton previous = CommandButton.NewerPage();
+    private readonly CommandButton next = CommandButton.OlderPage();
     private readonly ChoiceBox payload = new()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
         AutoSize = true,
-        AccessibleName = "Payload view"
+        AccessibleName = "Payload View"
     };
-    private readonly CommandButton previewRequest = BodyButton("Preview image", "Preview the request image");
-    private readonly CommandButton saveRequest = BodyButton("Save body…", "Save the request body to a file");
-    private readonly CommandButton previewResponse = BodyButton("Preview image", "Preview the response image");
-    private readonly CommandButton saveResponse = BodyButton("Save body…", "Save the response body to a file");
+    private readonly CommandButton previewRequest = BodyButton("Preview Image", "Preview the Request Image");
+    private readonly CommandButton saveRequest = BodyButton("Save Body…", "Save the Request Body to a File");
+    private readonly CommandButton previewResponse = BodyButton("Preview Image", "Preview the Response Image");
+    private readonly CommandButton saveResponse = BodyButton("Save Body…", "Save the Response Body to a File");
     private readonly ToolStripMenuItem copyUrl = new("Copy &URL") { Enabled = false };
     private readonly ToolStripMenuItem copyCurl = new("Copy as c&URL (PowerShell)") { Enabled = false };
-    private readonly ToolStripMenuItem connection = new("View &TLS connection") { Enabled = false, Visible = false };
+    private readonly ToolStripMenuItem connection = new("View &TLS Connection") { Enabled = false, Visible = false };
     private readonly Label metadata = new()
     {
         Dock = DockStyle.Fill, AutoEllipsis = true, UseMnemonic = false,
-        TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "Message connection and timings",
+        TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "Message Connection and Timings",
         Margin = new Padding(2, 0, 2, 2)
     };
     private readonly ToolTip hints = new();
@@ -36,7 +35,7 @@ internal sealed class HttpSpyView : InvestigationView
     {
         AutoSize = true, Dock = DockStyle.Fill, Visible = false, WrapContents = false
     };
-    private readonly InputTextBox find = new() { AccessibleName = "Find in message", Width = 220 };
+    private readonly InputTextBox find = new() { AccessibleName = "Find in Message", Width = 220 };
     private TextBox? findTarget;
     private readonly PageNavigator<PageCursor> pages = new(PageCursor.Newest);
     private List<HttpExchangeRow> rows = [];
@@ -64,39 +63,23 @@ internal sealed class HttpSpyView : InvestigationView
 
     public HttpSpyView(ViewerSettings settings) : base(settings)
     {
-        Status.AutoSize = false;
-        Status.AutoEllipsis = true;
-        Status.TextAlign = ContentAlignment.MiddleLeft;
-        Status.Margin = new Padding(3);
-        Status.Text = "No HTTP Spy messages loaded";
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
-        root.RowStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        var toolbar = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 5 };
-        for (var column = 0; column < 4; ++column)
-            toolbar.ColumnStyles.Add(new(SizeType.AutoSize));
-        toolbar.ColumnStyles.Add(new(SizeType.Percent, 100));
-        payload.Items.AddRange(["Automatic", "Raw text", "Hex", "Base64 decoded", "URL decoded", "SAML", "JWT"]);
+        ConfigureJournalStatus("No HTTP Spy Messages Loaded");
+        var root = ResultsLayout(3, contentRow: 0);
+        payload.Items.AddRange(["Automatic", "Raw Text", "Hex", "Base64 Decoded", "URL Decoded", "SAML", "JWT"]);
         payload.SelectedIndex = 0;
         payload.Anchor = AnchorStyles.Left;
         payload.FontChanged += (_, _) => FitPayload();
         payload.DpiChangedAfterParent += (_, _) => FitPayload();
         FitPayload();
-        toolbar.Controls.Add(previous, 0, 0);
-        toolbar.Controls.Add(next, 1, 0);
-        toolbar.Controls.Add(new Label
+        var payloadLabel = new Label
         {
             Text = "&Payload",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             Margin = new Padding(12, 0, 3, 0)
-        }, 2, 0);
-        toolbar.Controls.Add(payload, 3, 0);
-        toolbar.Controls.Add(Status, 4, 0);
-        root.Controls.Add(toolbar, 0, 2);
-        var findNext = new CommandButton { Text = "Find next", AutoSize = true };
+        };
+        root.Controls.Add(PageToolbar(previous, next, payloadLabel, payload), 0, 2);
+        var findNext = new CommandButton { Text = "Find Next", AutoSize = true };
         var closeFind = new CommandButton { Text = "Close", AutoSize = true };
         findBar.Controls.AddRange([new Label { Text = "Find", AutoSize = true, Anchor = AnchorStyles.Left },
             find, findNext, closeFind]);
@@ -111,14 +94,10 @@ internal sealed class HttpSpyView : InvestigationView
                 FindNext();
             }
         };
-        ResultGrid.Configure(grid);
-        foreach (var (name, caption, width) in new[]
-        {
+        ConfigureJournalGrid(grid,
             ("Time", "Started", 125), ("Process", "Process", 130), ("Method", "Method", 70), ("Status", "Status", 60),
-            ("Host", "Host", 170), ("Path", "Path", 260), ("Type", "Content type", 120), ("Size", "Response", 80),
-            ("Duration", "Time (ms)", 80), ("Protocol", "Protocol", 130), ("State", "State", 85)
-        })
-            grid.Columns.Add(Column(name, caption, width, sort: DataGridViewColumnSortMode.NotSortable));
+            ("Host", "Host", 170), ("Path", "Path", 260), ("Type", "Content Type", 120), ("Size", "Response", 80),
+            ("Duration", "Time (ms)", 80), ("Protocol", "Protocol", 130), ("State", "State", 85));
         foreach (var name in new[] { "Status", "Size", "Duration" })
             grid.Columns[name]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
 
@@ -138,8 +117,8 @@ internal sealed class HttpSpyView : InvestigationView
             if (detail is not null)
             {
                 Clipboard.SetText(Curl(detail));
-                notice = Redacted(detail) ? "Copied with missing credentials: capture again with Keep cookies and " +
-                    "credentials to replay authentication." : "Copied as cURL.";
+                notice = Redacted(detail) ? "Copied with missing credentials: capture again with Keep Cookies and " +
+                    "Credentials to replay authentication." : "Copied as cURL.";
                 if (detail.Row.RequestBytes > detail.RequestBody.LongLength)
                     notice += " The request body is incomplete.";
                 UpdateStatus();
@@ -158,10 +137,7 @@ internal sealed class HttpSpyView : InvestigationView
         messages.Panel2.Controls.Add(Titled("Response", response, previewResponse, saveResponse));
         var split = UiLayout.Split(Orientation.Horizontal, new(1200, 600), 340);
         split.Panel1.Controls.Add(grid);
-        var details = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        details.ColumnStyles.Add(new(SizeType.Percent, 100));
-        details.RowStyles.Add(new(SizeType.AutoSize));
-        details.RowStyles.Add(new(SizeType.Percent, 100));
+        var details = ResultsLayout(2, contentRow: 1);
         metadata.Height = Font.Height + 4;
         metadata.FontChanged += (_, _) => metadata.Height = metadata.Font.Height + 4;
         details.Controls.Add(metadata, 0, 0);
@@ -190,7 +166,7 @@ internal sealed class HttpSpyView : InvestigationView
         grid.ColumnHeadersHeightChanged += (_, _) => FitMessages();
         root.Controls.Add(split, 0, 0);
         Controls.Add(root);
-        grid.SetEmptyState("No HTTP Spy messages", "Connect to a capture journal recorded with HTTP Spy.",
+        grid.SetEmptyState("No HTTP Spy Messages", "Connect to a capture journal recorded with HTTP Spy.",
             "Connect…", Connect);
         pages.BindButtons(previous, next, () => rows, row => new(row.StartedUs, row.Id), RequestRefresh);
         grid.CurrentCellChanged += (_, _) => _ = TrackAsync(SelectionAsync());
@@ -244,16 +220,8 @@ internal sealed class HttpSpyView : InvestigationView
 
     private static Control Titled(string title, Control content, params CommandButton[] actions)
     {
-        var panel = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 2,
-            Margin = Padding.Empty
-        };
-        panel.RowStyles.Add(new(SizeType.AutoSize));
-        panel.RowStyles.Add(new(SizeType.Percent, 100));
-        panel.ColumnStyles.Add(new(SizeType.Percent, 100));
+        var panel = ResultsLayout(2, contentRow: 1);
+        panel.Margin = Padding.Empty;
         var header = new TableLayoutPanel
         {
             AutoSize = true,
@@ -261,7 +229,7 @@ internal sealed class HttpSpyView : InvestigationView
             ColumnCount = actions.Length + 1,
             Margin = Padding.Empty
         };
-        header.ColumnStyles.Add(new(SizeType.Percent, 100));
+        header.StretchColumns(0);
         header.Controls.Add(new Label
         {
             Text = title,
@@ -271,10 +239,7 @@ internal sealed class HttpSpyView : InvestigationView
             Margin = new Padding(2)
         }, 0, 0);
         for (var index = 0; index < actions.Length; ++index)
-        {
-            header.ColumnStyles.Add(new(SizeType.AutoSize));
             header.Controls.Add(actions[index], index + 1, 0);
-        }
         panel.Controls.Add(header, 0, 0);
         panel.Controls.Add(content, 0, 1);
         return panel;
@@ -344,7 +309,12 @@ internal sealed class HttpSpyView : InvestigationView
     {
         if (file is null)
             return;
-        using var dialog = new SaveFileDialog { Title = "Save body", FileName = file.FileName, Filter = "All files|*.*" };
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save Body",
+            FileName = file.FileName,
+            Filter = "All Files|*.*"
+        };
         if (dialog.ShowDialog(this) == DialogResult.OK)
             await SaveBodyAsync(file, dialog.FileName);
     }
@@ -551,7 +521,7 @@ internal sealed class HttpSpyView : InvestigationView
     }
 
     protected override string QueryKey(Query query) => query.Search;
-    protected override bool HoldsPage => pages.Page > 0;
+    protected override bool HoldsPage => pages.HasNewer;
     protected override bool PagedByJournal => true;
     protected override void ShowLoading() => Status.Text = "Reading HTTP Spy messages…";
 
@@ -567,7 +537,7 @@ internal sealed class HttpSpyView : InvestigationView
         summaryText = "";
         rows.Clear();
         grid.Rows.Clear();
-        grid.SetEmptyState("Reading HTTP Spy messages…", "Reading decoded messages from the connected journal.");
+        grid.SetEmptyState("Reading HTTP Spy Messages…", "Reading decoded messages from the connected journal.");
         previous.Enabled = next.Enabled = false;
         Clear("Reading HTTP Spy messages…");
     }
@@ -585,12 +555,11 @@ internal sealed class HttpSpyView : InvestigationView
     protected override void ApplyResult(object result)
     {
         var snapshot = (HttpSpySnapshot)result;
-        var position = grid.FindPosition(rows, snapshot.Rows, row => row.Id);
+        var position = grid.FindPosition(rows, snapshot.Rows, static row => row.Id);
         rows = snapshot.Rows;
         grid.Rows.Clear();
         foreach (var row in rows)
-            grid.Rows.Add(DatabaseSource.FromUnixMicroseconds(row.StartedUs).ToLocalTime()
-                .ToString("MM-dd HH:mm:ss.fff", CultureInfo.CurrentCulture), row.Process,
+            grid.Rows.Add(JournalTime(row.StartedUs), row.Process,
                 row.State == "encrypted" ? "TLS" : row.Method,
                 row.Status?.ToString(CultureInfo.CurrentCulture) ?? "",
                 row.Host.Length > 0 ? row.Host : row.Server,
@@ -608,19 +577,18 @@ internal sealed class HttpSpyView : InvestigationView
                     _ => row.State
                 });
         grid.RestorePosition(position);
-        previous.Enabled = pages.Page > 0;
-        next.Enabled = snapshot.HasMore;
+        pages.UpdateButtons(previous, next, snapshot.HasMore);
         var summary = snapshot.Summary;
-        summaryText = $"{rows.Count:N0} messages · page {pages.Page + 1}" + (summary is null ? "" :
+        summaryText = $"{rows.Count:N0} messages · page {pages.PageNumber}" + (summary is null ? "" :
             $" · Decoded {summary.Decoded:N0} of {summary.TlsConnections:N0} HTTPS connections" +
             (summary.WithoutSecrets > 0 ? $" · {summary.WithoutSecrets:N0} without logged secrets" : "") +
             (summary.Unsupported + summary.Failed > 0 ?
                 $" · {summary.Unsupported + summary.Failed:N0} not decodable" : "") +
             " · Contains decrypted traffic");
         UpdateStatus();
-        grid.SetEmptyState("No matching HTTP Spy messages",
+        grid.SetEmptyState("No Matching HTTP Spy Messages",
             "Clear the search filter. The collector records messages while it runs with --httpspy.",
-            "Clear search", ClearFilters);
+            "Clear Search", ClearFilters);
         if (rows.Count == 0)
             Clear("No matching HTTP Spy messages.");
         else
@@ -638,9 +606,9 @@ internal sealed class HttpSpyView : InvestigationView
             absent ? "No HTTP Spy messages for this journal." : "HTTP Spy messages are unavailable.";
         Clear(error.Message);
         if (absent)
-            grid.SetEmptyState("No HTTP Spy messages", "This journal has no decoded HTTP or HTTPS traffic.");
+            grid.SetEmptyState("No HTTP Spy Messages", "This journal has no decoded HTTP or HTTPS traffic.");
         else
-            grid.SetEmptyState(denied ? "Administrator rights are needed" : "HTTP Spy messages are unavailable",
+            grid.SetEmptyState(denied ? "Administrator Rights Are Needed" : "HTTP Spy Messages Are Unavailable",
                 denied ? "Start the viewer as an administrator to read decrypted traffic." :
                     "Refresh to try again.", "Refresh", RequestRefresh);
     }

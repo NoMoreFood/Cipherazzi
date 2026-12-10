@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Cipherazzi.Viewer;
 
 internal static class ViewCancellation
@@ -53,6 +55,44 @@ internal abstract class InvestigationView : UserControl
         Padding = new Padding(3);
     }
 
+    protected static TableLayoutPanel ResultsLayout(int rows, int contentRow)
+    {
+        var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = rows };
+        panel.ColumnStyles.Add(new(SizeType.Percent, 100));
+        panel.StretchRow(contentRow);
+        return panel;
+    }
+
+    protected void ConfigureJournalStatus(string text)
+    {
+        Status.AutoSize = false;
+        Status.AutoEllipsis = true;
+        Status.TextAlign = ContentAlignment.MiddleLeft;
+        Status.Margin = new Padding(3);
+        Status.Text = text;
+    }
+
+    protected static string JournalTime(long microseconds) => DatabaseSource.FromUnixMicroseconds(microseconds)
+        .ToLocalTime().ToString("MM-dd HH:mm:ss.fff", CultureInfo.CurrentCulture);
+
+    protected TableLayoutPanel PageToolbar(params Control[] actions)
+    {
+        var bar = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = actions.Length + 1 };
+        bar.StretchColumns(actions.Length);
+        for (var column = 0; column < actions.Length; ++column)
+            bar.Controls.Add(actions[column], column, 0);
+        bar.Controls.Add(Status, actions.Length, 0);
+        return bar;
+    }
+
+    protected static void ConfigureJournalGrid(ResultGrid grid,
+        params (string Name, string Caption, int Width)[] columns)
+    {
+        ResultGrid.Configure(grid);
+        foreach (var (name, caption, width) in columns)
+            grid.Columns.Add(Column(name, caption, width, sort: DataGridViewColumnSortMode.NotSortable));
+    }
+
     protected static DataGridViewTextBoxColumn Column(string name, string caption, int width, bool numeric = false,
         DataGridViewColumnSortMode sort = DataGridViewColumnSortMode.Automatic)
     {
@@ -105,7 +145,7 @@ internal abstract class InvestigationView : UserControl
         while (controls.TryPop(out var control))
         {
             if (control is ResultGrid grid)
-                grid.SetEmptyState("View unavailable", "Check the database connection and refresh to retry.",
+                grid.SetEmptyState("View Unavailable", "Check the database connection and refresh to retry.",
                     "Refresh", RequestRefresh);
             else
                 foreach (Control child in control.Controls)
@@ -140,7 +180,7 @@ internal abstract class InvestigationView : UserControl
     public virtual void Pause()
     {
         InvalidateLoad();
-        Status.Text = "Viewer updates: paused.";
+        Status.Text = "Viewer Updates: paused.";
     }
 
     public Task RefreshAsync(DatabaseSource? source, Query query,
@@ -266,7 +306,7 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
 
     private static readonly (int Minutes, string Label)[] Windows =
     [
-        (15, "Last 15 minutes"), (60, "Last hour"), (1440, "Last 24 hours"), (0, "All observations")
+        (15, "Last 15 Minutes"), (60, "Last Hour"), (1440, "Last 24 Hours"), (0, "All Observations")
     ];
     protected static readonly int AllObservationsWindowIndex = Array.FindIndex(Windows, item => item.Minutes == 0);
 
@@ -303,19 +343,27 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
         return group;
     }
 
+    protected static ChoiceBox KeyChoice(IEnumerable<string> keys)
+    {
+        // Display title case while retaining the exact query and baseline keys in SelectedItem.
+        var choice = new ChoiceBox { AutoSize = true, FormattingEnabled = true };
+        choice.Format += (_, e) => e.Value = CultureInfo.InvariantCulture.TextInfo.ToTitleCase((string)e.ListItem!);
+        choice.Items.AddRange(keys.ToArray());
+        return choice;
+    }
+
     protected ComboBox WindowChoice()
     {
         var window = new ChoiceBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
             AutoSize = true,
-            AccessibleName = "Investigation time window"
+            AccessibleName = "Investigation Time Window"
         };
         foreach (var item in Windows)
             window.Items.Add(item.Label);
         window.SelectedIndex = Array.FindIndex(Windows, item => item.Minutes == Settings.AnalyticsMinutes);
         if (window.SelectedIndex < 0)
-            window.SelectedIndex = window.Items.Add($"Last {Settings.AnalyticsMinutes:N0} minutes");
+            window.SelectedIndex = window.Items.Add($"Last {Settings.AnalyticsMinutes:N0} Minutes");
         window.AutoFitItems();
         window.SelectedIndexChanged += (_, _) => { Reset(); RequestRefresh(); };
         return window;

@@ -60,7 +60,7 @@ internal sealed class PropertyInspector : UserControl
         PropertySort = PropertySort.Categorized,
         ToolbarVisible = false,
         HelpVisible = true,
-        AccessibleName = "Selected observation properties"
+        AccessibleName = "Selected Observation Properties"
     };
     private readonly Label caption = new()
     {
@@ -79,7 +79,7 @@ internal sealed class PropertyInspector : UserControl
         UseMnemonic = false,
         Padding = new Padding(4, 2, 4, 4),
         TextAlign = ContentAlignment.TopLeft,
-        AccessibleName = "Evidence overview"
+        AccessibleName = "Evidence Overview"
     };
     private readonly Control viewport;
     private readonly ToolTip hints = new();
@@ -127,23 +127,23 @@ internal sealed class PropertyInspector : UserControl
         viewport.Layout += (_, _) => PositionCertificateButtons();
         grid.SelectedGridItemChanged += (_, _) => PositionCertificateButtons();
         var menu = new ContextMenuStrip();
-        var copy = menu.Items.Add("Copy &value");
+        var copy = menu.Items.Add("Copy &Value");
         copy.Click += (_, _) =>
         {
             if (grid.SelectedGridItem?.Value is string value)
                 Clipboard.SetText(value);
         };
-        var all = menu.Items.Add("Copy &all properties");
+        var all = menu.Items.Add("Copy &All Properties");
         all.Click += (_, _) => Clipboard.SetText(string.Join(Environment.NewLine,
             values.Select(item => $"{item.Category} / {item.Name}: {item.Value}")));
         menu.Items.Add(new ToolStripSeparator());
-        var expand = menu.Items.Add("&Expand all");
+        var expand = menu.Items.Add("&Expand All");
         expand.Click += (_, _) =>
         {
             grid.ExpandAllGridItems();
             PositionCertificateButtons();
         };
-        var collapse = menu.Items.Add("&Collapse all");
+        var collapse = menu.Items.Add("&Collapse All");
         collapse.Click += (_, _) =>
         {
             grid.CollapseAllGridItems();
@@ -181,7 +181,7 @@ internal sealed class PropertyInspector : UserControl
         // Summarize the current observation, which may refresh while certificate metadata loads.
         var protocol = row.Value("Protocol");
         var http = protocol == "HTTP";
-        var title = row.Value("Peer") + " · " + (http ? "HTTP — unencrypted" : row.Tls);
+        var title = row.Value("Peer") + " · " + (http ? "HTTP — Unencrypted" : row.Tls);
         var findings = row.Value("Findings");
         var authentication = row.Value("EndpointSignature");
         if (authentication is "" or "Not observed")
@@ -190,10 +190,10 @@ internal sealed class PropertyInspector : UserControl
             authentication = "Not observed";
         string Evidence(string name) => row.Value(name) is { Length: > 0 } value ? value : "Not observed";
         var cipher = row.Value("Cipher") is "" or "Not observed" or "—" ? Evidence("Encryption") : row.Value("Cipher");
-        var summary = "Protocol / algorithm findings: " + (findings.Length == 0 ? "None" : findings) +
-            (http ? $"\nHTTP protection: {Evidence("Encryption")}\n{Evidence("Confirmation")}" :
+        var summary = "Protocol / Algorithm Findings: " + (findings.Length == 0 ? "None" : findings) +
+            (http ? $"\nHTTP Protection: {Evidence("Encryption")}\n{Evidence("Confirmation")}" :
                 $"\nCipher: {cipher} · Keys: {Evidence("Group")} ({Evidence("GroupClass")})" +
-                $"\nHandshake auth: {authentication} · Endpoint: {Evidence("Confirmation")}");
+                $"\nHandshake Auth: {authentication} · Endpoint: {Evidence("Confirmation")}");
         if (protocol == "Unknown")
             title += " · " + row.State;
         Show(row.Id.ToString(), title, [.. row.Properties, .. certificateProperties], certificates, summary);
@@ -233,10 +233,10 @@ internal sealed class PropertyInspector : UserControl
             foreach (GridItem category in root.GridItems)
             {
                 category.Expanded = same ? expanded.Contains(category.Label ?? "") :
-                    category.Label is "Connection" or "Server selection" or "PQC evidence" or "Endpoint evidence" or
-                        "SSH negotiation" or "VPN evidence" or "OpenVPN control TLS" or
-                        "Raw classification" or "Raw endpoint" or
-                        "Cohort" or "Key establishment" or "Server authentication" or
+                    category.Label is "Connection" or "Server Selection" or "PQC Evidence" or "Endpoint Evidence" or
+                        "SSH Negotiation" or "VPN Evidence" or "OpenVPN Control TLS" or
+                        "Raw Classification" or "Raw Endpoint" or
+                        "Cohort" or "Key Establishment" or "Server Authentication" or
                         "Certificate" or "Inventory" or "Policy";
                 foreach (GridItem item in category.GridItems)
                     if (item.Label == selected && category.Label == selectedCategory)
@@ -257,9 +257,9 @@ internal sealed class PropertyInspector : UserControl
         foreach (var reference in certificates.Take(Insights.MaximumCertificateReferences))
         {
             var parts = reference.Split('|', 2);
-            if (parts.Length != 2 || parts[1].Length == 0 || !categories.Contains(parts[0] + " certificate"))
+            var category = Insights.CertificateCategory(parts[0]);
+            if (parts.Length != 2 || parts[1].Length == 0 || !categories.Contains(category))
                 continue;
-            var category = parts[0] + " certificate";
             if (!hashes.TryAdd(category, parts[1]) &&
                 !hashes[category].Equals(parts[1], StringComparison.OrdinalIgnoreCase))
                 hashes[category] = "";
@@ -295,7 +295,7 @@ internal sealed class PropertyInspector : UserControl
                 };
                 certificateButtons.Add(category, button);
                 Controls.Add(button);
-                hints.SetToolTip(button, "Open " + category + " in Windows certificate viewer");
+                hints.SetToolTip(button, "Open " + category + " in Windows Certificate Viewer");
                 UiTheme.Apply(button);
                 button.BringToFront();
             }

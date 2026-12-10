@@ -9,7 +9,7 @@ internal sealed class ConnectionDialog : Form
     private const int MaximumPort = 65535;
     private const int RemoteConnectTimeoutSeconds = DatabaseSource.RemoteShortTimeoutSeconds;
 
-    private readonly ChoiceBox provider = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = true };
+    private readonly ChoiceBox provider = new() { AutoSize = true };
     private readonly InputTextBox file = new();
     private readonly InputTextBox server = new() { Text = "localhost" };
     private readonly InputTextBox database = new() { Text = "cipherazzi" };
@@ -17,18 +17,18 @@ internal sealed class ConnectionDialog : Form
     private readonly InputTextBox password = new() { UseSystemPasswordChar = true };
     private readonly NumericUpDown port = new()
         { Minimum = 1, Maximum = MaximumPort, Value = DefaultPostgreSqlPort, AutoSize = true };
-    private readonly CheckBox integrated = new() { Text = "&Windows authentication", Checked = true, AutoSize = true };
+    private readonly CheckBox integrated = new() { Text = "&Windows Authentication", Checked = true, AutoSize = true };
     private readonly CheckBox encryption = new()
     {
-        Text = "Require &encrypted connection",
+        Text = "Require &Encrypted Connection",
         Checked = true,
         AutoSize = true
     };
-    private readonly CheckBox trust = new() { Text = "&Trust server certificate", AutoSize = true };
+    private readonly CheckBox trust = new() { Text = "&Trust Server Certificate", AutoSize = true };
     private readonly Label message = new() { AutoSize = true, MaximumSize = new Size(550, 0), UseMnemonic = false };
     private readonly CommandButton connect = new() { Text = "&Connect", AutoSize = true };
-    private readonly CommandButton load = new() { Text = "&Load connection…", AutoSize = true };
-    private readonly CommandButton save = new() { Text = "Sa&ve connection…", AutoSize = true };
+    private readonly CommandButton load = new() { Text = "&Load Connection…", AutoSize = true };
+    private readonly CommandButton save = new() { Text = "Sa&ve Connection…", AutoSize = true };
     private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly TableLayoutPanel fields;
     private readonly CancellationTokenSource cancellation = new();
@@ -37,42 +37,25 @@ internal sealed class ConnectionDialog : Form
 
     public ConnectionDialog(DatabaseSource? current)
     {
-        Text = "Database connection";
-        Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        MinimumSize = new Size(580, 0);
-        StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MinimizeBox = MaximizeBox = false;
-        Padding = new Padding(12);
-        fields = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 11 };
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var row = 0; row < fields.RowCount; ++row)
-            fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Text = "Database Connection";
+        UiLayout.ConfigureDialog(this, 580);
+        fields = UiLayout.DialogFields(11);
         provider.Items.AddRange(["SQLite", "SQL Server", "PostgreSQL"]);
         fields.AddField("&Provider", provider, 0);
-        file.AccessibleName = "SQLite database path";
+        file.AccessibleName = "SQLite Database Path";
         var browse = new CommandButton { Text = "&Browse…" };
-        var fileRow = UiLayout.FilePicker(file, () =>
+        var fileRow = UiLayout.FilePicker(this, file, () => new OpenFileDialog
         {
-            using var picker = new OpenFileDialog
-            {
-                Title = "Open Cipherazzi database",
-                Filter = "SQLite databases|*.db;*.sqlite;*.sqlite3|All files|*.*",
-                CheckFileExists = true
-            };
-            return picker.ShowDialog(this) == DialogResult.OK ? picker.FileName : null;
+            Title = "Open Cipherazzi Database",
+            Filter = UiLayout.DatabaseFilter,
+            CheckFileExists = true
         }, browse);
         fields.AddField("&File", fileRow, 1);
         fields.AddField("&Server", server, 2);
         fields.AddField("P&ort", port, 3);
         fields.AddField("&Database", database, 4);
         fields.AddField("", integrated, 5);
-        fields.AddField("&User name", user, 6);
+        fields.AddField("&User Name", user, 6);
         fields.AddField("P&assword", password, 7);
         integrated.Margin = new Padding(0, 3, 0, 3);
         encryption.Margin = trust.Margin = new Padding(0, 3, 0, 3);
@@ -91,27 +74,7 @@ internal sealed class ConnectionDialog : Form
         message.Text = "View an existing capture journal or replicated server database. " +
             "Start the collector separately from an elevated console or as the Cipherazzi Windows service. " +
             "Saved connections are encrypted for your Windows account.";
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        var cancel = new CommandButton
-        {
-            Text = "Cancel",
-            AutoSize = true,
-            DialogResult = DialogResult.Cancel,
-            TabIndex = 3
-        };
-        load.TabIndex = 0;
-        save.TabIndex = 1;
-        connect.TabIndex = 2;
-        buttons.Controls.Add(cancel);
-        buttons.Controls.Add(connect);
-        buttons.Controls.Add(save);
-        buttons.Controls.Add(load);
+        var buttons = UiLayout.DialogButtons(out var cancel, load, save, connect);
         fields.Controls.Add(buttons, 0, 10);
         fields.SetColumnSpan(buttons, 2);
         Controls.Add(fields);
@@ -195,8 +158,8 @@ internal sealed class ConnectionDialog : Form
         {
             using var picker = new OpenFileDialog
             {
-                Title = "Load protected connection",
-                Filter = "Protected connections|*.credential|All files|*.*"
+                Title = "Load Protected Connection",
+                Filter = "Protected Connections|*.credential|All Files|*.*"
             };
             if (picker.ShowDialog(this) != DialogResult.OK)
                 return;
@@ -216,8 +179,8 @@ internal sealed class ConnectionDialog : Form
         {
             using var picker = new SaveFileDialog
             {
-                Title = "Save protected connection",
-                Filter = "Protected connections|*.credential",
+                Title = "Save Protected Connection",
+                Filter = "Protected Connections|*.credential",
                 DefaultExt = "credential",
                 AddExtension = true
             };
@@ -279,9 +242,7 @@ internal sealed class ConnectionDialog : Form
                 SystemInformation.VerticalScrollBarWidth + 8 * DeviceDpi / UiTheme.DefaultDpi;
             fields.PerformLayout();
         }
-        FontChanged += (_, _) => UpdateTextMetrics();
-        DpiChanged += (_, _) => UpdateTextMetrics();
-        UpdateTextMetrics();
+        UiLayout.TrackTextMetrics(this, UpdateTextMetrics);
         UpdateFields();
     }
 

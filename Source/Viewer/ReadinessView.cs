@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Cipherazzi.Viewer;
 
 internal sealed class ReadinessView : JournalView
@@ -5,7 +7,7 @@ internal sealed class ReadinessView : JournalView
     private const int MaximumDisplayedCohorts = 1000;
 
     private readonly ComboBox window;
-    private readonly ChoiceBox dimension = new() { DropDownStyle = ComboBoxStyle.DropDownList, AutoSize = true };
+    private readonly ChoiceBox dimension = KeyChoice(PqcInsights.Dimensions);
     private readonly NumericUpDown samples = new()
     {
         Minimum = ViewerSettings.MinimumBaselineSamples,
@@ -21,29 +23,29 @@ internal sealed class ReadinessView : JournalView
         Margin = new Padding(3, 5, 3, 6),
         Text = "TLS readiness is based on observed traffic and reported endpoint results."
     };
-    private readonly EvidenceCard keyEvidence = new("Key establishment");
-    private readonly EvidenceCard authEvidence = new("Handshake authentication");
-    private readonly EvidenceCard completionEvidence = new("Endpoint completion");
+    private readonly EvidenceCard keyEvidence = new("Key Establishment");
+    private readonly EvidenceCard authEvidence = new("Handshake Authentication");
+    private readonly EvidenceCard completionEvidence = new("Endpoint Completion");
     private readonly Panel workspace = new() { AutoScroll = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly TableLayoutPanel root;
     private readonly TableLayoutPanel body;
     private readonly ResultGrid grid = new()
     {
         Name = "ReadinessGrid",
-        AccessibleName = "PQC readiness by observed cohort"
+        AccessibleName = "PQC Readiness by Observed Cohort"
     };
     private readonly ResultGrid coverage = new()
     {
         Name = "CoverageGrid",
-        AccessibleName = "Capture coverage by computer"
+        AccessibleName = "Capture Coverage by Computer"
     };
     private readonly ResultGrid changes = new()
     {
         Name = "BaselineGrid",
-        AccessibleName = "Changes from migration baseline"
+        AccessibleName = "Changes From Migration Baseline"
     };
     private readonly PropertyInspector details = new();
-    private readonly CommandButton capture = new() { Text = "Capture &baseline…", AutoSize = true, Enabled = false };
+    private readonly CommandButton capture = new() { Text = "Capture &Baseline…", AutoSize = true, Enabled = false };
     private readonly Label baselineLabel = new()
     {
         AutoSize = true,
@@ -62,18 +64,17 @@ internal sealed class ReadinessView : JournalView
         // Lay out the nested evidence and coverage tables once their initial content is ready.
         SuspendLayout();
         window = WindowChoice();
-        dimension.Items.AddRange(PqcInsights.Dimensions);
         dimension.SelectedIndex = 0;
-        dimension.AccessibleName = "Readiness grouping";
+        dimension.AccessibleName = "Readiness Grouping";
         samples.Value = settings.BaselineMinimumSamples;
-        samples.AccessibleName = "Minimum observations in each baseline cohort";
-        var load = new CommandButton { Text = "Lo&ad baseline…", AutoSize = true };
+        samples.AccessibleName = "Minimum Observations in Each Baseline Cohort";
+        var load = new CommandButton { Text = "Lo&ad Baseline…", AutoSize = true };
         var tools = Toolbar();
-        tools.Controls.Add(Choice("&Time range", window));
-        tools.Controls.Add(Choice("&Group by", dimension));
+        tools.Controls.Add(Choice("&Time Range", window));
+        tools.Controls.Add(Choice("&Group By", dimension));
         tools.Controls.Add(capture);
         tools.Controls.Add(load);
-        tools.Controls.Add(Choice("&Min. samples", samples));
+        tools.Controls.Add(Choice("&Min. Samples", samples));
         root = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -84,10 +85,7 @@ internal sealed class ReadinessView : JournalView
         };
         root.SuspendLayout();
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.AutoSize));
-        root.RowStyles.Add(new(SizeType.Percent, 100));
+        root.StretchRow(3);
         root.Controls.Add(tools, 0, 0);
         root.Controls.Add(summary, 0, 1);
         var metrics = new TableLayoutPanel
@@ -97,8 +95,7 @@ internal sealed class ReadinessView : JournalView
             ColumnCount = 3,
             Margin = Padding.Empty
         };
-        for (var index = 0; index < 3; ++index)
-            metrics.ColumnStyles.Add(new(SizeType.Percent, 100f / 3));
+        metrics.StretchColumns(0, 1, 2);
         metrics.Controls.Add(keyEvidence, 0, 0);
         metrics.Controls.Add(authEvidence, 1, 0);
         metrics.Controls.Add(completionEvidence, 2, 0);
@@ -109,10 +106,10 @@ internal sealed class ReadinessView : JournalView
         {
             Column("Computer", "Computer", 125), Column("Application", "Application", 170),
             Column("Peer", "Server", 170), Column("Transport", "Transport", 80),
-            Column("Total", "Observations", 100, true), Column("PqKey", "PQ keys %", 90),
-            Column("PqAuth", "PQ auth %", 90), Column("Complete", "Completed %", 105),
-            Column("UnknownKey", "Unknown keys %", 130), Column("UnknownAuth", "Unknown auth %", 135),
-            Column("Classical", "Classical keys", 130, true), Column("ChainPq", "PQ chain signatures %", 180)
+            Column("Total", "Observations", 100, true), Column("PqKey", "PQ Keys %", 90),
+            Column("PqAuth", "PQ Auth %", 90), Column("Complete", "Completed %", 105),
+            Column("UnknownKey", "Unknown Keys %", 130), Column("UnknownAuth", "Unknown Auth %", 135),
+            Column("Classical", "Classical Keys", 130, true), Column("ChainPq", "PQ Chain Signatures %", 180)
         })
             grid.Columns.Add(column);
         foreach (var name in new[] { "Computer", "Transport", "Classical", "ChainPq" })
@@ -129,16 +126,16 @@ internal sealed class ReadinessView : JournalView
         foreach (var column in new[]
         {
             Column("Computer", "Computer", 160), Column("Sessions", "Sessions", 95, true),
-            Column("Packets", "Packets", 130, true), Column("Losses", "Losses / errors", 140, true),
-            Column("Truncated", "Truncated", 120, true), Column("Limits", "Inspection limits", 150, true),
-            Column("Updated", "Last heartbeat", 220), Column("Status", "Scope", 300)
+            Column("Packets", "Packets", 130, true), Column("Losses", "Losses / Errors", 140, true),
+            Column("Truncated", "Truncated", 120, true), Column("Limits", "Inspection Limits", 150, true),
+            Column("Updated", "Last Heartbeat", 220), Column("Status", "Scope", 300)
         })
             coverage.Columns.Add(column);
         foreach (var column in new[]
         {
             Column("Computer", "Computer", 140), Column("Application", "Application", 230),
-            Column("Peer", "Server", 180), Column("Change", "Observed change", 380),
-            Column("Before", "Baseline samples", 150, true), Column("After", "Current samples", 150, true),
+            Column("Peer", "Server", 180), Column("Change", "Observed Change", 380),
+            Column("Before", "Baseline Samples", 150, true), Column("After", "Current Samples", 150, true),
             Column("FirstPercent", "Before %", 105), Column("LastPercent", "After %", 105)
         })
             changes.Columns.Add(column);
@@ -153,17 +150,14 @@ internal sealed class ReadinessView : JournalView
         details.Clear("Select a cohort to inspect evidence counts and gaps.");
         var views = new WorkspaceTabs { Dock = DockStyle.Fill };
         foreach (var (name, control) in new (string, Control)[] { ("Readiness",
-            split), ("Capture coverage", coverage) })
+            split), ("Capture Coverage", coverage) })
         {
             var tab = new TabPage(name);
             tab.Controls.Add(control);
             views.TabPages.Add(tab);
         }
-        var baselinePage = new TabPage("Baseline changes");
-        var baselineRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        baselineRoot.ColumnStyles.Add(new(SizeType.Percent, 100));
-        baselineRoot.RowStyles.Add(new(SizeType.AutoSize));
-        baselineRoot.RowStyles.Add(new(SizeType.Percent, 100));
+        var baselinePage = new TabPage("Baseline Changes");
+        var baselineRoot = ResultsLayout(2, contentRow: 1);
         baselineRoot.Controls.Add(baselineLabel, 0, 0);
         baselineRoot.Controls.Add(changes, 0, 1);
         baselinePage.Controls.Add(baselineRoot);
@@ -172,10 +166,7 @@ internal sealed class ReadinessView : JournalView
         workspace.Controls.Add(root);
 
         // Keep loading and error feedback visible while the evidence workspace scrolls.
-        body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        body.ColumnStyles.Add(new(SizeType.Percent, 100));
-        body.RowStyles.Add(new(SizeType.Percent, 100));
-        body.RowStyles.Add(new(SizeType.AutoSize));
+        body = ResultsLayout(2, contentRow: 0);
         body.Controls.Add(workspace, 0, 0);
         body.Controls.Add(Status, 0, 1);
         Controls.Add(body);
@@ -238,7 +229,7 @@ internal sealed class ReadinessView : JournalView
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
     {
         fixedRange = query.HasDateRange;
-        return PreparePqcRead(source, query, window, dimension.Text, includeReadiness: true);
+        return PreparePqcRead(source, query, window, (string)dimension.SelectedItem!, includeReadiness: true);
     }
 
     protected override DateTime NextTimedRefresh(object result)
@@ -271,13 +262,14 @@ internal sealed class ReadinessView : JournalView
     {
         var position = workspace.AutoScrollPosition;
         Snapshot = (PqcSnapshot)result;
-        grid.Columns["Computer"]!.Visible = dimension.Text == "Collector computer" ||
+        var grouping = (string)dimension.SelectedItem!;
+        grid.Columns["Computer"]!.Visible = grouping == "Collector computer" ||
             Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Computer" &&
             column.Visible) == true;
-        grid.Columns["Application"]!.Visible = dimension.Text.EndsWith("application") &&
+        grid.Columns["Application"]!.Visible = grouping.EndsWith("application") &&
             Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Application" &&
             !column.Visible) != true;
-        grid.Columns["Peer"]!.Visible = dimension.Text != "Collector computer" &&
+        grid.Columns["Peer"]!.Visible = grouping != "Collector computer" &&
             Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Peer" &&
             !column.Visible) != true;
         var selected = (grid.CurrentRow?.Tag as ReadinessRow)?.Key;
@@ -304,15 +296,15 @@ internal sealed class ReadinessView : JournalView
             "Unknown evidence remains in each percentage.";
 
         // Present key establishment, authentication, and completion as independent evidence dimensions.
-        keyEvidence.Set($"PQ / hybrid: {Percent(Snapshot.Rows.Sum(row => row.PqKeys), total)}",
+        keyEvidence.Set($"PQ / Hybrid: {Percent(Snapshot.Rows.Sum(row => row.PqKeys), total)}",
             $"Unknown: {Percent(unknownKeys, total)} · {unknownKeys:N0}/{total:N0}");
-        authEvidence.Set($"Post-quantum: {Percent(Snapshot.Rows.Sum(row => row.PqAuth), total)}",
+        authEvidence.Set($"Post-Quantum: {Percent(Snapshot.Rows.Sum(row => row.PqAuth), total)}",
             $"Unknown: {Percent(unknownAuth, total)} · {unknownAuth:N0}/{total:N0}");
         completionEvidence.Set($"Completed: {Percent(completed, total)} · Failed: {Percent(failures, total)}",
-            $"Unconfirmed / conflicting: {Percent(total - completed - failures, total)}");
-        grid.SetEmptyState("No readiness observations", "Widen the time range or clear the current filters.",
-            "Show all observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
-        coverage.SetEmptyState("No capture coverage recorded", "Choose a journal with recorded capture-session health.",
+            $"Unconfirmed / Conflicting: {Percent(total - completed - failures, total)}");
+        grid.SetEmptyState("No Readiness Observations", "Widen the time range or clear the current filters.",
+            "Show All Observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
+        coverage.SetEmptyState("No Capture Coverage Recorded", "Choose a journal with recorded capture-session health.",
             "Connect…", Connect);
         Status.Text = $"Showing {Math.Min(MaximumDisplayedCohorts, Snapshot.Rows.Count):N0} cohorts. " +
             "Counts include unmatched endpoint reports; presented chains " +
@@ -334,21 +326,25 @@ internal sealed class ReadinessView : JournalView
             new("Cohort", "Computer", row.Computer), new("Cohort", "Application", row.Application),
             new("Cohort", "Server", row.Peer), new("Cohort", "Transport", row.Transport),
             new("Cohort", "Observations", row.Total.ToString("N0")),
-            new("Cohort", "First observed", CertificateInventory.At(row.FirstUs)),
-            new("Cohort", "Last observed", CertificateInventory.At(row.LastUs))
+            new("Cohort", "First Observed", CertificateInventory.At(row.FirstUs)),
+            new("Cohort", "Last Observed", CertificateInventory.At(row.LastUs))
         };
         foreach (var (key, count) in row.Counts.OrderBy(item => item.Key))
         {
             var separator = key.IndexOf(": ", StringComparison.Ordinal);
-            values.Add(new(key[..separator], key[(separator + 2)..], $"{count:N0} ({Percent(count, row.Total)})",
+            var category = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(key[..separator]);
+            var label = key[(separator + 2)..];
+            if (category is not ("Evidence Gaps" or "Evidence Source"))
+                label = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(label);
+            values.Add(new(category, label, $"{count:N0} ({Percent(count, row.Total)})",
                 "Count among observations in this cohort. Unknown evidence is retained in the denominator."));
         }
         details.Show(row.Key, row.Computer + " · " + row.Application + " · " + row.Peer, values, summary:
-            $"Key evidence unknown: {Percent(row.UnknownKeys, row.Total)} · Auth evidence unknown: " +
+            $"Key Evidence Unknown: {Percent(row.UnknownKeys, row.Total)} · Auth Evidence Unknown: " +
             $"{Percent(row.UnknownAuth, row.Total)}\n" +
-            $"PQ / hybrid keys: {Percent(row.PqKeys, row.Total)} · PQ auth: {Percent(row.PqAuth, row.Total)}\n" +
-            $"Endpoint completed: {Percent(row.Complete, row.Total)} · " +
-            $"Endpoint failed: {Percent(row.Failures, row.Total)}");
+            $"PQ / Hybrid Keys: {Percent(row.PqKeys, row.Total)} · PQ Auth: {Percent(row.PqAuth, row.Total)}\n" +
+            $"Endpoint Completed: {Percent(row.Complete, row.Total)} · " +
+            $"Endpoint Failed: {Percent(row.Failures, row.Total)}");
     }
 
     private async Task CaptureBaselineAsync()
@@ -357,7 +353,7 @@ internal sealed class ReadinessView : JournalView
             return;
         using var dialog = new SaveFileDialog
         {
-            Filter = "Migration baseline (*.json)|*.json",
+            Filter = "Migration Baseline (*.json)|*.json",
             FileName = "Cipherazzi-baseline.json"
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
@@ -384,7 +380,7 @@ internal sealed class ReadinessView : JournalView
 
     private async Task LoadBaselineAsync()
     {
-        using var dialog = new OpenFileDialog { Filter = "Migration baseline (*.json)|*.json" };
+        using var dialog = new OpenFileDialog { Filter = "Migration Baseline (*.json)|*.json" };
         if (dialog.ShowDialog(this) != DialogResult.OK)
             return;
         await ImportBaselineAsync(dialog.FileName);
@@ -419,9 +415,9 @@ internal sealed class ReadinessView : JournalView
         if (baseline is null || Snapshot is null)
         {
             baselineLabel.Text = baseline is null ? "No baseline loaded." : "Waiting for current observations.";
-            changes.SetEmptyState(baseline is null ? "No baseline loaded" : "Waiting for current observations",
+            changes.SetEmptyState(baseline is null ? "No Baseline Loaded" : "Waiting for Current Observations",
                 "Load a saved baseline or capture one from the current readiness observations.",
-                "Load baseline…", () => _ = TrackAsync(LoadBaselineAsync()));
+                "Load Baseline…", () => _ = TrackAsync(LoadBaselineAsync()));
             return;
         }
         try
@@ -434,7 +430,7 @@ internal sealed class ReadinessView : JournalView
             baselineLabel.Text = $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} changes · " +
                 (baseline.DatabaseId == Snapshot.DatabaseId ? "Same journal. " : "Different journal. ") +
                 "Traffic composition can affect comparisons; observed changes do not establish an attack.";
-            changes.SetEmptyState("No qualifying baseline changes",
+            changes.SetEmptyState("No Qualifying Baseline Changes",
                 "No cohort met the change and minimum-sample criteria in this time range.");
         }
         catch (InvalidDataException error) { baselineLabel.Text = error.Message; }
@@ -450,11 +446,11 @@ internal sealed class ReadinessView : JournalView
         details.Clear("Select a cohort to inspect evidence counts and gaps.");
         summary.Text = "Readiness is based on observed traffic and reported endpoint results.";
         foreach (var metric in new[] { keyEvidence, authEvidence, completionEvidence })
-            metric.Set("—", "Evidence not loaded");
-        grid.SetEmptyState(Source is null ? "Readiness needs observations" : "Loading readiness…",
+            metric.Set("—", "Evidence Not Loaded");
+        grid.SetEmptyState(Source is null ? "Readiness Needs Observations" : "Loading Readiness…",
             "Connect to a capture journal with cryptographic observations.", Source is null ? "Connect…" : "",
             Source is null ? Connect : null);
-        coverage.SetEmptyState("No capture coverage loaded",
+        coverage.SetEmptyState("No Capture Coverage Loaded",
             "Capture health is recorded separately from viewer updates.");
         UpdateComparison();
         workspace.AutoScrollPosition = Point.Empty;

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Cipherazzi published metadata snapshot",
+  "title": "Cipherazzi Published Metadata Snapshot",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "id", "database_id", "revision", "type", "timestamp_us", "computer", "payload"],

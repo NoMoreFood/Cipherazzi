@@ -34,7 +34,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     private const int Smb311Dialect = 0x0311;
 
     [Category("Identity"), Description("Every enabled policy whose scope matches is evaluated.")]
-    public string Name { get; set; } = "PQC migration";
+    public string Name { get; set; } = "PQC Migration";
     [Category("Identity")]
     public bool Enabled { get; set; } = true;
     [Category("Scope"), RefreshProperties(RefreshProperties.All),
@@ -44,71 +44,71 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     public string Computer { get; set; } = "*";
     [Category("Scope"), Description("Executable name or full path; * and ? are case-insensitive wildcards.")]
     public string Process { get; set; } = "*";
-    [Category("Scope"), DisplayName("Server name"),
+    [Category("Scope"), DisplayName("Server Name"),
         Description("Observed SNI, or destination address when SNI is absent. ECH names are outer names.")]
     public string ServerName { get; set; } = "*";
-    [Category("Scope"), DisplayName("Process role"),
+    [Category("Scope"), DisplayName("Process Role"),
         Description("Which local process is considered when matching the process scope.")]
     public PolicyEndpoint ProcessRole { get; set; } = PolicyEndpoint.Either;
-    [Category("Key establishment"), DisplayName("Require PQ keys")]
+    [Category("Key Establishment"), DisplayName("Require PQ Keys")]
     public bool RequirePostQuantumKeyExchange { get; set; } = true;
-    [Category("Key establishment"), DisplayName("Standardized"),
+    [Category("Key Establishment"), DisplayName("Standardized"),
         Description("Require a standardized PQ group when a PQ group is selected.")]
     public bool RequireStandardizedPqGroup { get; set; } = true;
-    [Category("Key establishment"), DisplayName("Group IDs"),
+    [Category("Key Establishment"), DisplayName("Group IDs"),
         Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
     public string AllowedGroups { get; set; } = "";
     [Category("Protocol"), DisplayName("Minimum TLS"), TypeConverter(typeof(TlsVersionConverter))]
     public int MinimumTls { get; set; } = Tls12Version;
-    [Category("Authentication"), DisplayName("PQ server signature")]
+    [Category("Authentication"), DisplayName("PQ Server Signature")]
     public bool RequirePostQuantumServerAuthentication { get; set; }
-    [Category("Authentication"), DisplayName("PQ client signature")]
+    [Category("Authentication"), DisplayName("PQ Client Signature")]
     public bool RequirePostQuantumClientAuthentication { get; set; }
-    [Category("Authentication"), DisplayName("Server signature IDs"),
+    [Category("Authentication"), DisplayName("Server Signature IDs"),
         Description("Comma-separated server CertificateVerify scheme IDs. Empty permits any.")]
     public string AllowedServerSignatures { get; set; } = "";
-    [Category("Authentication"), DisplayName("Client signature IDs"),
+    [Category("Authentication"), DisplayName("Client Signature IDs"),
         Description("Comma-separated client CertificateVerify scheme IDs. Empty permits any.")]
     public string AllowedClientSignatures { get; set; } = "";
-    [Category("Certificates"), DisplayName("Certificate role")]
+    [Category("Certificates"), DisplayName("Certificate Role")]
     public PolicyCertificateRole CertificateRole { get; set; } = PolicyCertificateRole.Server;
-    [Category("Certificates"), DisplayName("Require evidence"),
+    [Category("Certificates"), DisplayName("Require Evidence"),
         Description("Evaluate the certificates presented in the selected role; trust is separate.")]
     public bool RequireCertificateEvidence { get; set; }
-    [Category("Certificates"), DisplayName("PQ chain signatures"),
+    [Category("Certificates"), DisplayName("PQ Chain Signatures"),
         Description("Require PQ signatures on every observed certificate in the selected role.")]
     public bool RequirePostQuantumCertificateSignatures { get; set; }
-    [Category("Certificates"), DisplayName("Public-key OIDs"),
+    [Category("Certificates"), DisplayName("Public-Key OIDs"),
         Description("Comma-separated public-key algorithm OIDs. Empty permits any.")]
     public string AllowedCertificateKeys { get; set; } = "";
     [Category("Certificates"), DisplayName("Signature OIDs"),
         Description("Comma-separated certificate signature OIDs. Empty permits any.")]
     public string AllowedCertificateSignatures { get; set; } = "";
-    [Category("Evidence"), DisplayName("Confirm completion")]
+    [Category("Evidence"), DisplayName("Confirm Completion")]
     public bool RequireEndpointCompletion { get; set; } = true;
-    [Category("Evidence"), DisplayName("Verify peer"),
+    [Category("Evidence"), DisplayName("Verify Peer"),
         Description("Require the reporting endpoint to state that peer verification succeeded.")]
     public bool RequirePeerVerification { get; set; }
-    [Category("SSH"), DisplayName("Key exchanges"), Description("Approved SSH algorithm names, comma-separated.")]
+    [Category("SSH"), DisplayName("Key Exchanges"), Description("Approved SSH algorithm names, comma-separated.")]
     public string AllowedSshKeyExchanges { get; set; } = "";
-    [Category("SSH"), DisplayName("Host keys")]
+    [Category("SSH"), DisplayName("Host Keys")]
     public string AllowedSshHostKeys { get; set; } = "";
     [Category("SSH"), DisplayName("Ciphers"), Description("Approved negotiated ciphers in both directions.")]
     public string AllowedSshCiphers { get; set; } = "";
     [Category("SSH"), DisplayName("MACs"), Description("Approved MACs in both directions; AEAD uses implicit-aead.")]
     public string AllowedSshMacs { get; set; } = "";
-    [Category("SSH"), DisplayName("Min. key bits")]
+    [Category("SSH"), DisplayName("Min. Key Bits")]
     public int MinimumSshHostKeyBits { get; set; }
     [Category("SSH"), DisplayName("Fingerprints"),
         Description("SHA-256 fingerprints in hexadecimal, comma-separated; captured keys do not establish trust.")]
     public string AllowedSshHostKeyFingerprints { get; set; } = "";
-    [Category("SMB"), DisplayName("Min. dialect"),
+    [Category("SMB"), DisplayName("Min. Dialect"),
         Description("SMB dialect ID in decimal: 514, 528, 768, 770, or 785; zero disables the requirement.")]
     public int MinimumSmbDialect { get; set; }
-    [Category("SMB"), DisplayName("Signing req."),
+    [Category("SMB"), DisplayName("Signing Req."),
         Description("Require the server's negotiation to mandate signing; this does not prove signed traffic.")]
     public bool RequireSmbSigningRequired { get; set; }
-    [Category("SMB"), DisplayName("Signed frames"),
+    [Category("SMB"), DisplayName("Signed Frames"),
         Description("Require a captured SMB message with the signed flag; signatures are not verified.")]
     public bool RequireSmbSigning { get; set; }
     [Category("SMB"), DisplayName("Encryption"),
@@ -118,22 +118,22 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     public string AllowedSmbCiphers { get; set; } = "";
     [Category("SMB"), DisplayName("Signing IDs"), Description("Approved selected SMB signing context IDs.")]
     public string AllowedSmbSigningAlgorithms { get; set; } = "";
-    [Category("LDAP"), DisplayName("SASL protection"),
+    [Category("LDAP"), DisplayName("SASL Protection"),
         Description("Require signed or sealed LDAP messages after a successful bind outside TLS.")]
     public bool RequireLdapSaslProtection { get; set; }
     [Category("VPN"), DisplayName("Ciphers"),
         Description("Approved WireGuard/IKE SA_INIT encryption names. OpenVPN data ciphers need endpoint evidence.")]
     public string AllowedVpnCiphers { get; set; } = "";
-    [Category("VPN"), DisplayName("Key exchanges")]
+    [Category("VPN"), DisplayName("Key Exchanges")]
     public string AllowedVpnKeyExchanges { get; set; } = "";
-    [Category("VPN"), DisplayName("Min. key bits")]
+    [Category("VPN"), DisplayName("Min. Key Bits")]
     public int MinimumVpnKeyBits { get; set; }
     [Category("VPN"), DisplayName("Authenticated"),
         Description("Require verified VPN authentication evidence. Passive handshake messages leave this unknown.")]
     public bool RequireVpnAuthentication { get; set; }
-    [Category("OpenVPN control"), DisplayName("Minimum TLS"), TypeConverter(typeof(TlsVersionConverter))]
+    [Category("OpenVPN Control"), DisplayName("Minimum TLS"), TypeConverter(typeof(TlsVersionConverter))]
     public int MinimumOpenVpnTls { get; set; } = Tls12Version;
-    [Category("OpenVPN control"), DisplayName("Ciphers"),
+    [Category("OpenVPN Control"), DisplayName("Ciphers"),
         Description("Approved selected TLS control-channel cipher names; independent of the encrypted data channel.")]
     public string AllowedOpenVpnControlCiphers { get; set; } = "";
 
@@ -160,12 +160,12 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         .GetProperties(this, attributes ?? [], true).Cast<PropertyDescriptor>().Where(property =>
             property.Category is "Identity" or "Scope" || Protocol switch
             {
-                PolicyProtocol.Tls => property.Category is "Key establishment" or "Protocol" or "Authentication" or
+                PolicyProtocol.Tls => property.Category is "Key Establishment" or "Protocol" or "Authentication" or
                     "Certificates" or "Evidence",
                 PolicyProtocol.Ssh => property.Category == "SSH",
                 PolicyProtocol.Smb => property.Category == "SMB",
                 PolicyProtocol.Ldap => property.Category == "LDAP",
-                PolicyProtocol.OpenVpn => property.Category is "VPN" or "OpenVPN control",
+                PolicyProtocol.OpenVpn => property.Category is "VPN" or "OpenVPN Control",
                 _ => property.Category == "VPN"
             }).ToArray(), readOnly: true);
 

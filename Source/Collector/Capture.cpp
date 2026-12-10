@@ -511,7 +511,7 @@ bool Capture::networkAvailable()
 
 void Capture::listSources()
 {
-    std::cout << "loopback\tSame-host TCP/UDP (default)\tUse --loopback-only or --no-loopback\n";
+    std::cout << "loopback\tSame-Host TCP/UDP (Default)\tUse --loopback-only or --no-loopback\n";
     if (!networkAvailable())
         return;
     PacketMonitor::Api api;

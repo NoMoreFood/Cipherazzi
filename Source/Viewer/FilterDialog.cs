@@ -10,40 +10,38 @@ internal sealed class FilterDialog : Form
     private Query loaded;
     private readonly ChoiceBox saved = new()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
         Dock = DockStyle.Fill,
         AutoSize = true,
-        AccessibleName = "Saved searches"
+        AccessibleName = "Saved Searches"
     };
-    private const long TicksPerMicrosecond = 10;
 
     private readonly InputTextBox search = new()
     {
         Dock = DockStyle.Fill,
         MaxLength = Query.MaximumSearchLength,
-        AccessibleName = "Filter search text"
+        AccessibleName = "Filter Search Text"
     };
     private readonly ChoiceBox protocol = new()
     {
         DropDownStyle = ComboBoxStyle.DropDown,
         AutoSize = true,
         MaxLength = Query.MaximumProtocolLength,
-        AccessibleName = "Filter protocol"
+        AccessibleName = "Filter Protocol"
     };
-    private readonly CheckBox partial = new() { Text = "Partial e&xchanges", AutoSize = true };
-    private readonly DateTimePicker from = DatePicker("Observation start (UTC)");
-    private readonly DateTimePicker to = DatePicker("Observation end (UTC)");
+    private readonly CheckBox partial = new() { Text = "Partial E&xchanges", AutoSize = true };
+    private readonly DateTimePicker from = DatePicker("Observation Start (UTC)");
+    private readonly DateTimePicker to = DatePicker("Observation End (UTC)");
     private readonly DataGridView conditions = new()
-    { Name = "FieldConditions", AccessibleName = "All matching conditions" };
+    { Name = "FieldConditions", AccessibleName = "All Matching Conditions" };
     private readonly InputTextBox name = new()
-    { Dock = DockStyle.Fill, MaxLength = SavedSearch.MaximumNameLength, AccessibleName = "Saved search name" };
+    { Dock = DockStyle.Fill, MaxLength = SavedSearch.MaximumNameLength, AccessibleName = "Saved Search Name" };
     private readonly Label message = new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false };
-    private readonly CommandButton delete = new() { Text = "&Delete search", AutoSize = true, Visible = false };
-    private readonly CommandButton remove = new() { Text = "Re&move condition", AutoSize = true, Visible = false };
-    private readonly CommandButton add = new() { Text = "Add &condition", AutoSize = true };
+    private readonly CommandButton delete = new() { Text = "&Delete Search", AutoSize = true, Visible = false };
+    private readonly CommandButton remove = new() { Text = "Re&move Condition", AutoSize = true, Visible = false };
+    private readonly CommandButton add = new() { Text = "Add &Condition", AutoSize = true };
     private bool loading;
     public Query? SelectedQuery { get; private set; }
-    internal static readonly string[] ProtocolNames = ["All protocols", "TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0",
+    internal static readonly string[] ProtocolNames = ["All Protocols", "TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0",
         "SSL 3.0", "SSL 2.0", "DTLS 1.3", "DTLS 1.2", "DTLS 1.0", "SSH 2.0", "WireGuard", "IKEv1", "IKEv2",
         "OpenVPN", "SMB", "RDP", "TDS", "Kerberos", "LDAP", "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3",
         "FTP", "PostgreSQL", "MySQL", "IPsec", "Unknown"];
@@ -53,7 +51,7 @@ internal sealed class FilterDialog : Form
         this.settings = settings;
         this.target = target;
         original = loaded = query.CopyScope();
-        Text = target == InvestigationTarget.Endpoints ? "Endpoint filters" : "Connection filters";
+        Text = target == InvestigationTarget.Endpoints ? "Endpoint Filters" : "Connection Filters";
         Font = font;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
@@ -68,21 +66,15 @@ internal sealed class FilterDialog : Form
         var root = new TableLayoutPanel
         { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 8 };
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        for (var row = 0; row < 8; row++)
-            root.RowStyles.Add(new(row == 3 ? SizeType.Percent : SizeType.AutoSize, row == 3 ? 100 : 0));
+        root.StretchRow(3);
         var savedRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
-        savedRow.ColumnStyles.Add(new(SizeType.AutoSize));
-        savedRow.ColumnStyles.Add(new(SizeType.Percent, 100));
-        savedRow.ColumnStyles.Add(new(SizeType.AutoSize));
-        savedRow.Controls.Add(new Label { Text = "&Saved search", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        savedRow.StretchColumns(1);
+        savedRow.Controls.Add(new Label { Text = "&Saved Search", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         savedRow.Controls.Add(saved, 1, 0);
         savedRow.Controls.Add(delete, 2, 0);
         root.Controls.Add(savedRow, 0, 0);
         var textRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5 };
-        textRow.ColumnStyles.Add(new(SizeType.AutoSize));
-        textRow.ColumnStyles.Add(new(SizeType.Percent, 100));
-        for (var column = 2; column < 5; column++)
-            textRow.ColumnStyles.Add(new(SizeType.AutoSize));
+        textRow.StretchColumns(1);
         textRow.Controls.Add(new Label { Text = "Sea&rch", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         textRow.Controls.Add(search, 1, 0);
         textRow.Controls.Add(new Label { Text = "&Protocol", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
@@ -92,10 +84,7 @@ internal sealed class FilterDialog : Form
         textRow.Controls.Add(partial, 4, 0);
         root.Controls.Add(textRow, 0, 1);
         var dates = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 4 };
-        dates.ColumnStyles.Add(new(SizeType.AutoSize));
-        dates.ColumnStyles.Add(new(SizeType.Percent, 50));
-        dates.ColumnStyles.Add(new(SizeType.AutoSize));
-        dates.ColumnStyles.Add(new(SizeType.Percent, 50));
+        dates.StretchColumns(1, 3);
         dates.Controls.Add(new Label { Text = "&From (UTC)", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         dates.Controls.Add(from, 1, 0);
         dates.Controls.Add(new Label { Text = "&To (UTC)", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
@@ -110,15 +99,15 @@ internal sealed class FilterDialog : Form
         var fields = Enum.GetValues<ObservationField>().Where(field => target == InvestigationTarget.Endpoints ||
             field != ObservationField.Provider).Select(field => new FieldChoice(field, field switch
             {
-                ObservationField.ClientProcess => "Client process",
-                ObservationField.ServerProcess => "Server process",
-                ObservationField.ServerName => "Server name / peer",
-                ObservationField.ClientAddress => "Client address",
-                ObservationField.ServerAddress => "Server address",
-                ObservationField.ClientPort => "Client port",
-                ObservationField.ServerPort => "Server port",
+                ObservationField.ClientProcess => "Client Process",
+                ObservationField.ServerProcess => "Server Process",
+                ObservationField.ServerName => "Server Name / Peer",
+                ObservationField.ClientAddress => "Client Address",
+                ObservationField.ServerAddress => "Server Address",
+                ObservationField.ClientPort => "Client Port",
+                ObservationField.ServerPort => "Server Port",
                 ObservationField.ProcessId => "Process ID",
-                ObservationField.KeyClass => "Key class",
+                ObservationField.KeyClass => "Key Class",
                 ObservationField.State =>
                     target == InvestigationTarget.Endpoints ? "Result" : "State",
                 _ => field.ToString()
@@ -152,7 +141,7 @@ internal sealed class FilterDialog : Form
         });
         root.Controls.Add(conditions, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        var clear = new CommandButton { Text = "C&lear filters", AutoSize = true };
+        var clear = new CommandButton { Text = "C&lear Filters", AutoSize = true };
         actions.Controls.AddRange([add, remove, clear]);
         actions.Controls.Add(new Label
         {
@@ -162,26 +151,16 @@ internal sealed class FilterDialog : Form
         });
         root.Controls.Add(actions, 0, 4);
         var saveRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
-        saveRow.ColumnStyles.Add(new(SizeType.AutoSize));
-        saveRow.ColumnStyles.Add(new(SizeType.Percent, 100));
-        saveRow.ColumnStyles.Add(new(SizeType.AutoSize));
+        saveRow.StretchColumns(1);
         saveRow.Controls.Add(new Label { Text = "&Name", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         saveRow.Controls.Add(name, 1, 0);
-        var save = new CommandButton { Text = "Sa&ve search", AutoSize = true };
+        var save = new CommandButton { Text = "Sa&ve Search", AutoSize = true };
         saveRow.Controls.Add(save, 2, 0);
         root.Controls.Add(saveRow, 0, 5);
         root.Controls.Add(message, 0, 6);
-        var buttons = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft
-        };
-        var cancel = new CommandButton { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
-        var apply = new CommandButton { Text = "&Apply filters", AutoSize = true };
-        apply.TabIndex = 0;
-        cancel.TabIndex = 1;
-        buttons.Controls.AddRange([cancel, apply]);
+        var apply = new CommandButton { Text = "&Apply Filters", AutoSize = true };
+        var buttons = UiLayout.DialogButtons(out var cancel, apply);
+        buttons.WrapContents = true;
         root.Controls.Add(buttons, 0, 7);
         Controls.Add(root);
         AcceptButton = apply;
@@ -266,7 +245,7 @@ internal sealed class FilterDialog : Form
     {
         loading = true;
         saved.Items.Clear();
-        saved.Items.Add("Current filters");
+        saved.Items.Add("Current Filters");
         saved.Items.AddRange(settings.SavedSearches.Where(item => item.Target == target).Cast<object>().ToArray());
         saved.SelectedIndex = selected is null ? 0 : saved.Items.Cast<object>().ToList()
             .FindIndex(item => item is SavedSearch search && search.Name.Equals(selected,
@@ -275,19 +254,24 @@ internal sealed class FilterDialog : Form
         loading = false;
     }
 
+    internal static void SelectProtocol(ComboBox protocol, string value)
+    {
+        if (value.Length > 0 && !protocol.Items.Contains(value))
+            protocol.Items.Add(value);
+        protocol.SelectedItem = value.Length == 0 ? ProtocolNames[0] : value;
+    }
+
     internal void SetScope(Query query)
     {
         loading = true;
         loaded = query.CopyScope();
         search.Text = query.Search;
-        if (query.Protocol.Length > 0 && !protocol.Items.Contains(query.Protocol))
-            protocol.Items.Add(query.Protocol);
-        protocol.SelectedItem = query.Protocol.Length == 0 ? ProtocolNames[0] : query.Protocol;
+        SelectProtocol(protocol, query.Protocol);
         partial.Checked = query.Incomplete;
         from.Value = query.FromUs == 0 ? DateTime.UtcNow.AddDays(-1) :
-            DateTime.UnixEpoch.AddTicks(query.FromUs * TicksPerMicrosecond);
+            DateTime.UnixEpoch.AddTicks(query.FromUs * TimeSpan.TicksPerMicrosecond);
         to.Value = query.ToUs == long.MaxValue ? DateTime.UtcNow :
-            DateTime.UnixEpoch.AddTicks(query.ToUs * TicksPerMicrosecond);
+            DateTime.UnixEpoch.AddTicks(query.ToUs * TimeSpan.TicksPerMicrosecond);
         from.Checked = query.FromUs != 0;
         to.Checked = query.ToUs != long.MaxValue;
         conditions.Rows.Clear();
@@ -320,10 +304,10 @@ internal sealed class FilterDialog : Form
                 {
                     FilterComparison.Contains => "Contains",
                     FilterComparison.Equals => "Equals",
-                    FilterComparison.StartsWith => "Starts with",
-                    FilterComparison.NotEquals => "Does not equal",
-                    FilterComparison.Observed => "Is observed",
-                    _ => "Not observed"
+                    FilterComparison.StartsWith => "Starts With",
+                    FilterComparison.NotEquals => "Does Not Equal",
+                    FilterComparison.Observed => "Is Observed",
+                    _ => "Not Observed"
                 })).ToArray();
         cell.Value = comparison;
         row.Cells[2].ReadOnly = comparison is FilterComparison.Observed or FilterComparison.NotObserved;
@@ -342,7 +326,7 @@ internal sealed class FilterDialog : Form
             return new FieldFilter(field, comparison, row.Cells[2].Value?.ToString() ?? "");
         }).ToArray();
         long Microseconds(DateTime value) => (DateTime.SpecifyKind(value, DateTimeKind.Utc).Ticks -
-            DateTime.UnixEpoch.Ticks) / TicksPerMicrosecond;
+            DateTime.UnixEpoch.Ticks) / TimeSpan.TicksPerMicrosecond;
         var until = to.Checked ? Microseconds(to.Value) : long.MaxValue;
         if (to.Checked && until != loaded.ToUs)
             until = until / DatabaseSource.MicrosecondsPerSecond * DatabaseSource.MicrosecondsPerSecond +

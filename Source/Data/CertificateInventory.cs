@@ -128,12 +128,12 @@ public static class CertificateInventory
                 Time(6), Time(7), Count(3), Count(4), Count(5), Count(2), properties);
             properties.AddRange(new[]
             {
-                new ObservationProperty("Inventory", "Linked observations", row.Observations.ToString("N0")),
-                new ObservationProperty("Inventory", "Collector computers", row.Computers.ToString("N0")),
-                new ObservationProperty("Inventory", "Local applications", row.Applications.ToString("N0")),
-                new ObservationProperty("Inventory", "Certificates sharing SPKI", row.KeyReuse.ToString("N0")),
-                new ObservationProperty("Inventory", "First observed", At(row.FirstUs)),
-                new ObservationProperty("Inventory", "Last observed", At(row.LastUs))
+                new ObservationProperty("Inventory", "Linked Observations", row.Observations.ToString("N0")),
+                new ObservationProperty("Inventory", "Collector Computers", row.Computers.ToString("N0")),
+                new ObservationProperty("Inventory", "Local Applications", row.Applications.ToString("N0")),
+                new ObservationProperty("Inventory", "Certificates Sharing SPKI", row.KeyReuse.ToString("N0")),
+                new ObservationProperty("Inventory", "First Observed", At(row.FirstUs)),
+                new ObservationProperty("Inventory", "Last Observed", At(row.LastUs))
             });
             rows.Add(row);
         }

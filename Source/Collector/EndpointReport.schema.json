@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Cipherazzi public endpoint TLS report",
+  "title": "Cipherazzi Public Endpoint TLS Report",
   "type": "object",
   "required": ["schema", "provider", "pid", "process_started_us", "timestamp_us",
     "role", "transport", "success"],

@@ -34,7 +34,7 @@ BOOL WINAPI controlHandler(DWORD event)
 void printHelp()
 {
     std::cout <<
-        "Cipherazzi network cryptography collector\n\n"
+        "Cipherazzi Network Cryptography Collector\n\n"
         "  Cipherazzi.Collector.exe --db <file> [--duration <seconds>]\n"
         "  Cipherazzi.Collector.exe --db <file> --replay <capture.pcap|capture.pcapng>\n"
         "  Cipherazzi.Collector.exe --list-sources\n"
@@ -206,7 +206,7 @@ void collect(const Options& options)
         }
         else if (!options.endpointOnly)
         {
-            std::cout << "HTTP Spy store: " << utf8(httpStorage.path.wstring()) << std::endl;
+            std::cout << "HTTP Spy Store: " << utf8(httpStorage.path.wstring()) << std::endl;
             httpStorage.statistics = [&counted]
             {
                 const auto* live = counted.load();
@@ -340,9 +340,9 @@ void collect(const Options& options)
         storage.finish(std::string("failed: ") + error.what());
         throw;
     }
-    std::cout << "Saved metadata. Packets: " << counters.packets << "; observations: " << counters.observations
-        << "; capture losses: " << counters.captureLost << "; queue losses: " << counters.queueLost
-        << "; storage losses: " << counters.storageLost << '\n';
+    std::cout << "Saved metadata. Packets: " << counters.packets << "; Observations: " << counters.observations
+        << "; Capture Losses: " << counters.captureLost << "; Queue Losses: " << counters.queueLost
+        << "; Storage Losses: " << counters.storageLost << '\n';
     if (plus)
         std::cout << "HTTP Spy: " << plus->exchanges << " messages from " << plus->decoded << " of " << plus->tlsFlows
             << " TLS connections; without logged secrets " << plus->withoutSecrets << ", unsupported "
@@ -352,7 +352,7 @@ void collect(const Options& options)
         std::cout << "HTTP Spy: " << proxy->exchanges << " messages; " << proxy->intercepted << " intercepted, "
             << proxy->relayed << " relayed, " << proxy->failed << " failed.\n";
         for (const auto& failure : proxy->failures())
-            std::cout << "HTTP Spy not intercepted: " << failure << '\n';
+            std::cout << "HTTP Spy Not Intercepted: " << failure << '\n';
     }
 }
 

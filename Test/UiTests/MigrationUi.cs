@@ -87,7 +87,7 @@ internal static class MigrationUi
                     }
                 }
                 var controls = Descendants(window);
-                var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace views");
+                var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace Views");
                 var refresh = controls.OfType<Button>().Single(control => control.Text == "&Refresh");
                 var connections = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
                 await Until(() => connections.RowCount > 0 && refresh.Enabled);
@@ -201,12 +201,12 @@ internal static class MigrationUi
                 if (!performance)
                 {
                     var editor = controls.OfType<PropertyGrid>().Single(control =>
-                        control.AccessibleName == "Cryptographic policy editor");
+                        control.AccessibleName == "Cryptographic Policy Editor");
                     var candidate = (CryptoPolicy)editor.SelectedObject!;
                     candidate.Name = "Scoped UI policy";
                     candidate.ServerName = "case-1.migration.test";
                     candidate.RequirePostQuantumServerAuthentication = true;
-                    controls.OfType<Button>().Single(control => control.Text == "Appl&y policies").PerformClick();
+                    controls.OfType<Button>().Single(control => control.Text == "Appl&y Policies").PerformClick();
                     await Until(() => policyGrid.RowCount > 0 &&
                         policyGrid.Rows[0].Cells["Policy"].Value?.ToString() == "Scoped UI policy");
                     Check(Convert.ToInt64(policyGrid.Rows[0].Cells["Applicable"].Value) == 100 &&

@@ -309,26 +309,27 @@ public static class Database
                     status = "No recent heartbeat";
                 var lost = Number("capture_lost") + Number("queue_lost") + Number("storage_lost") +
                     Number("process_events_lost") + Number("telemetry_lost");
-                health = $"Latest session: {status}  •  {Number("packets"):N0} packets  •  " +
+                health = $"Latest Session: {status}  •  {Number("packets"):N0} packets  •  " +
                     $"{lost:N0} losses / source errors";
                 diagnostics = $"""
                     Source: {Text("source")}
-                    Process attribution: {Text("process_status")}
+                    Process Attribution: {Text("process_status")}
                     Status: {status}
-                    Packets processed: {Number("packets"):N0}    •    Bytes: {Number("bytes"):N0}
-                    Capture losses: {Number("capture_lost"):N0}
-                    Packet queue losses: {Number("queue_lost"):N0}
-                    Database queue losses: {Number("storage_lost"):N0}
-                    Truncated packets: {Number("truncated"):N0}
-                    Malformed packets / handshakes: {Number("malformed"):N0}
-                    IP fragment packets: {Number("fragments"):N0}
-                    Unsupported packets / capture layers: {Number("unsupported"):N0}
-                    Flow admission limit: {Number("flow_limit"):N0}
-                    Reassembly / inspection limits: {Number("reassembly_limit"):N0}
-                    Process event loss / lookup errors: {Number("process_events_lost"):N0}
-                    Endpoint telemetry losses / source errors: {Number("telemetry_lost"):N0}
-                    Active tracked flows: {Number("active_flows"):N0}
-                    Buffered protocol inspection data: {Number("buffered_bytes") / DatabaseSource.BytesPerMebibyte:N1} MiB
+                    Packets Processed: {Number("packets"):N0}    •    Bytes: {Number("bytes"):N0}
+                    Capture Losses: {Number("capture_lost"):N0}
+                    Packet Queue Losses: {Number("queue_lost"):N0}
+                    Database Queue Losses: {Number("storage_lost"):N0}
+                    Truncated Packets: {Number("truncated"):N0}
+                    Malformed Packets / Handshakes: {Number("malformed"):N0}
+                    IP Fragment Packets: {Number("fragments"):N0}
+                    Unsupported Packets / Capture Layers: {Number("unsupported"):N0}
+                    Flow Admission Limit: {Number("flow_limit"):N0}
+                    Reassembly / Inspection Limits: {Number("reassembly_limit"):N0}
+                    Process Event Loss / Lookup Errors: {Number("process_events_lost"):N0}
+                    Endpoint Telemetry Losses / Source Errors: {Number("telemetry_lost"):N0}
+                    Active Tracked Flows: {Number("active_flows"):N0}
+                    Buffered Protocol Inspection Data: {
+                        Number("buffered_bytes") / DatabaseSource.BytesPerMebibyte:N1} MiB
                     """;
             }
         }
@@ -342,12 +343,13 @@ public static class Database
                 var blocked = Convert.ToInt64(reader["blocked"]) != 0;
                 var days = Convert.ToInt64(reader["days"]);
                 var bytes = Convert.ToInt64(reader["max_bytes"]);
-                diagnostics += $"\nRetention age: {(days == 0 ? "Disabled" : $"{days:N0} days")}" +
-                    $"\nRetention size target: {(bytes == 0 ? "Disabled" :
+                diagnostics += $"\nRetention Age: {(days == 0 ? "Disabled" : $"{days:N0} days")}" +
+                    $"\nRetention Size Target: {(bytes == 0 ? "Disabled" :
                         $"{bytes / DatabaseSource.BytesPerMebibyte:N0} MiB")}" +
-                    $"\nLive journal pages: {Convert.ToInt64(reader["live_bytes"]) / DatabaseSource.BytesPerMebibyte:N1} MiB" +
-                    $"\nPruned connections: {Convert.ToInt64(reader["deleted_connections"]):N0}" +
-                    $"\nPruned endpoint events: {Convert.ToInt64(reader["deleted_events"]):N0}" +
+                    $"\nLive Journal Pages: {Convert.ToInt64(reader["live_bytes"]) /
+                        DatabaseSource.BytesPerMebibyte:N1} MiB" +
+                    $"\nPruned Connections: {Convert.ToInt64(reader["deleted_connections"]):N0}" +
+                    $"\nPruned Endpoint Events: {Convert.ToInt64(reader["deleted_events"]):N0}" +
                     "\nRetention: " + (blocked ? "Size target exceeded; active data or pending uploads protected" :
                         "Protects active data and pending uploads");
                 if (blocked)

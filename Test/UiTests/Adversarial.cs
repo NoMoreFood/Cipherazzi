@@ -140,7 +140,7 @@ internal static class Adversarial
         window.FormClosed += (_, _) => closed.TrySetResult();
         window.Show(runner);
         Descendants(window).OfType<TabControl>().Single(tabControl =>
-            tabControl.AccessibleName == "Workspace views").SelectedIndex = tab;
+            tabControl.AccessibleName == "Workspace Views").SelectedIndex = tab;
         await Task.Delay(150);
         var watch = Stopwatch.StartNew();
         window.Close();
@@ -165,7 +165,7 @@ internal static class Adversarial
         using var window = Window(source);
         window.Show(runner);
         var controls = Descendants(window).ToList();
-        var tabs = controls.OfType<TabControl>().Single(tabControl => tabControl.AccessibleName == "Workspace views");
+        var tabs = controls.OfType<TabControl>().Single(tabControl => tabControl.AccessibleName == "Workspace Views");
         var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
         var search = controls.OfType<TextBox>().Single(control => control.PlaceholderText.Length != 0);
         var live = controls.OfType<CheckBox>().Single(control => control.Text == "&Live");
@@ -252,7 +252,7 @@ internal static class Adversarial
                             .Invoke(window, [true, false])!).WaitAsync(TimeSpan.FromSeconds(5));
                     }
                     await Until(() => errors.Count > before || Descendants(grid).OfType<Label>()
-                        .Any(label => label.Visible && label.Text == "Connections unavailable"));
+                        .Any(label => label.Visible && label.Text == "Connections Unavailable"));
                     empty = grid.RowCount == 0;
                     if (errors.Count > before)
                         throw new InvalidOperationException("Missing journal location escaped the viewer error state.");

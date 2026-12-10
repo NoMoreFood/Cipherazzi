@@ -64,15 +64,15 @@ internal static class HttpSpyUi
             try
             {
                 var controls = Descendants(window).ToArray();
-                var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace views");
+                var tabs = controls.OfType<TabControl>().Single(control => control.AccessibleName == "Workspace Views");
                 var search = controls.OfType<TextBox>().Single(control => control.PlaceholderText.Length > 0);
                 tabs.SelectedIndex = 7;
                 var view = tabs.SelectedTab!.Controls.OfType<HttpSpyView>().Single();
                 var grid = Descendants(view).OfType<DataGridView>().Single(control => control.Name == "HttpSpyGrid");
                 var request = Descendants(view).OfType<TextBox>().Single(control =>
-                    control.AccessibleName == "Request message");
+                    control.AccessibleName == "Request Message");
                 var response = Descendants(view).OfType<TextBox>().Single(control =>
-                    control.AccessibleName == "Response message");
+                    control.AccessibleName == "Response Message");
                 await Until(() => grid.RowCount >= 10);
 
                 DataGridViewRow Find(Func<DataGridViewRow, bool> match) =>
@@ -131,13 +131,13 @@ internal static class HttpSpyUi
                 checks.Add("Copied PowerShell commands quote recorded arguments and preserve redaction");
                 await CheckCurlAsync(output, checks);
                 var metadata = Descendants(view).OfType<Label>().Single(control =>
-                    control.AccessibleName == "Message connection and timings");
+                    control.AccessibleName == "Message Connection and Timings");
                 Require(metadata.Text.Contains("Flow #") && metadata.Text.Contains("Wait (TTFB):"),
                     "The message connection and timing header is missing.");
 
                 // Find-next searches the selected pane, advances, and wraps without changing the global filter.
                 var find = Descendants(view).OfType<TextBox>().Single(control =>
-                    control.AccessibleName == "Find in message");
+                    control.AccessibleName == "Find in Message");
                 request.Focus();
                 bool Key(Keys key) => (bool)typeof(HttpSpyView).GetMethod("ProcessCmdKey",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
@@ -165,13 +165,13 @@ internal static class HttpSpyUi
 
                 // Payload views re-render the selected message without reloading it.
                 var payload = Descendants(view).OfType<ComboBox>().Single(control =>
-                    control.AccessibleName == "Payload view");
+                    control.AccessibleName == "Payload View");
                 grid.CurrentCell = post.Cells["Method"];
                 await Until(() => request.Text.StartsWith("POST /submit HTTP/1.1"));
                 payload.SelectedItem = "Hex";
                 await Until(() => request.Text.Contains("68 65 6c 6c 6f 3d 77 6f") &&
                     response.Text.Contains("7b 22 61 22"));
-                payload.SelectedItem = "URL decoded";
+                payload.SelectedItem = "URL Decoded";
                 grid.CurrentCell = get.Cells["Method"];
                 await Until(() => request.Text.Contains("q = 1"));
                 payload.SelectedItem = "Automatic";
@@ -181,10 +181,10 @@ internal static class HttpSpyUi
                 // A picture can be previewed and any binary body saved; text and bodiless messages offer neither.
                 Button BodyButton(string name) => Descendants(view).OfType<Button>().Single(control =>
                     control.AccessibleName == name);
-                var previewResponse = BodyButton("Preview the response image");
-                var saveResponse = BodyButton("Save the response body to a file");
-                var previewRequest = BodyButton("Preview the request image");
-                var saveRequest = BodyButton("Save the request body to a file");
+                var previewResponse = BodyButton("Preview the Response Image");
+                var saveResponse = BodyButton("Save the Response Body to a File");
+                var previewRequest = BodyButton("Preview the Request Image");
+                var saveRequest = BodyButton("Save the Request Body to a File");
                 Require(!previewResponse.Visible && !saveResponse.Visible, "A text body offered binary actions.");
                 grid.CurrentCell = Find(row => Cell(row, "Path") == "/logo.png").Cells["Method"];
                 await Until(() => previewResponse.Visible && saveResponse.Visible);
@@ -310,7 +310,7 @@ internal static class HttpSpyUi
                     Cell(row, "Protocol").Contains("TLS 1.3")).Cells["Method"];
                 await Until(() => request.Text.StartsWith("GET /first?q=1"));
                 grid.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(item =>
-                    item.Text == "View &TLS connection").PerformClick();
+                    item.Text == "View &TLS Connection").PerformClick();
                 var connections = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
                 await Until(() => tabs.SelectedIndex == 0 && connections.RowCount == 1);
                 Require(connections.Rows[0].Cells["Source"].Value?.ToString() == "10.66.0.1:50001" &&
@@ -496,9 +496,9 @@ internal static class HttpSpyUi
         // The POST binding carries Base64 XML in a form field beside the relay state.
         var post = "SAMLResponse=" + Uri.EscapeDataString(encoded) + "&RelayState=%2Fdashboard";
         var text = Render("POST /acs HTTP/1.1", form, post, HttpPayloadView.Saml);
-        Require(new[] { "SAMLResponse (form body)", "Issuer = https://idp.example/", "Status = Success",
+        Require(new[] { "SAMLResponse (Form Body)", "Issuer = https://idp.example/", "Status = Success",
             "Subject = alice@example.test", "Attribute role = admin", "Audience = https://sp.example/",
-            "Not on or after = 2026-10-27T10:05:00Z", "RelayState = /dashboard", "\r\n  <saml:Issuer>" }
+            "Not on or After = 2026-10-27T10:05:00Z", "RelayState = /dashboard", "\r\n  <saml:Issuer>" }
             .All(text.Contains), "A SAML POST binding message was not decoded.");
         Require(Render("POST /acs HTTP/1.1", form, post, HttpPayloadView.Automatic).Contains("Status = Success"),
             "The automatic view did not decode a SAML message.");
@@ -514,7 +514,7 @@ internal static class HttpSpyUi
                 "AssertionConsumerServiceURL=\"https://sp.example/acs\"/>"));
         text = Render("GET /sso?SAMLRequest=" + Uri.EscapeDataString(Convert.ToBase64String(compressed.ToArray())) +
             "&RelayState=r HTTP/1.1", "Host: idp.example\r\n", "", HttpPayloadView.Saml);
-        Require(text.Contains("Deflate compressed") && text.Contains("Message = AuthnRequest") &&
+        Require(text.Contains("Deflate Compressed") && text.Contains("Message = AuthnRequest") &&
             text.Contains("AssertionConsumerServiceURL = https://sp.example/acs"),
             "A SAML Redirect binding message was not inflated.");
 
@@ -523,7 +523,7 @@ internal static class HttpSpyUi
         text = Render("HTTP/1.1 200 OK", "Content-Type: text/html\r\n",
             "<form method=\"post\"><input type=\"hidden\" " + $"name=\"SAMLResponse\" value=\"{entities}\"/>" +
             "<input type=\"hidden\" name=\"RelayState\" value=\"a&amp;b\"/></form>", HttpPayloadView.Saml);
-        Require(text.Contains("SAMLResponse (HTML form field)") && text.Contains("Status = Success") &&
+        Require(text.Contains("SAMLResponse (HTML Form Field)") && text.Contains("Status = Success") &&
             text.Contains("RelayState = a&b"), "An auto-submitted SAML form was not decoded.");
 
         // Messages are attacker-controlled, so external entities must never be read.
@@ -552,7 +552,7 @@ internal static class HttpSpyUi
                     ",\"iat\":" + claim + "}") + ".";
             text = Render("HTTP/1.1 200 OK", "Content-Type: text/plain\r\n", unusual, HttpPayloadView.Automatic);
             Require(text.Contains("\"sub\": \"alice\"") && !text.Contains("Expires =") &&
-                !text.Contains("Not before =") && !text.Contains("Issued ="),
+                !text.Contains("Not Before =") && !text.Contains("Issued ="),
                 "Nonnumeric token dates prevented displaying the recorded claims.");
         }
         checks.Add("JSON Web Tokens decode wherever they appear and preserve nonnumeric date claims");
@@ -587,11 +587,11 @@ internal static class HttpSpyUi
         // Unknown binary APIs remain readable, while malformed lengths and nesting fall back to hex.
         byte[] protobuf = [0x08, 0x96, 0x01, 0x12, 0x03, 0x66, 0x6f, 0x6f];
         foreach (var type in new[] { "application/x-protobuf", "application/octet-stream" })
-            Require(Render(type, protobuf).Contains("Field 1 (wire 0): varint 150") &&
-                Render(type, protobuf).Contains("Field 2 (wire 2): string \"foo\""),
+            Require(Render(type, protobuf).Contains("Field 1 (Wire 0): varint 150") &&
+                Render(type, protobuf).Contains("Field 2 (Wire 2): string \"foo\""),
                 "A schema-less Protobuf message was not decoded.");
         byte[] grpc = [0, 0, 0, 0, 8, .. protobuf];
-        Require(Render("application/grpc+proto", grpc).Contains("gRPC message 1") &&
+        Require(Render("application/grpc+proto", grpc).Contains("gRPC Message 1") &&
             Render("application/grpc+proto", grpc).Contains("varint 150"), "A gRPC message was not decoded.");
         byte[] msgpack = [0x82, 0xa2, 0x69, 0x64, 0x2a, 0xa2, 0x6f, 0x6b, 0xc3];
         Require(Render("application/msgpack", msgpack).Contains("\"id\": 42") &&
@@ -655,7 +655,7 @@ internal static class HttpSpyUi
         var parts = Render("multipart/form-data; boundary=XyZ", upload);
         Require(parts.Contains("Part 1") && parts.Contains("name=\"note\"") && parts.Contains("\"k\": 1") &&
             parts.Contains("Part 2") && parts.Contains("filename=\"p.png\"") &&
-            parts.Contains("PNG image, 3 × 2 pixels · 29 bytes"), "A form upload was not laid out by part.");
+            parts.Contains("PNG Image, 3 × 2 pixels · 29 bytes"), "A form upload was not laid out by part.");
         Require(Render("multipart/form-data; boundary=XyZ", upload[..60]).Contains("Part 1"),
             "A truncated form upload could not be shown.");
         foreach (var boundary in new[] { "XyZ", "quoted;boundary" })
@@ -688,7 +688,7 @@ internal static class HttpSpyUi
 
         // Binary bodies are named by what they are; certificates show who issued them.
         var picture = Render("image/png", png);
-        Require(picture.Contains("PNG image, 3 × 2 pixels") && picture.Contains("00000000  89 50 4e 47"),
+        Require(picture.Contains("PNG Image, 3 × 2 pixels") && picture.Contains("00000000  89 50 4e 47"),
             "A binary body was not described.");
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=format.test", key, HashAlgorithmName.SHA256,

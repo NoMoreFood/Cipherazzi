@@ -41,7 +41,7 @@ internal static class LayoutAudit
                 var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
                 var refresh = controls.OfType<Button>().Single(control => control.Text == "&Refresh");
                 var tabs = controls.OfType<TabControl>().Single(tabControl =>
-                    tabControl.AccessibleName == "Workspace views");
+                    tabControl.AccessibleName == "Workspace Views");
                 var search = controls.OfType<TextBox>().Single(control => control.PlaceholderText.Length > 0);
                 await Until(() => grid.RowCount > 0 && refresh.Enabled);
 
@@ -65,7 +65,8 @@ internal static class LayoutAudit
                             await Until(() => !Descendants(tabs.SelectedTab!).OfType<Label>().Any(control =>
                                 control.Text.StartsWith("Aggregating") || control.Text.StartsWith("Loading")));
                             Require(!Descendants(tabs.SelectedTab!).OfType<Label>().Any(control =>
-                                control.Text.StartsWith("View unavailable")), "A workspace view failed to load.");
+                                control.Text.StartsWith("View Unavailable", StringComparison.OrdinalIgnoreCase)),
+                                "A workspace view failed to load.");
                             if (index == 2)
                             {
                                 var table = Descendants(tabs.SelectedTab!).OfType<DataGridView>().Single();
@@ -129,8 +130,8 @@ internal static class LayoutAudit
                         await Task.Delay(80);
                         var optionControls = Descendants(options).ToList();
                         var list = optionControls.OfType<CheckedListBox>().Single();
-                        var up = optionControls.OfType<Button>().Single(control => control.Text == "Move &up");
-                        var down = optionControls.OfType<Button>().Single(control => control.Text == "Move &down");
+                        var up = optionControls.OfType<Button>().Single(control => control.Text == "Move &Up");
+                        var down = optionControls.OfType<Button>().Single(control => control.Text == "Move &Down");
                         Require(!up.Enabled && down.Enabled, "Column movement does not reflect the first item.");
                         list.SelectedIndex = list.Items.Count - 1;
                         Require(up.Enabled && !down.Enabled, "Column movement does not reflect the last item.");
@@ -161,7 +162,7 @@ internal static class LayoutAudit
                                 output, frames);
                         }
                         var authentication = Descendants(connection).OfType<CheckBox>()
-                            .Single(control => control.Text == "&Windows authentication");
+                            .Single(control => control.Text == "&Windows Authentication");
                         provider.SelectedIndex = 1;
                         authentication.Checked = false;
                         await Task.Delay(80);
@@ -187,9 +188,9 @@ internal static class LayoutAudit
                         var launcherControls = Descendants(launcher).ToList();
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-live", output, frames);
                         launcherControls.OfType<CheckBox>().Single(control =>
-                            control.Text == "Decode &web traffic (HTTP Spy)").Checked = true;
+                            control.Text == "Decode &Web Traffic (HTTP Spy)").Checked = true;
                         launcherControls.OfType<ComboBox>().Single(control =>
-                            control.AccessibleName == "Collector mode").SelectedIndex = 1;
+                            control.AccessibleName == "Collector Mode").SelectedIndex = 1;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay", output, frames);
                         launcher.Close();
@@ -237,7 +238,7 @@ internal static class LayoutAudit
                 for (var index = 0; index < 7; ++index)
                 {
                     Descendants(disconnected).OfType<TabControl>().Single(tabControl =>
-                        tabControl.AccessibleName == "Workspace views").SelectedIndex = index;
+                        tabControl.AccessibleName == "Workspace Views").SelectedIndex = index;
                     Capture(disconnected, $"disconnected-tab-{index}", output, frames);
                 }
                 disconnected.Close();
@@ -276,7 +277,7 @@ internal static class LayoutAudit
             automation.Stop();
             var controls = Descendants(dialog).ToList();
             controls.OfType<ComboBox>().Single().SelectedItem = theme;
-            controls.OfType<CheckBox>().Single(control => control.Text == "&Save as user defaults").Checked = false;
+            controls.OfType<CheckBox>().Single(control => control.Text == "&Save as User Defaults").Checked = false;
             controls.OfType<Button>().Single(control => control.Text == "&Apply").PerformClick();
         };
         automation.Start();
@@ -343,8 +344,9 @@ internal static class LayoutAudit
                     issues.Add($"Command label does not use its theme color: {button.Text}");
             }
             if (control is ComboBox combo && combo.Items.Count > 0 && combo.ClientSize.Width <
-                combo.Items.Cast<object>().Max(item => TextRenderer.MeasureText(item.ToString(), combo.Font).Width) +
-                SystemInformation.VerticalScrollBarWidth + 6)
+                combo.Items.Cast<object>().Max(item =>
+                    TextRenderer.MeasureText(combo.GetItemText(item), combo.Font).Width) +
+                    SystemInformation.VerticalScrollBarWidth + 6)
                 issues.Add($"Choice label too narrow: {combo.AccessibleName ?? combo.Text}");
             if (control is Label label && !label.AutoEllipsis && label.PreferredHeight > label.ClientSize.Height)
                 issues.Add($"Label height too small: {label.Text}");

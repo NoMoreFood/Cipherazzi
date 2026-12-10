@@ -273,12 +273,12 @@ internal static class ProtocolRecovery
                 row.Value("ServerHello") == "Invalid timestamp" && row.Value("Ended") == "Invalid timestamp" &&
                 row.Value("RetryTime") is not ("Invalid timestamp" or "Not observed") &&
                 row.Value("AlertTime") == "Not observed" &&
-                row.Properties.Any(property => property.Category == "QUIC path 01" &&
-                    property.Name == "First observed" && property.Value == "Invalid timestamp") &&
+                row.Properties.Any(property => property.Category == "QUIC Path 01" &&
+                    property.Name == "First Observed" && property.Value == "Invalid timestamp") &&
                 row.Properties.Any(property => property.Category == "Negotiation 01 · ClientHello" &&
                     property.Name == "Observed" && property.Value == "Invalid timestamp") &&
-                row.Properties.Any(property => property.Category == "Endpoint evidence 1" &&
-                    property.Name == "Reported at" && property.Value == "Invalid timestamp");
+                row.Properties.Any(property => property.Category == "Endpoint Evidence 1" &&
+                    property.Name == "Reported At" && property.Value == "Invalid timestamp");
         }
         catch (Exception failure) { timestampError = failure.ToString(); }
         cases.Add(new { name = "invalid-observation-timestamps", checks = new[]

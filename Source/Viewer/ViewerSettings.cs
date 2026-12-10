@@ -10,6 +10,7 @@ internal sealed record ColumnSetting(string Name, bool Visible, int Width)
 
 internal sealed class ViewerSettings
 {
+    public const string DefaultsFileName = "Cipherazzi.Viewer.config";
     public const int DefaultPollMilliseconds = 250;
     public const int MinimumPollMilliseconds = 100;
     public const int MaximumPollMilliseconds = 10000;
@@ -63,7 +64,7 @@ internal sealed class ViewerSettings
     public static ViewerSettings Load(string? explicitPath = null)
     {
         var settings = new ViewerSettings();
-        var defaults = explicitPath ?? Path.Combine(AppContext.BaseDirectory, "Cipherazzi.Viewer.config");
+        var defaults = explicitPath ?? Path.Combine(AppContext.BaseDirectory, DefaultsFileName);
         foreach (var path in explicitPath is null ? new[] { defaults, UserPath } : new[] { defaults })
         {
             if (!File.Exists(path))
@@ -249,6 +250,13 @@ internal sealed class ViewerSettings
 
 internal sealed class SettingsDialog : Form
 {
+    internal static SaveFileDialog ExportDialog() => new()
+    {
+        Filter = "Configuration (*.config)|*.config",
+        FileName = ViewerSettings.DefaultsFileName,
+        OverwritePrompt = true
+    };
+
     private sealed record Item(ColumnSetting Setting)
     {
         public override string ToString()
@@ -260,7 +268,7 @@ internal sealed class SettingsDialog : Form
 
     public SettingsDialog(ViewerSettings settings, DataGridView grid)
     {
-        Text = "Display options";
+        Text = "Display Options";
         Font = grid.Font;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
@@ -275,14 +283,11 @@ internal sealed class SettingsDialog : Form
             ColumnCount = 2,
             RowCount = 7
         };
-        root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.ColumnStyles.Add(new(SizeType.AutoSize));
-        for (var i = 0; i < 7; ++i)
-            root.RowStyles.Add(new(i == 4 ? SizeType.Percent : SizeType.AutoSize, i == 4 ? 100 : 0));
+        root.StretchColumns(0);
+        root.StretchRow(4);
         var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
         var theme = new ChoiceBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
             AutoSize = true,
             AccessibleName = "Theme"
         };
@@ -295,7 +300,7 @@ internal sealed class SettingsDialog : Form
             Increment = ViewerSettings.PollStepMilliseconds,
             Value = settings.PollMilliseconds,
             AutoSize = true,
-            AccessibleName = "Refresh milliseconds"
+            AccessibleName = "Refresh Milliseconds"
         };
         var page = new NumericUpDown
         {
@@ -304,7 +309,7 @@ internal sealed class SettingsDialog : Form
             Increment = ViewerSettings.PageSizeStep,
             Value = settings.PageSize,
             AutoSize = true,
-            AccessibleName = "Rows per page"
+            AccessibleName = "Rows per Page"
         };
         void AddField(string caption, Control control)
         {
@@ -332,7 +337,7 @@ internal sealed class SettingsDialog : Form
         }
         AddField("&Theme", theme);
         AddField("&Refresh (ms)", poll);
-        AddField("Ro&ws / page", page);
+        AddField("Ro&ws / Page", page);
         root.Controls.Add(controls, 0, 0);
         root.SetColumnSpan(controls, 2);
 
@@ -340,17 +345,17 @@ internal sealed class SettingsDialog : Form
         var traffic = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         var showHttp = new CheckBox
         {
-            Text = "Show &HTTP traffic",
+            Text = "Show &HTTP Traffic",
             AutoSize = true,
             Checked = settings.ShowHttp,
-            AccessibleName = "Show HTTP traffic"
+            AccessibleName = "Show HTTP Traffic"
         };
         var showLoopback = new CheckBox
         {
-            Text = "Show &loopback traffic",
+            Text = "Show &Loopback Traffic",
             AutoSize = true,
             Checked = settings.ShowLoopback,
-            AccessibleName = "Show loopback traffic"
+            AccessibleName = "Show Loopback Traffic"
         };
         traffic.Controls.AddRange([showHttp, showLoopback]);
         root.Controls.Add(traffic, 0, 1);
@@ -370,7 +375,7 @@ internal sealed class SettingsDialog : Form
             CheckOnClick = true,
             IntegralHeight = false,
             HorizontalScrollbar = true,
-            AccessibleName = "Displayed columns"
+            AccessibleName = "Displayed Columns"
         };
         var columns = new List<Item>();
         foreach (var column in grid.Columns.Cast<DataGridViewColumn>().OrderBy(column => column.DisplayIndex))
@@ -380,8 +385,8 @@ internal sealed class SettingsDialog : Form
         var find = new InputTextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = "Column name or category",
-            AccessibleName = "Find columns"
+            PlaceholderText = "Column Name or Category",
+            AccessibleName = "Find Columns"
         };
         var search = new TableLayoutPanel
         {
@@ -390,9 +395,8 @@ internal sealed class SettingsDialog : Form
             ColumnCount = 2,
             Margin = new Padding(0, 0, 0, 6)
         };
-        search.ColumnStyles.Add(new(SizeType.AutoSize));
-        search.ColumnStyles.Add(new(SizeType.Percent, 100));
-        search.Controls.Add(new Label { Text = "&Find columns", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        search.StretchColumns(1);
+        search.Controls.Add(new Label { Text = "&Find Columns", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         search.Controls.Add(find, 1, 0);
         root.Controls.Add(search, 0, 3);
         root.SetColumnSpan(search, 2);
@@ -415,9 +419,9 @@ internal sealed class SettingsDialog : Form
             columns.Insert(next, item);
             Populate(item.Setting.Name);
         }
-        var up = new CommandButton { Text = "Move &up", AutoSize = true };
-        var down = new CommandButton { Text = "Move &down", AutoSize = true };
-        var reset = new CommandButton { Text = "Reset &columns", AutoSize = true };
+        var up = new CommandButton { Text = "Move &Up", AutoSize = true };
+        var down = new CommandButton { Text = "Move &Down", AutoSize = true };
+        var reset = new CommandButton { Text = "Reset &Columns", AutoSize = true };
         void UpdateSelection()
         {
             up.Enabled = find.Text.Length == 0 && list.SelectedIndex > 0;
@@ -443,7 +447,7 @@ internal sealed class SettingsDialog : Form
             populating = false;
             UpdateSelection();
             help.Text = find.Text.Length == 0 ?
-                "Choose displayed columns. Drag headers or use Move up / down to change their order." :
+                "Choose displayed columns. Drag headers or use Move Up / Down to change their order." :
                 $"{list.Items.Count:N0} matching columns. Clear the search to change column order.";
         }
         list.ItemCheck += (_, e) =>
@@ -468,29 +472,15 @@ internal sealed class SettingsDialog : Form
         Populate();
         var remember = new CheckBox
         {
-            Text = "&Save as user defaults",
+            Text = "&Save as User Defaults",
             Checked = true,
             AutoSize = true,
             Margin = new Padding(3, 6, 3, 6)
         };
         root.Controls.Add(remember, 0, 5);
-        var actions = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        var cancel = new CommandButton
-        {
-            Text = "Cancel",
-            DialogResult = DialogResult.Cancel,
-            AutoSize = true,
-            TabIndex = 2
-        };
-        var apply = new CommandButton { Text = "&Apply", AutoSize = true, TabIndex = 1 };
-        var export = new CommandButton { Text = "&Export defaults…", AutoSize = true, TabIndex = 0 };
-        actions.Controls.AddRange([cancel, apply, export]);
+        var apply = new CommandButton { Text = "&Apply", AutoSize = true };
+        var export = new CommandButton { Text = "&Export Defaults…", AutoSize = true };
+        var actions = UiLayout.DialogButtons(out var cancel, export, apply);
         root.Controls.Add(actions, 0, 6);
         root.SetColumnSpan(actions, 2);
         ViewerSettings? Candidate()
@@ -535,12 +525,7 @@ internal sealed class SettingsDialog : Form
         {
             if (Candidate() is not { } candidate)
                 return;
-            using var dialog = new SaveFileDialog
-            {
-                Filter = "Configuration (*.config)|*.config",
-                FileName = "Cipherazzi.Viewer.config",
-                OverwritePrompt = true
-            };
+            using var dialog = SettingsDialog.ExportDialog();
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
             try { candidate.Save(dialog.FileName); }
@@ -587,8 +572,6 @@ internal sealed class SettingsDialog : Form
         }
         root.Layout += (_, _) => UpdateMinimumHeight();
         Shown += (_, _) => UpdateMinimumHeight();
-        FontChanged += (_, _) => UpdateTextMetrics();
-        DpiChanged += (_, _) => UpdateTextMetrics();
-        UpdateTextMetrics();
+        UiLayout.TrackTextMetrics(this, UpdateTextMetrics);
     }
 }

@@ -68,7 +68,7 @@ internal static class FailureRecovery
             live.Checked = false;
             Require(VisibleWarning(), "Live polling hid the rejected-configuration warning.");
             var tabs = Descendants(window).OfType<TabControl>()
-                .Single(control => control.AccessibleName == "Workspace views");
+                .Single(control => control.AccessibleName == "Workspace Views");
             tabs.SelectedIndex = 4;
             await Until(() => Descendants(window).OfType<ReadinessView>().Single().Snapshot is not null);
             Require(VisibleWarning(), "Changing investigations hid the rejected-configuration warning.");
@@ -76,9 +76,9 @@ internal static class FailureRecovery
 
             // Long warnings and acknowledgement remain reachable at compact and enlarged text sizes in both themes.
             var label = Descendants(window).OfType<Label>()
-                .Single(control => control.AccessibleName == "Configuration warning");
+                .Single(control => control.AccessibleName == "Configuration Warning");
             var dismiss = Descendants(window).OfType<Button>()
-                .Single(control => control.AccessibleName == "Dismiss configuration warning");
+                .Single(control => control.AccessibleName == "Dismiss Configuration Warning");
             var frames = new List<object>();
             var font = window.Font;
             foreach (var theme in new[] { "Light", "Dark" })
@@ -308,7 +308,7 @@ internal static class FailureRecovery
             var rows = parsed.SavedSearches.Count > 0 ? Database.Read(source,
                 parsed.SavedSearches[0].Query, CancellationToken.None).Rows.Count : 0;
             var complete = parsed.Warning is not null && parsed.Theme == "System" &&
-                parsed.SavedSearches.Count == 0 && parsed.ScopedPolicies.Single().Name == "PQC migration";
+                parsed.SavedSearches.Count == 0 && parsed.ScopedPolicies.Single().Name == "PQC Migration";
             cases.Add(new
             {
                 name,
@@ -401,8 +401,8 @@ internal static class FailureRecovery
         using var view = new PoliciesView(settings);
         host.Controls.Add(view);
         var editor = Descendants(view).OfType<PropertyGrid>()
-            .Single(control => control.AccessibleName == "Cryptographic policy editor");
-        var apply = Descendants(view).OfType<Button>().Single(button => button.Text == "Appl&y policies");
+            .Single(control => control.AccessibleName == "Cryptographic Policy Editor");
+        var apply = Descendants(view).OfType<Button>().Single(button => button.Text == "Appl&y Policies");
         var policy = (CryptoPolicy)editor.SelectedObject!;
         var applied = 0;
         view.PoliciesChanged += () => ++applied;
@@ -448,7 +448,7 @@ internal static class FailureRecovery
         foreach (var (protocol, category) in new[]
         {
             (PolicyProtocol.Ssh, "SSH"), (PolicyProtocol.Smb, "SMB"), (PolicyProtocol.WireGuard, "VPN"),
-            (PolicyProtocol.IkeV2, "VPN"), (PolicyProtocol.OpenVpn, "OpenVPN control")
+            (PolicyProtocol.IkeV2, "VPN"), (PolicyProtocol.OpenVpn, "OpenVPN Control")
         })
         {
             policy.Protocol = protocol;
@@ -489,7 +489,7 @@ internal static class FailureRecovery
         });
         host.Controls.Clear();
         host.Controls.Add(crowded);
-        Descendants(crowded).OfType<Button>().Single(button => button.Text == "Appl&y policies").PerformClick();
+        Descendants(crowded).OfType<Button>().Single(button => button.Text == "Appl&y Policies").PerformClick();
         Require(Descendants(crowded).OfType<Label>()
             .Any(label => label.Text.StartsWith("Policies could not be applied.")),
             "An oversized configuration escaped its save error handler.");

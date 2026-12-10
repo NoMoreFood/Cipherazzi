@@ -202,6 +202,9 @@ public static class Insights
         return new(total, selected, alerts, mean, protocols, groups, breakdown, timeline, first, last, dimension);
     }
 
+    public static string CertificateCategory(string role) =>
+        CultureInfo.InvariantCulture.TextInfo.ToTitleCase(role) + " Certificate";
+
     public static List<ObservationProperty> ReadCertificates(DatabaseSource source, string[] references,
         CancellationToken cancellation)
     {
@@ -237,7 +240,10 @@ public static class Insights
         }
         foreach (var parts in selected)
             if (certificates.TryGetValue(parts[1], out var properties))
-                result.AddRange(properties.Select(property => property with { Category = parts[0] + " certificate" }));
+            {
+                var category = CertificateCategory(parts[0]);
+                result.AddRange(properties.Select(property => property with { Category = category }));
+            }
         return result;
     }
 
@@ -275,11 +281,11 @@ public static class Insights
             cancellation.ThrowIfCancellationRequested();
             string Text(string name) => reader[name].ToString()!;
             var properties = new List<ObservationProperty>();
-            properties.Add(new("Endpoint evidence", "Collector computer", Text("computer_name"),
+            properties.Add(new("Endpoint Evidence", "Collector Computer", Text("computer_name"),
                 "Computer running the collector or importing this telemetry."));
             foreach (var name in new[] { "provider", "kind", "result", "pid", "peer", "port", "protocol",
                 "cipher", "certificate_id", "run_id", "id" })
-                properties.Add(new("Endpoint evidence", Label(name), Text(name)));
+                properties.Add(new("Endpoint Evidence", Label(name), Text(name)));
 
             // Keep recorded event fields available when provider metadata cannot be decoded.
             try
@@ -298,19 +304,19 @@ public static class Insights
                             {
                                 if (properties.Count >= MaximumEventProperties)
                                     break;
-                                properties.Add(new("Windows event", element.Attribute("Name")?.Value ??
+                                properties.Add(new("Windows Event", element.Attribute("Name")?.Value ??
                                     element.Name.LocalName, element.Value));
                             }
                         }
                         catch (System.Xml.XmlException) { }
                     }
                     else
-                        properties.Add(new("Provider metadata", Label(item.Name), item.Value.ToString()));
+                        properties.Add(new("Provider Metadata", Label(item.Name), item.Value.ToString()));
                 }
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException)
             {
-                properties.Insert(1, new("Endpoint evidence", "Provider metadata",
+                properties.Insert(1, new("Endpoint Evidence", "Provider Metadata",
                     "Recorded endpoint metadata could not be read"));
             }
             results.Add(new(Text("id"), Convert.ToInt64(reader["timestamp_us"]), Text("provider"), Text("kind"),
@@ -324,9 +330,9 @@ public static class Insights
     internal static string Label(string value) => value switch
     {
         "not_after_us" => "Expires",
-        "not_before_us" => "Valid from",
-        "first_us" => "First observed",
-        "last_us" => "Last observed",
+        "not_before_us" => "Valid From",
+        "first_us" => "First Observed",
+        "last_us" => "Last Observed",
         _ => string.Join(' ', value.Split('_').Select(word => word switch
         {
             "pid" => "PID",

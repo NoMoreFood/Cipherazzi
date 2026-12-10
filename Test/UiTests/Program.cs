@@ -120,7 +120,7 @@ internal static class Program
                 var refresh = controls.OfType<Button>().Single(c => c.Text == "&Refresh");
                 var search = controls.OfType<TextBox>().Single(c => c.PlaceholderText.Length != 0);
                 var details = controls.OfType<PropertyInspector>().Single(c =>
-                    c.AccessibleName == "Selected observation details");
+                    c.AccessibleName == "Selected Observation Details");
                 await Until(() => grid.RowCount == 250 && refresh.Enabled);
                 window.ClientSize = new Size(1000, 650);
                 window.PerformLayout();
@@ -162,12 +162,12 @@ internal static class Program
                     command.Parameters.AddWithValue("@index", grid.CurrentRow.Index);
                     expectedComputer = command.ExecuteScalar()?.ToString() ?? "";
                 }
-                Require(identityProperties[("Processes", "Client owner")].GetValue(details.Grid.SelectedObject)?
-                    .ToString() == "LAB\\ui-Δuser" && identityProperties[("Connection", "Collector computer")]
+                Require(identityProperties[("Processes", "Client Owner")].GetValue(details.Grid.SelectedObject)?
+                    .ToString() == "LAB\\ui-Δuser" && identityProperties[("Connection", "Collector Computer")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == expectedComputer,
                     $"Process account or computer details were not displayed: owner=" +
-                    $"{identityProperties[("Processes", "Client owner")].GetValue(details.Grid.SelectedObject)}, " +
-                    $"computer={identityProperties[("Connection", "Collector computer")]
+                    $"{identityProperties[("Processes", "Client Owner")].GetValue(details.Grid.SelectedObject)}, " +
+                    $"computer={identityProperties[("Connection", "Collector Computer")]
                         .GetValue(details.Grid.SelectedObject)}, " +
                     $"expected computer={expectedComputer}.");
                 Require(grid.CurrentRow!.Cells["GroupClass"].Value?.ToString() == "Hybrid post-quantum" &&
@@ -176,14 +176,14 @@ internal static class Program
                     "PQC classification and stage columns were not populated.");
                 Require(grid.CurrentRow.Cells["Transport"].Value?.ToString() == "QUIC" &&
                     grid.CurrentRow.Cells["Confirmation"].Value?.ToString() == "Endpoint confirmed completion" &&
-                    identityProperties[("Endpoint evidence 1", "Peer handshake signature")]
+                    identityProperties[("Endpoint Evidence 1", "Peer Handshake Signature")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "mldsa44" &&
-                    identityProperties[("Endpoint evidence 1", "Local handshake signature")]
+                    identityProperties[("Endpoint Evidence 1", "Local Handshake Signature")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "mldsa65",
                     "QUIC transport or endpoint authentication evidence was not displayed.");
-                Require(identityProperties[("Negotiation 01 · ClientHello", "Key shares")]
+                Require(identityProperties[("Negotiation 01 · ClientHello", "Key Shares")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "0x001D (32 bytes)" &&
-                    identityProperties[("Negotiation 03 · ClientHello", "Key shares")]
+                    identityProperties[("Negotiation 03 · ClientHello", "Key Shares")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "0x11EC (1216 bytes)",
                     "The inspector did not preserve distinct key shares across the retry.");
                 var firstVisible = grid.Rows[5].Cells["Sni"].Value!.ToString();
@@ -204,17 +204,17 @@ internal static class Program
                 while (root?.Parent is { } parent)
                     root = parent;
                 var propertyMenu = details.Grid.ContextMenuStrip!;
-                propertyMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "&Expand all").PerformClick();
+                propertyMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "&Expand All").PerformClick();
                 Require(root!.GridItems.Cast<GridItem>().Where(item => item.GridItemType == GridItemType.Category)
                     .All(item => item.Expanded), "Expand all left evidence categories collapsed.");
-                propertyMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "&Collapse all").PerformClick();
+                propertyMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "&Collapse All").PerformClick();
                 Require(root.GridItems.Cast<GridItem>().Where(item => item.GridItemType == GridItemType.Category)
                     .All(item => !item.Expanded), "Collapse all left evidence categories expanded.");
                 var stageCategory = root!.GridItems.Cast<GridItem>().Single(item =>
                     item.Label == "Negotiation 01 · ClientHello");
                 stageCategory.Expanded = true;
                 details.Grid.SelectedGridItem = stageCategory.GridItems.Cast<GridItem>().Single(item =>
-                    item.Label == "Key shares");
+                    item.Label == "Key Shares");
                 using (var update = new SqliteConnection($"Data Source={path}"))
                 {
                     update.Open();
@@ -231,7 +231,7 @@ internal static class Program
                 }
                 await Publish();
                 await Until(() => grid.CurrentRow?.Cells["NegotiationTruncated"].Value?.ToString() == "Yes");
-                Require(details.Grid.SelectedGridItem?.Label == "Key shares" &&
+                Require(details.Grid.SelectedGridItem?.Label == "Key Shares" &&
                     details.Grid.SelectedGridItem.Parent?.Label == "Negotiation 01 · ClientHello",
                     "Refreshing evidence moved the property selection to a different negotiation stage.");
                 Save(window, Path.Combine(output, "pqc-evidence.png"));
@@ -282,18 +282,18 @@ internal static class Program
                         automation.Stop();
                         var children = Descendants(dialog).ToList();
                         children.OfType<ComboBox>().Single().SelectedItem = apply ? "Dark" : "Light";
-                        children.OfType<CheckBox>().Single(control => control.Text == "&Save as user defaults")
+                        children.OfType<CheckBox>().Single(control => control.Text == "&Save as User Defaults")
                             .Checked = false;
-                        children.OfType<NumericUpDown>().Single(c => c.AccessibleName == "Rows per page").Value = 150;
+                        children.OfType<NumericUpDown>().Single(c => c.AccessibleName == "Rows per Page").Value = 150;
                         var columns = children.OfType<CheckedListBox>().Single();
                         columns.SetItemChecked(settings.Columns.FindIndex(column => column.Name == "Time"), false);
                         if (apply)
                         {
                             // Applying a filtered column list must preserve edits to fields outside the search results.
-                            children.OfType<TextBox>().Single(control => control.AccessibleName == "Find columns")
+                            children.OfType<TextBox>().Single(control => control.AccessibleName == "Find Columns")
                                 .Text = "truncated";
                             var index = Enumerable.Range(0, columns.Items.Count).Single(index =>
-                                columns.Items[index].ToString()!.StartsWith("Stage history truncated"));
+                                columns.Items[index].ToString()!.StartsWith("Stage History Truncated"));
                             columns.SetItemChecked(index, true);
                         }
                         Save(dialog, Path.Combine(output, apply ? "settings.png" : "settings-dark.png"));
@@ -316,17 +316,17 @@ internal static class Program
                 root = details.Grid.SelectedGridItem;
                 while (root?.Parent is { } parent)
                     root = parent;
-                var pqcCategory = root!.GridItems.Cast<GridItem>().Single(item => item.Label == "PQC evidence");
+                var pqcCategory = root!.GridItems.Cast<GridItem>().Single(item => item.Label == "PQC Evidence");
                 pqcCategory.Expanded = true;
                 details.Grid.SelectedGridItem = pqcCategory.GridItems.Cast<GridItem>().Single(item =>
-                    item.Label == "Group components");
+                    item.Label == "Group Components");
                 Save(window, Path.Combine(output, "pqc-dark.png"));
 
                 // Recover an empty search through the visible action and resume the normal investigation.
                 search.Text = "no-match-empty-action-check";
                 await Until(() => grid.RowCount == 0 && refresh.Enabled && Descendants(grid).OfType<Label>()
-                    .Any(label => label.Visible && label.Text == "No matching connections"));
-                Descendants(grid).OfType<Button>().Single(button => button.Visible && button.Text == "Clear filters")
+                    .Any(label => label.Visible && label.Text == "No Matching Connections"));
+                Descendants(grid).OfType<Button>().Single(button => button.Visible && button.Text == "Clear Filters")
                     .PerformClick();
                 await Until(() => grid.RowCount == 150 && refresh.Enabled);
                 var configPath = Path.Combine(output, "defaults.config");
@@ -343,10 +343,10 @@ internal static class Program
                     propertyRoot = parent;
                 var categories = propertyRoot?.GridItems.Cast<GridItem>().Where(item =>
                     item.GridItemType == GridItemType.Category).Select(item => item.Label).ToArray() ?? [];
-                Require(categories.Contains("Server selection"),
+                Require(categories.Contains("Server Selection"),
                     $"The inspector has no categories (sort={details.Grid.PropertySort}).");
                 var tabs = controls.OfType<TabControl>().Single(tabControl =>
-                    tabControl.AccessibleName == "Workspace views");
+                    tabControl.AccessibleName == "Workspace Views");
                 for (var index = 1; index <= 3; ++index)
                 {
                     tabs.SelectedIndex = index;
@@ -357,7 +357,7 @@ internal static class Program
                     if (index == 2)
                     {
                         Descendants(tabs.TabPages[index]).OfType<ComboBox>()
-                            .Single(control => control.AccessibleName == "Analytics grouping")
+                            .Single(control => control.AccessibleName == "Analytics Grouping")
                             .SelectedItem = "Transport";
                         var table = Descendants(tabs.TabPages[index]).OfType<DataGridView>().Single();
                         await Until(() => table.RowCount > 0 && table.Rows.Cast<DataGridViewRow>().Sum(row =>
@@ -439,7 +439,7 @@ internal static class Program
                 closingWindow.FormClosed += (_, _) => closed = true;
                 closingWindow.Show(window);
                 Descendants(closingWindow).OfType<TabControl>().Single(tabControl =>
-                    tabControl.AccessibleName == "Workspace views").SelectedIndex = 2;
+                    tabControl.AccessibleName == "Workspace Views").SelectedIndex = 2;
                 await Task.Delay(25);
                 closingWindow.Close();
                 await Until(() => closed);
