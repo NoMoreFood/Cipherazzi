@@ -40,6 +40,22 @@ internal sealed class HttpSpyView : InvestigationView
     private TextBox? findTarget;
     private readonly PageNavigator<PageCursor> pages = new(PageCursor.Newest);
     private List<HttpExchangeRow> rows = [];
+    private sealed record MessageBodies(HttpMessageText.DecodedBody Request, HttpMessageText.DecodedBody Response,
+        HttpBodyFile? RequestFile, HttpBodyFile? ResponseFile)
+    {
+        public static MessageBodies Prepare(HttpExchangeDetail detail)
+        {
+            var row = detail.Row;
+            var request = HttpMessageText.Prepare(detail.RequestHeaders, detail.RequestBody);
+            var response = HttpMessageText.Prepare(detail.ResponseHeaders, detail.ResponseBody);
+            return new(request, response, row.State == "encrypted" ? null :
+                HttpMessageText.BodyFile(detail.RequestHeaders, request, row.RequestBytes, row.Target),
+                row.State == "encrypted" || row.Status is null ? null :
+                HttpMessageText.BodyFile(detail.ResponseHeaders, response, row.ResponseBytes, row.Target));
+        }
+    }
+
+    private MessageBodies? bodies;
     private HttpExchangeDetail? detail;
     private HttpBodyFile? requestFile, responseFile;
     private string summaryText = "", notice = "";
@@ -344,6 +360,7 @@ internal sealed class HttpSpyView : InvestigationView
     private void Clear(string message)
     {
         detail = null;
+        bodies = null;
         metadata.Text = "";
         hints.SetToolTip(metadata, "");
         request.WordWrap = true;
@@ -476,21 +493,24 @@ internal sealed class HttpSpyView : InvestigationView
     {
         var view = (HttpPayloadView)Math.Max(0, payload.SelectedIndex);
         var row = loaded.Row;
-        var texts = await Task.Run(() => Describe(loaded, view), token);
-        (HttpBodyFile? Request, HttpBodyFile? Response) files = row.State == "encrypted" ? (null, null) :
-            await Task.Run(() => (HttpMessageText.BodyFile(loaded.RequestHeaders, loaded.RequestBody,
-                row.RequestBytes, row.Target), row.Status is null ? null : HttpMessageText.BodyFile(
-                loaded.ResponseHeaders, loaded.ResponseBody, row.ResponseBytes, row.Target)), token);
+        var cached = ReferenceEquals(detail, loaded) ? bodies : null;
+        var (decoded, texts) = await Task.Run(() =>
+        {
+            var prepared = cached ?? MessageBodies.Prepare(loaded);
+            token.ThrowIfCancellationRequested();
+            return (prepared, Describe(loaded, view, prepared));
+        }, token);
         if (token.IsCancellationRequested || IsDisposed)
             return;
         detail = loaded;
+        bodies = decoded;
         metadata.Text = $"Client: {row.Client}" + (row.Process.Length > 0 ? $" ({row.Process})" : "") +
             $" → Server: {row.Server} · " +
             $"Flow #{row.FlowId} (Seq {row.Sequence}) · Send: {row.SendMs:N1} ms | " +
             $"Wait (TTFB): {row.WaitMs:N1} ms | Receive: {row.ReceiveMs:N1} ms";
         hints.SetToolTip(metadata, metadata.Text + (row.ClientPath.Length > 0 ? "\r\n" + row.ClientPath : "") +
             (row.Account.Length > 0 ? "\r\nAccount: " + row.Account : ""));
-        ShowBodyActions(files.Request, files.Response);
+        ShowBodyActions(decoded.RequestFile, decoded.ResponseFile);
         if (summaryText.Length > 0)
             UpdateStatus();
         request.WordWrap = false;
@@ -501,16 +521,17 @@ internal sealed class HttpSpyView : InvestigationView
         connection.Visible = connection.Enabled;
     }
 
-    private static (string Request, string Response) Describe(HttpExchangeDetail value, HttpPayloadView view)
+    private static (string Request, string Response) Describe(HttpExchangeDetail value, HttpPayloadView view,
+        MessageBodies bodies)
     {
         var row = value.Row;
         if (row.State == "encrypted")
             return ($"This {row.Transport} connection to {(row.Host.Length > 0 ? row.Host : row.Server)} was not " +
                 $"decoded.\r\n\r\n{value.Row.Note}\r\n\r\nClient {row.Client}\r\nServer {row.Server}", "");
         var requestText = HttpMessageText.Render($"{row.Method} {row.Target} {row.Version}",
-            value.RequestHeaders, value.RequestBody, row.RequestBytes, view);
+            value.RequestHeaders, bodies.Request, row.RequestBytes, view);
         var responseText = row.Status is null ? "(no response was observed)" : HttpMessageText.Render(
-            $"{row.Version} {row.Status} {value.Reason}".TrimEnd(), value.ResponseHeaders, value.ResponseBody,
+            $"{row.Version} {row.Status} {value.Reason}".TrimEnd(), value.ResponseHeaders, bodies.Response,
             row.ResponseBytes, view);
         var note = row.Note.Length > 0 ? $"\r\n\r\n[{row.Note}]" : "";
         return (requestText, responseText + note);

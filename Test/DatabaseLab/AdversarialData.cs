@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text.Json;
 using Cipherazzi.Data;
 using Microsoft.Data.Sqlite;
@@ -116,7 +117,7 @@ internal static class AdversarialData
             throw new InvalidOperationException("A damaged row hid its neighbor or lost the evidence warning.");
         results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });
         VerifyHttpSpy(source);
-        results.Add(new { http_store_identity = "passed" });
+        results.Add(new { http_store_identity = "passed", decoded_body_reuse = "passed" });
         File.WriteAllText(Path.Combine(directory, "results.json"), JsonSerializer.Serialize(new
         { result = "passed", scenarios = results }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("Timestamp, damaged metadata, and HTTP Spy recovery checks passed.");
@@ -172,5 +173,18 @@ internal static class AdversarialData
         RequireMatch();
         Execute("UPDATE store SET journal_id='different-journal'");
         RequireMismatch();
+
+        const string headers = "Content-Type: application/octet-stream\r\nContent-Encoding: gzip\r\n";
+        byte[] binary = new byte[1024];
+        using var compressed = new MemoryStream();
+        using (var gzip = new GZipStream(compressed, CompressionMode.Compress, leaveOpen: true))
+            gzip.Write(binary);
+        var body = HttpMessageText.Prepare(headers, compressed.ToArray());
+        var total = compressed.Length + 5;
+        var file = HttpMessageText.BodyFile(headers, body, total, "/payload");
+        var rendered = HttpMessageText.Render("HTTP/1.1 200 OK", headers, body, total, HttpPayloadView.Hex);
+        if (file is not { Partial: true } || !ReferenceEquals(file.Bytes, body.Bytes) ||
+            !body.Bytes.SequenceEqual(binary) || !rendered.Contains("5 more body bytes"))
+            throw new InvalidOperationException("Decoded HTTP body or captured length changed between views.");
     }
 }

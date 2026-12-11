@@ -546,12 +546,22 @@ public static class HttpMessageText
         contentType.Contains("javascript") || contentType.Contains("x-www-form-urlencoded") ||
         contentType.Contains("html") || LooksLikeText(decoded));
 
-    // The decoded body of a message when it is binary, such as a picture or a download; null for text and no body.
-    public static HttpBodyFile? BodyFile(string headers, byte[] body, long totalBytes, string target)
+    // Keep the wire length separate so partial-capture notices remain correct after decompression.
+    public sealed record DecodedBody(byte[] Bytes, int CapturedLength, string Note);
+
+    public static DecodedBody Prepare(string headers, byte[] body)
     {
-        if (body.Length == 0)
-            return null;
-        var decoded = Decode(body, Header(headers, "Content-Encoding"), out var note);
+        var note = "";
+        var bytes = body.Length == 0 ? body : Decode(body, Header(headers, "Content-Encoding"), out note);
+        return new(bytes, body.Length, note);
+    }
+
+    public static HttpBodyFile? BodyFile(string headers, byte[] body, long totalBytes, string target) =>
+        BodyFile(headers, Prepare(headers, body), totalBytes, target);
+
+    public static HttpBodyFile? BodyFile(string headers, DecodedBody body, long totalBytes, string target)
+    {
+        var decoded = body.Bytes;
         var type = Header(headers, "Content-Type").Split(';')[0].Trim().ToLowerInvariant();
         if (decoded.Length == 0 || IsReadable(type, decoded))
             return null;
@@ -569,20 +579,23 @@ public static class HttpMessageText
             '_' : character)).Trim(' ', '.');
         name = name.Length == 0 ? "body" : name[..Math.Min(name.Length, MaximumFileNameLength)];
         return new(decoded, type, picture || type.StartsWith("image/") && !type.Contains("svg"),
-            totalBytes > body.Length || note.Length > 0,
+            totalBytes > body.CapturedLength || body.Note.Length > 0,
             Path.GetExtension(name).Length == 0 ? name + "." + extension : name);
     }
 
     // The Base64, URL, SAML, and JWT views replace the body with what they decode from the whole message.
     public static string Render(string startLine, string headers, byte[] body, long totalBytes,
+        HttpPayloadView view = HttpPayloadView.Automatic) =>
+        Render(startLine, headers, Prepare(headers, body), totalBytes, view);
+
+    public static string Render(string startLine, string headers, DecodedBody body, long totalBytes,
         HttpPayloadView view = HttpPayloadView.Automatic)
     {
         var text = new StringBuilder(startLine).Append("\r\n").Append(headers).Append("\r\n");
         var derived = view is HttpPayloadView.Base64 or HttpPayloadView.UrlEncoded or HttpPayloadView.Saml or
             HttpPayloadView.Jwt;
         var contentType = Header(headers, "Content-Type").ToLowerInvariant();
-        var note = "";
-        var decoded = body.Length == 0 ? body : Decode(body, Header(headers, "Content-Encoding"), out note);
+        var (decoded, capturedLength, note) = body;
         var readable = IsReadable(contentType, decoded);
         var value = "";
         if (readable)
@@ -620,8 +633,8 @@ public static class HttpMessageText
             text.Append("\r\n\r\n").Append(found);
         if (note.Length > 0 && (decoded.Length > 0 || derived))
             text.Append("\r\n\r\n(").Append(note).Append(')');
-        if (totalBytes > body.Length && (body.Length > 0 || derived))
-            text.Append($"\r\n\r\n({totalBytes - body.Length:N0} more body bytes were not kept)");
+        if (totalBytes > capturedLength && (capturedLength > 0 || derived))
+            text.Append($"\r\n\r\n({totalBytes - capturedLength:N0} more body bytes were not kept)");
         return text.ToString();
     }
 
