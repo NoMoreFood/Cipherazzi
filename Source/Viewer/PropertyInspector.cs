@@ -175,6 +175,30 @@ internal sealed class PropertyInspector : UserControl
         grid.HelpVisible = grid.Height >= Font.Height * 13;
     }
 
+    public void ShowObservation(ConnectionRow row, List<ObservationProperty> certificateProperties,
+        string[] certificates)
+    {
+        // Summarize the current observation, which may refresh while certificate metadata loads.
+        var protocol = row.Value("Protocol");
+        var http = protocol == "HTTP";
+        var title = row.Value("Peer") + " · " + (http ? "HTTP — unencrypted" : row.Tls);
+        var findings = row.Value("Findings");
+        var authentication = row.Value("EndpointSignature");
+        if (authentication is "" or "Not observed")
+            authentication = row.Value(protocol == "SSH" ? "Authentication" : "Signature");
+        if (authentication is "" or "Encrypted")
+            authentication = "Not observed";
+        string Evidence(string name) => row.Value(name) is { Length: > 0 } value ? value : "Not observed";
+        var cipher = row.Value("Cipher") is "" or "Not observed" or "—" ? Evidence("Encryption") : row.Value("Cipher");
+        var summary = "Protocol / algorithm findings: " + (findings.Length == 0 ? "None" : findings) +
+            (http ? $"\nHTTP protection: {Evidence("Encryption")}\n{Evidence("Confirmation")}" :
+                $"\nCipher: {cipher} · Keys: {Evidence("Group")} ({Evidence("GroupClass")})" +
+                $"\nHandshake auth: {authentication} · Endpoint: {Evidence("Confirmation")}");
+        if (protocol == "Unknown")
+            title += " · " + row.State;
+        Show(row.Id.ToString(), title, [.. row.Properties, .. certificateProperties], certificates, summary);
+    }
+
     public void Show(string key, string title, List<ObservationProperty> properties, string[]? certificates = null,
         string summary = "")
     {
