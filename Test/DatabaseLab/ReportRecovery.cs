@@ -225,9 +225,17 @@ internal static class ReportRecovery
             failure = null;
             try { ReportExport.Write(source, query, ReportKind.Connections, locked, [], CancellationToken.None); }
             catch (Exception error) { failure = error; }
-            Check("Locked destination preserves its original bytes", failure is IOException or
-                UnauthorizedAccessException &&
-                File.ReadAllText(locked) == "Existing report", new { error = failure?.GetType().Name });
+            if (!OperatingSystem.IsWindows() && failure is null)
+            {
+                // Unix permits atomic replacement while readers retain the original file.
+                using var original = new StreamReader(blocker);
+                Check("Replacement preserves the open reader and publishes a complete file",
+                    original.ReadToEnd() == "Existing report" && File.ReadLines(locked).Count() > 1000, new { });
+            }
+            else
+                Check("Locked destination preserves its original bytes", failure is IOException or
+                    UnauthorizedAccessException && File.ReadAllText(locked) == "Existing report",
+                    new { error = failure?.GetType().Name });
         }
         var shortFile = Path.Combine(output, "short.csv");
         File.WriteAllText(shortFile, "old");
