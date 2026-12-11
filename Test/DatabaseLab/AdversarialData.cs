@@ -108,15 +108,69 @@ internal static class AdversarialData
                 !snapshot.Breakdown.Any(row => row.Name == "Not observed" && row.Count == 1))
                 throw new InvalidOperationException("Damaged metadata changed the analytics denominator or evidence.");
         }
-        results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });
         var page = Database.Read(source, new Query("", "", false, PageCursor.Newest), default);
         var damaged = page.Rows.MinBy(row => row.Id)!;
         if (page.Rows.Count != 2 || !damaged.Value("Findings").Contains("could not be read") ||
             damaged.Properties.All(property => property.Name != "Read status") ||
             page.Rows.MaxBy(row => row.Id)!.Value("GroupClass") != "Classical")
             throw new InvalidOperationException("A damaged row hid its neighbor or lost the evidence warning.");
+        results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });
+        VerifyHttpSpy(source);
+        results.Add(new { http_store_identity = "passed" });
         File.WriteAllText(Path.Combine(directory, "results.json"), JsonSerializer.Serialize(new
         { result = "passed", scenarios = results }, new JsonSerializerOptions { WriteIndented = true }));
-        Console.WriteLine("Corrupt timestamps, bounded timelines, and damaged metadata recovery passed.");
+        Console.WriteLine("Timestamp, damaged metadata, and HTTP Spy recovery checks passed.");
+    }
+
+    private static void VerifyHttpSpy(DatabaseSource source)
+    {
+        using var journal = source.OpenValidated(default);
+        using var run = journal.CreateCommand();
+        run.CommandText = "SELECT id FROM capture_sessions LIMIT 1";
+        var path = HttpSpyStore.StorePath(source);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var store = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = path, Pooling = false }.ToString());
+        store.Open();
+        using var command = store.CreateCommand();
+        command.Parameters.AddWithValue("@run", (string)run.ExecuteScalar()!);
+        command.Parameters.AddWithValue("@identity", Database.ReadStamp(source, default).Identity);
+        void Execute(string sql)
+        {
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+        void RequireMatch()
+        {
+            if (HttpSpyStore.ReadStamp(source, default) != ("store", 7L))
+                throw new InvalidOperationException("Could not read a matching HTTP Spy store.");
+        }
+        void RequireMismatch()
+        {
+            using var output = new MemoryStream();
+            try { HttpSpyStore.WriteHar(source, "", output, default); }
+            catch (HttpSpyUnavailableException) when (output.Length == 0) { return; }
+            throw new InvalidOperationException("Exported data from an unrelated HTTP Spy store.");
+        }
+        Execute($"""
+            PRAGMA application_id={HttpSpyStore.ApplicationId};
+            PRAGMA user_version=1;
+            CREATE TABLE store(id INTEGER, database_id TEXT, revision INTEGER);
+            INSERT INTO store VALUES(1,'store',7);
+            CREATE TABLE sessions(run_id TEXT);
+            INSERT INTO sessions VALUES(@run);
+            CREATE TABLE exchanges(run_id TEXT);
+            INSERT INTO exchanges VALUES(@run);
+            """);
+        RequireMatch();
+        Execute("PRAGMA user_version=2; INSERT INTO exchanges VALUES('foreign-run')");
+        RequireMismatch();
+        Execute("DELETE FROM exchanges WHERE run_id='foreign-run'");
+        RequireMatch();
+        Execute("ALTER TABLE store ADD COLUMN journal_id TEXT; UPDATE store SET journal_id=@identity; " +
+            "PRAGMA user_version=3");
+        RequireMatch();
+        Execute("UPDATE store SET journal_id='different-journal'");
+        RequireMismatch();
     }
 }

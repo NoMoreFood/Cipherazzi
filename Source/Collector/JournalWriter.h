@@ -41,6 +41,7 @@ public:
 
 private:
     friend class EndpointCorrelation;
+    friend class HttpSpyStore;
     friend struct Tests::JournalAccess;
     CryptoSummary summarize(const Observation& observation);
     void begin(std::stop_token draining);

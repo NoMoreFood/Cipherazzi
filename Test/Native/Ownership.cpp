@@ -198,7 +198,8 @@ void proxyOwnershipCoverage()
     const auto folder = std::filesystem::temp_directory_path() / ("Cipherazzi-proxy-owners-" + std::to_string(nowUs()));
     const auto path = folder / "capture.db";
     {
-        HttpSpyStore store(path, "owners", "test", 0, 0, {});
+        JournalWriter journal(":memory:", counters, "owners", "test", {});
+        HttpSpyStore store(path, journal, "test", 0, 0, {});
         HttpExchange exchange;
         exchange.flowId = 1;
         exchange.startedUs = nowUs();

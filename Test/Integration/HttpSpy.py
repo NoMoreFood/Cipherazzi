@@ -332,16 +332,21 @@ def main():
 
     # Upgrade an existing message store without losing its earlier captures.
     upgraded = output / 'HttpSpy' / 'upgrade.db'
+    with sqlite3.connect(output / 'secrets.db') as source, sqlite3.connect(output / 'upgrade.db') as target:
+        source.backup(target)
+        journal_id = source.execute('SELECT database_id FROM metadata').fetchone()[0]
     with sqlite3.connect(output / 'HttpSpy' / 'secrets.db') as source, sqlite3.connect(upgraded) as target:
         source.backup(target)
     with sqlite3.connect(upgraded) as connection:
         previous = connection.execute('SELECT count(*) FROM exchanges').fetchone()[0]
         connection.execute('ALTER TABLE exchanges DROP COLUMN flow_started_us')
         connection.execute('ALTER TABLE exchanges DROP COLUMN connection_client_port')
+        connection.execute('ALTER TABLE store DROP COLUMN journal_id')
         connection.execute('PRAGMA user_version=1')
     run(args.collector, output, 'upgrade.db', capture, keylog)
     with sqlite3.connect(upgraded) as connection:
-        assert connection.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert connection.execute('PRAGMA user_version').fetchone()[0] == 3
+        assert connection.execute('SELECT journal_id FROM store').fetchone()[0] == journal_id
         assert connection.execute('SELECT count(*) FROM exchanges').fetchone()[0] == 2 * previous
         assert connection.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 

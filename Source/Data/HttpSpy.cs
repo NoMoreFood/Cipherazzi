@@ -58,6 +58,7 @@ public static class HttpSpyStore
 {
     public const long ApplicationId = 0x48545050;
     private const int MinimumFlowMetadataVersion = 2;
+    private const int JournalIdentityVersion = 3;
     private const int SqliteCantOpen = 14;
     private const int MaximumSearchTerms = 8;
     private const int MinimumPageSize = 10;
@@ -104,6 +105,7 @@ public static class HttpSpyStore
             check.CommandText = "PRAGMA application_id";
             if (Convert.ToInt64(check.ExecuteScalar()) != ApplicationId)
                 throw new HttpSpyUnavailableException("The HTTP Spy store was not created by the collector.");
+            ValidateJournal(source, connection, cancellation);
             return connection;
         }
         catch (Exception error)
@@ -115,6 +117,38 @@ public static class HttpSpyStore
                     "traffic that only Administrators can read, and exists only after a collector run with " +
                     "--httpspy. Start the viewer as an administrator. " + error.Message, denied: true);
             throw;
+        }
+    }
+
+    private static void ValidateJournal(DatabaseSource source, SqliteConnection store, CancellationToken cancellation)
+    {
+        using var journal = source.OpenValidated(cancellation);
+        using var check = store.CreateCommand();
+        check.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(check.ExecuteScalar());
+        if (version is < 1 or > JournalIdentityVersion)
+            throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
+        if (version == JournalIdentityVersion)
+        {
+            check.CommandText = "SELECT journal_id FROM store WHERE id=1";
+            var identity = Database.ReadStamp(source, journal, null, cancellation).Identity;
+            if (identity.Length == 0 || check.ExecuteScalar() as string != identity)
+                throw new HttpSpyUnavailableException("The HTTP Spy store belongs to another journal.");
+            return;
+        }
+
+        // Legacy stores predate journal IDs. Match every run before allowing a read or an export.
+        check.CommandText = "SELECT run_id FROM sessions UNION SELECT run_id FROM exchanges";
+        using var runs = check.ExecuteReader();
+        using var lookup = journal.CreateCommand();
+        lookup.CommandText = "SELECT 1 FROM capture_sessions WHERE id=@run";
+        DatabaseSource.AddParameter(lookup, "@run", "");
+        while (runs.Read())
+        {
+            cancellation.ThrowIfCancellationRequested();
+            lookup.Parameters[0].Value = runs.GetString(0);
+            if (lookup.ExecuteScalar() is null)
+                throw new HttpSpyUnavailableException("Cannot verify this legacy HTTP Spy store against the journal.");
         }
     }
 

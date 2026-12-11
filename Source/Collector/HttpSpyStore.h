@@ -8,13 +8,15 @@
 
 namespace Cipherazzi
 {
+class JournalWriter;
+
 // Decoded HTTP messages live in a separate database that only Administrators and SYSTEM can read, because
 // unlike the connection journal they hold request content, cookies, and response bodies.
 class HttpSpyStore
 {
 public:
-    HttpSpyStore(const std::filesystem::path& path, std::string runId, std::string source, int days, uint64_t bytes,
-        HttpSpyStatistics statistics);
+    HttpSpyStore(const std::filesystem::path& path, const JournalWriter& journal, std::string source, int days,
+        uint64_t bytes, HttpSpyStatistics statistics);
     ~HttpSpyStore();
     HttpSpyStore(const HttpSpyStore&) = delete;
     HttpSpyStore& operator=(const HttpSpyStore&) = delete;

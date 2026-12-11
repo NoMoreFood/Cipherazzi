@@ -141,7 +141,7 @@ Storage::Storage(const std::filesystem::path& path, Counters& counters, std::str
     {
         pending_.reserve(StorageQueueLimit);
         if (!httpSpy.path.empty())
-            httpStore_ = std::make_unique<HttpSpyStore>(httpSpy.path, journal_->runId(), std::move(source),
+            httpStore_ = std::make_unique<HttpSpyStore>(httpSpy.path, *journal_, std::move(source),
                 httpSpy.days, httpSpy.bytes, std::move(httpSpy.statistics));
         thread_ = std::thread([this, enricher = std::move(enricher), refineProcesses,
             ownerChanges = std::move(ownerChanges)]() mutable

@@ -151,6 +151,8 @@ Set `SSLKEYLOGFILE` in the target application's environment before launching it,
 | `--httpspy-retention-days <n>` | Default seven days; range 0–36,500. Zero disables age cleanup. |
 | `--httpspy-retention-mb <n>` | Default 1024 MiB live-page target; range 0–1,048,576. Zero disables size cleanup. |
 
+Keep the journal and its matching `HttpSpy` file together when moving a capture. The Collector and Viewer check the journal identity before opening recorded messages. For older stores, every recorded run must still exist in the journal. If verification fails, restore the matching pair or use a new journal path. Replaying an old capture starts the age limit at import time. The size limit still applies.
+
 These options require `--httpspy`. Host, process, and port filters apply only to live interception without a key log. HTTP Spy cannot run in endpoint-only mode. See [security and data access](#security-and-data-access) for store permissions, sensitive data, and temporary certificate cleanup.
 
 ## Automatic local retention
