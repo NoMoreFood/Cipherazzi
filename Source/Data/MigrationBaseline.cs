@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json;
 
 namespace Cipherazzi.Data;
@@ -21,9 +22,9 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
     private const int MaximumCountEntries = 256;
     private const int MaximumCountKeyLength = 512;
     private const long MaximumRowTimeUs = 253402300799999000;
-    private const double PqKeyDecreaseThresholdPercent = 5.0;
-    private const double UnknownAuthIncreaseThresholdPercent = 10.0;
-    private const double FailureIncreaseThresholdPercent = 5.0;
+    private const int PqKeyDecreaseThresholdPercent = 5;
+    private const int UnknownAuthIncreaseThresholdPercent = 10;
+    private const int FailureIncreaseThresholdPercent = 5;
 
     public static MigrationBaseline Capture(PqcSnapshot snapshot, int windowMinutes) =>
         new(CurrentSchemaVersion, DateTimeOffset.UtcNow, snapshot.DatabaseId, snapshot.ScopeKey,
@@ -122,10 +123,10 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
                     FailureIncreaseThresholdPercent, false)
             })
             {
-                var firstPercent = first * 100.0 / baseline.Total;
-                var lastPercent = last * 100.0 / row.Total;
-                if ((decrease ? firstPercent - lastPercent : lastPercent - firstPercent) >= threshold)
-                    Add(label, firstPercent, lastPercent);
+                // Compare exact ratios even at the threshold and with 64-bit observation counts.
+                var difference = (BigInteger)last * baseline.Total - (BigInteger)first * row.Total;
+                if ((decrease ? -difference : difference) * 100 >= (BigInteger)threshold * baseline.Total * row.Total)
+                    Add(label, first * 100.0 / baseline.Total, last * 100.0 / row.Total);
             }
         }
         foreach (var row in before.Values)

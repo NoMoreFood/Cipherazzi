@@ -72,6 +72,15 @@ internal static class MigrationFeatures
         Check(excluded.Policies.Single().Applicable == 0 &&
             excluded.Rows.Sum(row => row.Count("Process attribution", "Attributed")) == snapshot.Total,
             "Process-side scope and host attribution are evaluated correctly");
+        PqcSnapshot FailureSample(long count, long total = 60) => snapshot with
+        {
+            Rows = [new ReadinessRow { Key = "threshold", Total = total, Counts = { ["Completion: Failed"] = count } }]
+        };
+        var thresholds = MigrationBaseline.Capture(FailureSample(4), 0);
+        Check(thresholds.Compare(FailureSample(7), 0, 1).Count == 1 &&
+            thresholds.Compare(FailureSample(6), 0, 1).Count == 0 &&
+            thresholds.Compare(FailureSample(14, 120), 0, 1).Count == 1,
+            "An exact five-point increase is included with equal or different sample sizes");
         var baseline = MigrationBaseline.Capture(snapshot, 0);
         baseline.Save(Path.Combine(output, "baseline.json"));
         var loaded = MigrationBaseline.Load(Path.Combine(output, "baseline.json"));
