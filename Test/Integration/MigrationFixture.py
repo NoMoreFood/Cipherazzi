@@ -1,6 +1,7 @@
 import argparse
 import copy
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -12,7 +13,19 @@ PROFILE_FIELDS = ["transport", "selected_group_id", "group_class", "group_standa
                   "endpoint_confirmations"]
 
 
+def verify_profile_fields():
+    source = Path(__file__).resolve().parents[2] / "Source"
+    for path, pattern in [
+        (source / "Collector/Crypto.h", r"\bProfileFields\[\]\s*\{([^}]*)\}"),
+        (source / "Data/PqcInsights.cs", r"\bProfileFields\s*=\s*\[([^\]]*)\]"),
+    ]:
+        match = re.search(pattern, path.read_text(encoding="utf-8"))
+        if not match or re.findall(r'"(\w+)"', match[1]) != PROFILE_FIELDS:
+            raise ValueError(f"{path} and the fixture disagree on crypto_profile field order")
+
+
 def main():
+    verify_profile_fields()
     parser = argparse.ArgumentParser()
     parser.add_argument("source")
     parser.add_argument("destination")

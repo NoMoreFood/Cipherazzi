@@ -3,6 +3,7 @@
 #include "Model.h"
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <unordered_map>
 #include "Json.h"
@@ -23,6 +24,9 @@ struct IndexedEvidence
 inline constexpr std::string_view ProfileFields[]{"transport", "selected_group_id", "group_class",
     "group_standardization", "classification_rule_version", "selected_psk_index", "handshake_signature",
     "client_handshake_signature", "negotiation_history_truncated", "evidence_source", "endpoint_confirmations"};
+
+// The upsert and readiness projections preserve the last element separately.
+static_assert(ProfileFields[std::size(ProfileFields) - 1] == "endpoint_confirmations");
 
 IndexedEvidence indexEvidence(const Json& document);
 

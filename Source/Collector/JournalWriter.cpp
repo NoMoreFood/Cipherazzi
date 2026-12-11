@@ -250,15 +250,15 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             offered_versions=excluded.offered_versions,offered_ciphers=excluded.offered_ciphers,
             offered_alpn=excluded.offered_alpn,selected_alpn=excluded.selected_alpn,state=excluded.state,
             detail=excluded.detail,ech_offered=excluded.ech_offered,retry_seen=excluded.retry_seen,
-            crypto_json=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
+            crypto_json=CASE WHEN json_type(connections.crypto_profile,'$[#-1]')='array'
                 THEN json_set(excluded.crypto_json,'$.endpoint_confirmations',
                     json_extract(connections.crypto_json,'$.endpoint_confirmations'),
                     '$.handshake_confirmation',connections.handshake_confirmation)
                 ELSE excluded.crypto_json END,
-            crypto_profile=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
-                THEN json_set(excluded.crypto_profile,'$[10]',json_extract(connections.crypto_profile,'$[10]'))
+            crypto_profile=CASE WHEN json_type(connections.crypto_profile,'$[#-1]')='array'
+                THEN json_set(excluded.crypto_profile,'$[#-1]',json_extract(connections.crypto_profile,'$[#-1]'))
                 ELSE excluded.crypto_profile END,
-            handshake_confirmation=CASE WHEN json_type(connections.crypto_profile,'$[10]')='array'
+            handshake_confirmation=CASE WHEN json_type(connections.crypto_profile,'$[#-1]')='array'
                 THEN connections.handshake_confirmation ELSE excluded.handshake_confirmation END,
             transport=excluded.transport,group_class=excluded.group_class,http_host=excluded.http_host,
             http_hosts=excluded.http_hosts,ownership_until_us=excluded.ownership_until_us,loopback=excluded.loopback,

@@ -194,7 +194,7 @@ void endpointIntegration(const std::filesystem::path& output)
             "http_hosts IS NOT (json_type(crypto_json,'$.http_hosts') IS NOT NULL) OR "
             "ownership_until_us IS NOT json_extract(crypto_json,'$.ownership_until_us') OR "
             "loopback IS NOT (json_extract(crypto_json,'$.loopback')=1)").c_str()) == 0 &&
-            scalar(reader.get(), "SELECT count(*) FROM connections WHERE json_array_length(crypto_profile,'$[10]')>0"),
+            scalar(reader.get(), "SELECT count(*) FROM connections WHERE json_array_length(crypto_profile,'$[#-1]')>0"),
             "Indexed evidence columns differ from the stored evidence document");
         require(scalar(reader.get(), "SELECT count(*) FROM endpoint_events WHERE "
             "json_extract(detail_json,'$.assessment') IS NOT NULL") == 11,
