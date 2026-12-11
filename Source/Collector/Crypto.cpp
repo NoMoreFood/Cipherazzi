@@ -683,7 +683,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     data.value("symmetric_key_bits", summary.keyBits ? Json(summary.keyBits) : Json(nullptr));
     data.text("psk_mode", summary.psk);
 
-    // Deduplicate certificate parsing and persistence; retained cache and chain lengths are bounded.
+    // Cache parsing only. The journal decides whether the certificate still needs to be persisted.
     for (const auto [chain, field] : {
         std::pair{&c.serverCertificates, "server_certificates"}, {&c.clientCertificates, "client_certificates"}})
     {
@@ -698,7 +698,6 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
                 auto metadata = certificateMetadata(*bytes);
                 metadata["sha256"] = fingerprint;
                 auto text = metadata.dump(true);
-                sink(fingerprint, text, *bytes);
                 while (!order_.empty() && (certificates_.size() >= 2048 ||
                     certificateBytes_ + text.size() > 16 * 1024 * 1024))
                 {
@@ -708,8 +707,9 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
                 }
                 order_.push_back(fingerprint);
                 certificateBytes_ += text.size();
-                certificates_.emplace(fingerprint, std::move(text));
+                found = certificates_.emplace(fingerprint, std::move(text)).first;
             }
+            sink(fingerprint, found->second, *bytes);
             // Hexadecimal fingerprints need no JSON escaping.
             fingerprints += fingerprints.size() > 1 ? ",\"" : "\"";
             fingerprints += fingerprint;

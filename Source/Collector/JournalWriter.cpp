@@ -71,7 +71,9 @@ void JournalWriter::begin(std::stop_token draining)
         const auto result = sqlite3_exec(database_.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
         if (result == SQLITE_OK)
             return;
-        if (result != SQLITE_BUSY || draining.stop_requested())
+        // Waiting cannot upgrade a stale read snapshot. Never spin on an immediate refusal.
+        if (result != SQLITE_BUSY || draining.stop_requested() ||
+            sqlite3_extended_errcode(database_.get()) == SQLITE_BUSY_SNAPSHOT)
             throw std::runtime_error(sqlite3_errmsg(database_.get()));
     }
 }
@@ -357,7 +359,9 @@ CryptoSummary JournalWriter::summarize(const Observation& observation)
 {
     return catalog_.summarize(observation, [this](const std::string& hash, const std::string& metadata, Bytes der)
     {
-        Sqlite::execute(certificates_, hash, metadata, der);
+        // Other collectors can prune the last link between batches. Only this transaction guarantees presence.
+        if (batchCertificates_.insert(hash).second)
+            Sqlite::execute(certificates_, hash, metadata, der);
     });
 }
 
@@ -592,6 +596,7 @@ void JournalWriter::commit(JournalBatch& batch, std::string_view status, bool fi
 
     // One transaction publishes observations, owner refinements, correlations, health, and their durable cursor.
     begin(draining);
+    batchCertificates_.clear();
     Sqlite::execute(database_.get(), "UPDATE metadata SET revision=revision+1 WHERE id=1");
     const auto changes = sqlite3_total_changes64(database_.get());
     for (const auto& observation : batch.observations)

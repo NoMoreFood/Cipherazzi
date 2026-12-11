@@ -8,6 +8,7 @@
 #include <deque>
 #include <memory>
 #include <stop_token>
+#include <unordered_set>
 
 namespace Cipherazzi
 {
@@ -57,6 +58,7 @@ private:
     std::deque<OwnershipQuery> ownershipQueries_;
     int64_t maximumOwnershipDelayUs_{};
     CryptoCatalog catalog_;
+    std::unordered_set<std::string> batchCertificates_;
     std::unique_ptr<Retention> retention_;
     Counters& counters_;
     std::string runId_;
