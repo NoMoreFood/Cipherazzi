@@ -202,7 +202,8 @@ internal sealed class Journal(string path, string destination,
                 """)
         })
         {
-            if (((int)kinds & (1 << (kind - 1))) == 0 && !(evaluate && kind is KindConnection or KindEndpoint))
+            var emit = ((int)kinds & (1 << (kind - 1))) != 0;
+            if (!emit && !(evaluate && kind is KindConnection or KindEndpoint))
                 continue;
             cancellation.ThrowIfCancellationRequested();
             var computer = kind == KindHealth ? "c.computer_name" : "s.computer_name";
@@ -226,7 +227,13 @@ internal sealed class Journal(string path, string destination,
             while (reader.Read())
             {
                 cancellation.ThrowIfCancellationRequested();
-                var value = Serialize(reader, kind);
+                var position = new Position(reader.GetInt64(0), kind, reader.GetString(1));
+                var timestamp = reader.GetInt64(2);
+                var host = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                // Policy-only consumers need the cursor and identity, but never send the snapshot.
+                var value = emit ? Serialize(reader, position, timestamp, host) :
+                    new PublishedEvent(position, host, timestamp, "", SeverityInformational, "", 0)
+                        { EmitSnapshot = false };
                 if (evaluate && kind is 1 or 2)
                 {
                     // Evaluate the same committed snapshot as the exported metadata before releasing the read.
@@ -239,7 +246,7 @@ internal sealed class Journal(string path, string destination,
                     if (flow is not null)
                         value = value with { Alerts = PolicyAlerts(value, flow) };
                 }
-                events.Add(value with { EmitSnapshot = ((int)kinds & (1 << (kind - 1))) != 0 });
+                events.Add(value);
             }
         }
         events.Sort((left, right) =>
@@ -292,11 +299,9 @@ internal sealed class Journal(string path, string destination,
         Cursor = batch.Next;
     }
 
-    private PublishedEvent Serialize(SqliteDataReader reader, int kind)
+    private PublishedEvent Serialize(SqliteDataReader reader, Position position, long timestamp, string computer)
     {
-        var position = new Position(reader.GetInt64(0), kind, reader.GetString(1));
-        var timestamp = reader.GetInt64(2);
-        var computer = reader.IsDBNull(3) ? "" : reader.GetString(3);
+        var kind = position.Kind;
         var truncated = computer.Length > MaximumComputerLength;
         var payload = new Dictionary<string, object?>();
         for (var index = 4; index < reader.FieldCount; index++)
