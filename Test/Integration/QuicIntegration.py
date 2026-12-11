@@ -12,6 +12,7 @@ from aioquic.quic.connection import QuicConnection
 from aioquic.quic.crypto import CryptoPair
 from aioquic.quic.events import HandshakeCompleted
 from aioquic.quic.packet import encode_quic_retry, pull_quic_header
+from aioquic.tls import Epoch, pull_server_hello
 
 from test_helpers import udp_packet, write_pcap
 
@@ -41,6 +42,9 @@ def transcript(cert, key, version, retry=False, fragmented=False):
                             retry_source_connection_id=retry_id if retry else None)
     for data, _ in first:
         server.receive_datagram(data, ("10.20.0.1", 52000), now=now + 0.003)
+    # Read the endpoint's ServerHello before acknowledgments release its Initial stream buffer.
+    hello = bytes(server._crypto_streams[Epoch.INITIAL].sender._buffer)
+    group, _ = pull_server_hello(Buffer(data=hello)).key_share
     completed = [False, False]
     for step in range(500):
         now += 0.01
@@ -59,7 +63,7 @@ def transcript(cert, key, version, retry=False, fragmented=False):
             if timer is not None and now >= timer:
                 connection.handle_timer(now=now)
     assert all(completed), "Actual QUIC endpoints did not complete the handshake"
-    return records
+    return records, group
 
 
 def grease_server_initial(records, version):
@@ -101,7 +105,7 @@ def main():
         (1, True, False, False), (0x6b3343cf, True, False, False),
         (1, False, True, False), (0x6b3343cf, False, True, False), (1, False, False, True)]
     for index, (version, retry, fragmented, greased) in enumerate(scenarios):
-        packets = transcript(cert, key, version, retry, fragmented)
+        packets, group = transcript(cert, key, version, retry, fragmented)
         if greased:
             packets = grease_server_initial(packets, version)
         if fragmented:
@@ -118,7 +122,7 @@ def main():
             records.append((timestamp, wire))
             encoded.append(wire.hex())
         fixtures.append(dict(version=version, retry=retry, fragmented=fragmented, greased=greased, packets=encoded))
-        cases.append(dict(version=version, retry=retry, fragmented=fragmented, greased=greased, port=port))
+        cases.append(dict(version=version, retry=retry, fragmented=fragmented, greased=greased, port=port, group=group))
     capture = work / "quic.pcap"
     write_pcap(capture, records)
     database = work / "quic.db"
@@ -134,7 +138,10 @@ def main():
         assert crypto["quic_version"] == case["version"] and crypto["quic_retry"] == case["retry"]
         assert row["offered_alpn"] == "h3" and row["selected_alpn"] == ""
         assert crypto["handshake_confirmation"] == "Not confirmed by endpoint"
-        assert crypto["group_class"] == "Classical"
+        expected_classes = {23: "Classical", 24: "Classical", 25: "Classical", 29: "Classical", 30: "Classical",
+                            0x11ec: "Hybrid post-quantum"}
+        assert crypto["selected_group_id"] == case["group"]
+        assert crypto["group_class"] == expected_classes[case["group"]]
         assert len(crypto["negotiation_stages"]) == (3 if case["retry"] else 2)
     health = dict(connection.execute("SELECT malformed,reassembly_limit,flow_limit,queue_lost,"
         "capture_lost,storage_lost FROM capture_sessions").fetchone())

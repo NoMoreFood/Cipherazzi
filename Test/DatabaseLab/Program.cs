@@ -145,6 +145,19 @@ if (args.Contains("--fresh"))
         var target = targets[index];
         var name = "CipherazziCrypto_" + Guid.NewGuid().ToString("N")[..10];
         targets[index] = LabDatabase.CreateServerDatabase(target, name);
+        await Replication.InitializeAsync(targets[index], deadline.Token);
+        var query = new Query("", "", false, PageCursor.Newest);
+        var previous = Database.Read(targets[index], query, deadline.Token);
+        await Replication.InitializeAsync(targets[index], deadline.Token);
+        Require(Database.ReadStamp(targets[index], deadline.Token) == previous.Stamp,
+            "Reinitializing the relay changed the journal's identity.");
+        LabDatabase.DropServerDatabase(targets[index]);
+        targets[index] = LabDatabase.CreateServerDatabase(target, name);
+        await Replication.InitializeAsync(targets[index], deadline.Token);
+        var replacement = Database.ReadIfChanged(targets[index], query, deadline.Token, previous.Stamp,
+            previousPage: previous);
+        Require(replacement is not null && replacement.Stamp.Revision == previous.Stamp.Revision &&
+            replacement.Stamp.Identity != previous.Stamp.Identity, "Live polling missed a replacement database.");
         ConnectionCredentials.Save(Path.Combine(directory, target.Provider + ".credential"), targets[index]);
     }
 }
@@ -192,9 +205,7 @@ string Fingerprint(DatabaseSource source)
     DatabaseSource.AddParameter(command, "@prefix", prefix + "%");
     using var reader = command.ExecuteReader();
     using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    var columns = Enumerable.Range(0, reader.FieldCount)
-        .Where(index => reader.GetName(index) is not "id" and not "change_revision")
-        .OrderBy(index => reader.GetName(index)).ToArray();
+    var columns = LabDatabase.ReplicatedFields(reader, "connections");
     while (reader.Read())
         hash.AppendData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(columns.Select(index =>
             reader.IsDBNull(index) ? null : Convert.ToString(reader[index],

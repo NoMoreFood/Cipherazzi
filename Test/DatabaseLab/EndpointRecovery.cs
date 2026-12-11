@@ -418,8 +418,7 @@ internal static class EndpointRecovery
         if (source.Provider == DatabaseProvider.Sqlite)
         {
             command.Parameters.Clear();
-            var projection = (string)typeof(PqcInsights).GetMethod("CryptoProfile",
-                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.Invoke(null, [])!;
+            var projection = PqcInsights.SqliteCryptoProfile();
             command.CommandText = "EXPLAIN SELECT " + projection + " FROM connections c";
             var functions = new List<string>();
             using (var reader = command.ExecuteReader())

@@ -219,7 +219,7 @@ void stop(SC_HANDLE service)
         throw std::runtime_error("Collector process did not exit; installation was left intact");
 }
 
-void removeImage(const std::filesystem::path& path)
+bool removeImage(const std::filesystem::path& path)
 {
     const auto attributes = GetFileAttributesW(path.c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES)
@@ -230,9 +230,11 @@ void removeImage(const std::filesystem::path& path)
             require(SetFileAttributesW(path.c_str(), attributes & ~FILE_ATTRIBUTE_READONLY),
                 "Remove read-only attribute");
     }
-    if (DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)
-        return;
+    if (DeleteFileW(path.c_str()))
+        return false;
     const auto error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+        return false;
     if (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED)
         require(false, "Remove installed executable");
 
@@ -248,6 +250,23 @@ void removeImage(const std::filesystem::path& path)
         require(false, "Schedule executable cleanup");
     }
     std::cout << "The retired executable will be deleted at the next restart.\n";
+    return true;
+}
+
+void removePackageDirectory(const std::filesystem::path& directory, bool retiredFiles)
+{
+    if (RemoveDirectoryW(directory.c_str()))
+        return;
+    const auto error = GetLastError();
+    if (error == ERROR_DIR_NOT_EMPTY)
+    {
+        // Windows removes only an empty directory after processing the queued file deletions.
+        if (retiredFiles)
+            require(MoveFileExW(directory.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT),
+                "Schedule loopback package directory cleanup");
+        return;
+    }
+    require(error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND, "Remove loopback package directory");
 }
 
 Handle setupMutex()
@@ -536,10 +555,11 @@ void installService(const std::vector<std::wstring>& arguments)
             DeleteFileW(staged.c_str());
         if (copied)
             removeImage(destination);
+        bool retiredFiles = false;
         for (const auto& path : packageCopied)
-            removeImage(path);
+            retiredFiles = removeImage(path) || retiredFiles;
         if (packageCreated)
-            RemoveDirectoryW(packageDestination.c_str());
+            removePackageDirectory(packageDestination, retiredFiles);
         throw;
     }
     std::cout << "Installed and started Cipherazzi: " << utf8(destination.wstring())
@@ -574,9 +594,14 @@ void uninstallService()
     }
     removeImage(destination);
     const auto package = destination.parent_path() / L"CipherazziLoopback";
+    const auto attributes = GetFileAttributesW(package.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES &&
+        (!(attributes & FILE_ATTRIBUTE_DIRECTORY) || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)))
+        throw std::runtime_error("The installed loopback package is not an ordinary directory; it was left intact");
+    bool retiredFiles = false;
     for (const auto& file : LoopbackFiles)
-        removeImage(package / file.name);
-    RemoveDirectoryW(package.c_str());
+        retiredFiles = removeImage(package / file.name) || retiredFiles;
+    removePackageDirectory(package, retiredFiles);
     std::cout << "Cipherazzi service and installed executable removed. Capture databases and logs were preserved.\n";
 }
 

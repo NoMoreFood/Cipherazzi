@@ -56,7 +56,7 @@ internal static class Program
             command.CommandText = """
                 PRAGMA foreign_keys=OFF;
                 BEGIN IMMEDIATE;
-                UPDATE metadata SET database_id=lower(hex(randomblob(16))),revision=1,observation_revision=1;
+                UPDATE metadata SET database_id=lower(hex(randomblob(16)));
                 UPDATE capture_sessions SET id=@prefix||id;
                 UPDATE connections SET run_id=@prefix||run_id,sni=substr(@prefix,1,8)||'-fixture-'||id||'.test',
                     last_us=@time+id+max(0,last_us-first_us),first_us=@time+id,

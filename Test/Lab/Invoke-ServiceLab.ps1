@@ -73,7 +73,7 @@ try
     }
     if (-not (Test-Path (Join-Path $resultRoot 'server.jsonl.ready'))) { throw 'The TLS server did not start.' }
     Set-LabStatus 'testing' 'Testing installation, real TLS traffic, stop, recovery, and self-removal'
-    $beforeBoot = Invoke-Command -Session $session -ArgumentList `
+    Invoke-Command -Session $session -ArgumentList `
         $hostIp,$runName,$Connections,$RestartCycles -ScriptBlock {
         param($hostIp,$runName,$Connections,$RestartCycles)
         $ErrorActionPreference = 'Stop'
@@ -107,6 +107,10 @@ try
         if (Get-Service Cipherazzi -ErrorAction SilentlyContinue)
         {
             Invoke-Collector '--uninstall' 'previous-run-cleanup'
+        }
+        elseif (!(Test-Path $installed) -and !(Test-Path "$env:SystemRoot\System32\CipherazziLoopback"))
+        {
+            Invoke-Collector '--uninstall' 'absent-uninstall'
         }
         Invoke-Collector ($installArguments + ' --source 9999999') 'failed-start' 1
         Require (-not (Get-Service Cipherazzi -ErrorAction SilentlyContinue)) `
@@ -185,15 +189,15 @@ try
             setup_rollback = $true; repeated_install = $true; crash_recovery = $true; self_uninstall = $true } |
             ConvertTo-Json -Depth 4 | Set-Content "$run\lifecycle.json" -Encoding UTF8
         Copy-Item "$env:ProgramData\Cipherazzi\service.log" "$run\service.log"
-        (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
-    }
+    } | Out-Null
     Set-LabStatus 'rebooting' 'Checking automatic startup, orderly shutdown, and retired-image cleanup'
-    Invoke-Command -Session $session -ScriptBlock {
-        Start-Process shutdown.exe -ArgumentList '/r /t 0' -WindowStyle Hidden
+    $previousBoot = Invoke-Command -Session $session -ScriptBlock {
+        (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o')
+        & "$env:SystemRoot\System32\shutdown.exe" /r /t 5 | Out-Null
+        if ($LASTEXITCODE) { throw "Could not schedule the guest reboot (exit $LASTEXITCODE)." }
     }
     Remove-PSSession $session
     $session = $null
-    $previousBoot = $beforeBoot[-1]
     $session = Wait-LabSession $lab $credential -Attempts 180 -Ready $bootReady
     Invoke-Command -Session $session -ArgumentList $runName -ScriptBlock {
         param($runName)

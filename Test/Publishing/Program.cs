@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -646,22 +647,28 @@ try
         var windowsPolicies = await Run(publisher, "--source", journal, "--windows-events",
             "--windows-event-source", source, "--events", "policies", "--policies", policyFile, "--once");
         Check(windowsPolicies.Exit == 0, "Policy assessments reach the Windows Event Log destination");
-        var script = "$events=Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='" + source +
-            "'}; if (@($events | Where-Object {$_.Id -notin 1001,1002,1003,1004 -or " +
-            "!$_.Message.StartsWith('{')}).Count)" +
-            " {throw 'An event did not render its registered message.'}; " +
-            "if (!@($events | Where-Object {$_.Id -eq 1004}).Count) {throw 'Policy events were not delivered.'}; " +
-            "@($events | ForEach-Object {$_.Properties[0].Value | ConvertFrom-Json}) | ConvertTo-Json -Depth 12";
-        var rendered = await Run(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
-            "WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-Command", script);
-        Check(rendered.Exit == 0 && rendered.Text.Contains("cipherazzi.event/1", StringComparison.Ordinal),
+        var events = new List<JsonElement>();
+        var hasPolicyEvent = false;
+        var query = new EventLogQuery("Application", PathType.LogName, $"*[System[Provider[@Name='{source}']]]");
+        using var reader = new EventLogReader(query);
+        while (reader.ReadEvent() is { } entry)
+        {
+            using (entry)
+            {
+                if (entry.Id is < 1001 or > 1004 || entry.FormatDescription()?.StartsWith('{') != true)
+                    throw new InvalidDataException("An event did not render its registered message.");
+                hasPolicyEvent |= entry.Id == 1004;
+                events.Add(JsonSerializer.Deserialize<JsonElement>((string)entry.Properties[0].Value));
+            }
+        }
+        var rendered = JsonSerializer.Serialize(events);
+        Check(hasPolicyEvent && rendered.Contains("cipherazzi.event/1", StringComparison.Ordinal),
             "Application log events have the expected IDs and render their JSON through Windows message resources");
-        using var events = JsonDocument.Parse(rendered.Text);
-        Check(events.RootElement.EnumerateArray().Any(item => item.GetProperty("type").GetString() == "policy" &&
+        Check(events.Any(item => item.GetProperty("type").GetString() == "policy" &&
             item.GetProperty("payload").GetProperty("status").GetString() is
                 "Pass" or "Violation" or "Insufficient evidence"),
             "Rendered Event Log policy assessments retain their actionable status");
-        File.WriteAllText(Path.Combine(output, "windows-events.json"), rendered.Text);
+        File.WriteAllText(Path.Combine(output, "windows-events.json"), rendered);
         await Run(publisher, "--source", journal, "--windows-events", "--windows-event-source", source, "--unregister");
     }
     await ProtocolRecovery.VerifyAsync(publisher, journal, output, Run, Check);

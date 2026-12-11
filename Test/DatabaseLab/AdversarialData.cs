@@ -36,6 +36,8 @@ internal static class AdversarialData
                 command.Parameters.AddWithValue("@last", last);
                 command.ExecuteNonQuery();
             }
+            // Measure timeline construction after opening and validating the journal on the test volume.
+            var connection = source.OpenValidated(CancellationToken.None);
             var watch = Stopwatch.StartNew();
             using var cancellation = new CancellationTokenSource();
             var rejected = false;
@@ -45,9 +47,10 @@ internal static class AdversarialData
                 // Corrupted timestamp ranges must not expand into an unbounded in-memory timeline.
                 var snapshot = await Task.Run(() =>
                 {
+                    using var journal = connection;
                     cancellation.CancelAfter(TimeSpan.FromMilliseconds(200));
                     return Insights.ReadAnalytics(source, new Query("", "", false, PageCursor.Newest),
-                        0, "Protocol", 20, cancellation.Token);
+                        0, "Protocol", 20, cancellation.Token, journal);
                 }).WaitAsync(TimeSpan.FromMilliseconds(750));
                 if (first != 0 || snapshot.Total != 2 || snapshot.Timeline.Count > 62 ||
                     snapshot.Timeline.Sum(point => point.Count) != 2)

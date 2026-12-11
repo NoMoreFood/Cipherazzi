@@ -72,10 +72,18 @@ public static class Database
         using var reader = command.ExecuteReaderAsync(cancellation).GetAwaiter().GetResult();
         if (!reader.ReadAsync(cancellation).GetAwaiter().GetResult())
             throw new InvalidDataException("Journal revision is unavailable.");
-        return (source.Provider == DatabaseProvider.Sqlite ? (string)reader["database_id"] :
-            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes(source.Provider + ":" + source.DisplayName))),
-            Convert.ToInt64(reader["observation_revision"]));
+        var revision = Convert.ToInt64(reader["observation_revision"]);
+        for (var index = 0; index < reader.FieldCount; ++index)
+            if (reader.GetName(index) == "database_id")
+                return (reader.GetValue(index).ToString()!, revision);
+
+        // Existing remote journals remain readable before the relay initializes their persistent identity.
+        reader.Close();
+        command.CommandText = source.Provider == DatabaseProvider.SqlServer ?
+            "SELECT service_broker_guid FROM sys.databases WHERE database_id=DB_ID()" :
+            "SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()";
+        var identity = command.ExecuteScalarAsync(cancellation).GetAwaiter().GetResult();
+        return (source.Provider + ":" + source.DisplayName + ":" + identity, revision);
     }
 
     public static Snapshot Read(string path, Query query, CancellationToken cancellation,

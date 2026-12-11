@@ -256,7 +256,8 @@ struct Capture::Impl
     Impl(Engine& target, Counters& stats, const std::vector<uint32_t>& sources, CaptureMode mode) :
         engine(target), counters(stats), requested(sources), network(mode != CaptureMode::Loopback),
         sameHost(mode != CaptureMode::Network),
-        queue(65536, 8 * 1024 * 1024, sameHost ? LoopbackCaptureLimit : PacketMonitorCaptureLimit) {}
+        queue(PacketQueue::DefaultPackets, PacketQueue::DefaultBytes,
+            sameHost ? LoopbackCaptureLimit : PacketMonitorCaptureLimit) {}
     ~Impl()
     {
         stop();

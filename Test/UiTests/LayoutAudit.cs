@@ -309,7 +309,7 @@ internal static class LayoutAudit
             {
                 ordered[index].Select();
                 if (!actions.SelectNextControl(ordered[index], true, true, false, false) ||
-                    !ordered[index + 1].Focused)
+                    actions.GetContainerControl()?.ActiveControl != ordered[index + 1])
                     issues.Add("Dialog actions are not navigable from left to right.");
             }
         }

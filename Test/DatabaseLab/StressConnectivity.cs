@@ -351,9 +351,7 @@ internal static class StressConnectivity
             using var command = connection.CreateCommand();
             command.CommandText = $"SELECT * FROM {source.Prefix}{table} ORDER BY {key}";
             using var reader = command.ExecuteReader();
-            var columns = Enumerable.Range(0, reader.FieldCount).Where(index =>
-                reader.GetName(index) != "change_revision" && (table != "connections" || reader.GetName(index) != "id"))
-                .OrderBy(reader.GetName).ToArray();
+            var columns = LabDatabase.ReplicatedFields(reader, table);
             while (reader.Read())
             {
                 var row = columns.Select(index => reader.IsDBNull(index) ? null : reader[index] is byte[] bytes ?

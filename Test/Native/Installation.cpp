@@ -16,16 +16,42 @@ void installationDirectoryCoverage()
     const auto journal = directory / L"capture.db";
     std::ofstream(journal) << "Existing journal";
     HANDLE rawToken = nullptr;
-    require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &rawToken), "Read test identity");
+    require(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_ADJUST_PRIVILEGES, &rawToken),
+        "Read test identity");
     std::unique_ptr<void, decltype(&CloseHandle)> token(rawToken, CloseHandle);
     DWORD size = 0;
     GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
     std::vector<unsigned char> user(size);
     require(GetTokenInformation(token.get(), TokenUser, user.data(), size, &size), "Read test user");
-    const auto userSid = reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
-    require(SetNamedSecurityInfoW(const_cast<PWSTR>(journal.c_str()), SE_FILE_OBJECT,
-        OWNER_SECURITY_INFORMATION, userSid, nullptr, nullptr, nullptr) == ERROR_SUCCESS,
-        "Assign journal ownership to the current user");
+    auto owner = reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+    const bool system = IsWellKnownSid(owner, WinLocalSystemSid);
+    alignas(DWORD) BYTE serviceSid[SECURITY_MAX_SID_SIZE]{};
+    TOKEN_PRIVILEGES restore{};
+    if (system)
+    {
+        // Local System is a trusted owner. Use a non-administrative account for the negative fixture.
+        DWORD sidSize = sizeof(serviceSid);
+        require(CreateWellKnownSid(WinLocalServiceSid, nullptr, serviceSid, &sidSize) &&
+            LookupPrivilegeValueW(nullptr, SE_RESTORE_NAME, &restore.Privileges[0].Luid), "Prepare test owner");
+        restore.PrivilegeCount = 1;
+        restore.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        owner = serviceSid;
+    }
+    auto assignOwner = [&](const std::filesystem::path& path)
+    {
+        TOKEN_PRIVILEGES previous{};
+        DWORD returned{};
+        if (system)
+            require(AdjustTokenPrivileges(token.get(), FALSE, &restore, sizeof(previous), &previous, &returned) &&
+                GetLastError() == ERROR_SUCCESS, "Enable fixture ownership assignment");
+        const auto result = SetNamedSecurityInfoW(const_cast<PWSTR>(path.c_str()), SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION, owner, nullptr, nullptr, nullptr);
+        if (system)
+            require(AdjustTokenPrivileges(token.get(), FALSE, &previous, 0, nullptr, nullptr),
+                "Restore test token privileges");
+        require(result == ERROR_SUCCESS, "Assign untrusted journal ownership");
+    };
+    assignOwner(journal);
     bool rejected = false;
     try { FileSecurity::prepareJournalDirectory(directory); }
     catch (const std::runtime_error&) { rejected = true; }
@@ -73,9 +99,7 @@ void installationDirectoryCoverage()
         std::filesystem::create_directory(nested);
         const auto untrusted = nested / L"capture.db";
         std::ofstream(untrusted) << "Untrusted nested journal";
-        require(SetNamedSecurityInfoW(const_cast<PWSTR>(untrusted.c_str()), SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION, userSid, nullptr, nullptr, nullptr) == ERROR_SUCCESS,
-            "Assign nested journal ownership");
+        assignOwner(untrusted);
         rejected = false;
         try { FileSecurity::prepareJournalDirectory(directory); }
         catch (const std::runtime_error&) { rejected = true; }

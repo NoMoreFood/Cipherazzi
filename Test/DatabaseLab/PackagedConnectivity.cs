@@ -264,10 +264,7 @@ internal static class PackagedConnectivity
                 for (var index = 0; index < ids.Count; ++index)
                     DatabaseSource.AddParameter(command, "@run" + index, ids[index]);
                 using var reader = command.ExecuteReader();
-                var columns = Enumerable.Range(0, reader.FieldCount)
-                    .Where(index => reader.GetName(index) != "change_revision" &&
-                        (table != "connections" || reader.GetName(index) != "id"))
-                    .OrderBy(index => reader.GetName(index)).ToArray();
+                var columns = LabDatabase.ReplicatedFields(reader, table);
                 var rows = new List<string>();
                 while (reader.Read())
                 {

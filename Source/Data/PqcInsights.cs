@@ -468,7 +468,7 @@ public static class PqcInsights
         };
     }
 
-    private static string CryptoProfile()
+    internal static string SqliteCryptoProfile()
     {
         // The collector stores the profile fields as a column; keep only the endpoint report fields assessment reads.
         var endpoint = string.Join(',', EndpointFields.Select(field => $"'$.{field}'"));
@@ -717,7 +717,7 @@ public static class PqcInsights
             var streamed = local ? " LIMIT -1" : "";
             var selected = fields.Select(field => local && field == "crypto_profile" ? "JSON(crypto_profile)" : field);
             var (cryptoProfile, cryptoJoin) = sqlServer ? ("", "") : local ?
-                (CryptoProfile(), "") : PostgresCryptoProfile();
+                (SqliteCryptoProfile(), "") : PostgresCryptoProfile();
             var aggregateChains = !local && scope == "1=1";
             var lookup = !local ? CertificateLookup.Direct :
                 scope == "1=1" ? CertificateLookup.Catalog : CertificateLookup.Cached;

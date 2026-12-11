@@ -150,6 +150,23 @@ internal sealed class SyslogDestination : IEventDestination
 
     public void Dispose()
     {
+        // Finish the last frame before a one-shot publisher exits. Bound the wait for the receiver to close.
+        if (client is not null && stream is not null)
+        {
+            using var timeout = new CancellationTokenSource(WriteTimeout);
+            try
+            {
+                if (stream is SslStream tls)
+                    tls.ShutdownAsync().WaitAsync(timeout.Token).GetAwaiter().GetResult();
+                client.Client.Shutdown(SocketShutdown.Send);
+                stream.ReadAsync(new byte[1], timeout.Token).AsTask().GetAwaiter().GetResult();
+            }
+            catch (Exception error) when (error is IOException or SocketException or OperationCanceledException
+                or AuthenticationException)
+            {
+                // The receiver can close first or leave the send-only connection open.
+            }
+        }
         Reset();
         foreach (var certificate in roots)
             certificate.Dispose();

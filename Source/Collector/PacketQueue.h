@@ -25,7 +25,7 @@ public:
     };
 
     static constexpr size_t DefaultPackets = 65536;
-    static constexpr size_t DefaultBytes = 8 * 1024 * 1024;
+    static constexpr size_t DefaultBytes = 32 * 1024 * 1024;
 
     explicit PacketQueue(size_t packets = DefaultPackets, size_t bytes = DefaultBytes,
         size_t maximumPacket = PacketMonitorCaptureLimit) :
@@ -116,13 +116,13 @@ private:
     size_t maximumPacket_;
     std::unique_ptr<Slot[]> slots_;
     std::unique_ptr<uint8_t[]> bytes_;
+    std::mutex producer_;
+    std::condition_variable available_;
+    bool waiting_{}, wakeRequested_{};
     std::atomic<size_t> head_{};
     size_t byteHead_{};
     std::array<uint8_t, 64> padding_{};
     std::atomic<size_t> tail_{};
     std::atomic<size_t> byteTail_{};
-    std::mutex producer_;
-    std::condition_variable available_;
-    bool waiting_{}, wakeRequested_{};
 };
 }

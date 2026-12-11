@@ -21,6 +21,25 @@ public static class Replication
     private static async Task AcknowledgeAsync(string path, DatabaseSource target, long? revision,
         CancellationToken cancellation, string? databaseId = null, long minimumRevision = 0)
     {
+        // A competing snapshot can outlast SQLite's short busy timeout on a rollback journal.
+        for (var attempt = 1; ; ++attempt)
+        {
+            try
+            {
+                await WriteAcknowledgmentAsync(path, target, revision, cancellation, databaseId, minimumRevision);
+                return;
+            }
+            catch (SqliteException error) when (error.SqliteErrorCode == SQLitePCL.raw.SQLITE_BUSY && attempt < 4)
+            {
+                // Release the transaction between attempts so the collector can continue writing.
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellation);
+            }
+        }
+    }
+
+    private static async Task WriteAcknowledgmentAsync(string path, DatabaseSource target, long? revision,
+        CancellationToken cancellation, string? databaseId, long minimumRevision)
+    {
         // Credentials are excluded: rotation must not create another permanently stalled consumer.
         var identity = target.Provider switch
         {
@@ -76,7 +95,8 @@ public static class Replication
             INSERT INTO replication_consumers VALUES(@target,@revision,@time)
             ON CONFLICT(target_id) DO UPDATE SET
                 acknowledged_revision=excluded.acknowledged_revision,
-                updated_us=excluded.updated_us;
+                updated_us=excluded.updated_us
+            WHERE replication_consumers.acknowledged_revision<>excluded.acknowledged_revision;
             """;
         command.Parameters.AddWithValue("@target", id);
         command.Parameters.AddWithValue("@revision", changed ? 0L : revision ?? 0);
@@ -190,6 +210,14 @@ public static class Replication
         command.CommandText = "SELECT schema_version FROM cipherazzi.metadata WHERE id=1";
         if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellation)) != DatabaseSource.CollectorSchemaVersion)
             throw new InvalidDataException("The destination schema is not supported.");
+
+        // Give each destination journal a stable identity independent of its server address and catalog name.
+        command.CommandText = sqlServer ?
+            "IF COL_LENGTH('cipherazzi.metadata','database_id') IS NULL " +
+            "ALTER TABLE cipherazzi.metadata ADD database_id uniqueidentifier NOT NULL DEFAULT NEWID()" :
+            "ALTER TABLE cipherazzi.metadata ADD COLUMN IF NOT EXISTS " +
+            "database_id uuid NOT NULL DEFAULT gen_random_uuid()";
+        await command.ExecuteNonQueryAsync(cancellation);
 
         // Index journal paging, change tracking, certificate discovery, and collector health.
         foreach (var (table, name, columns) in new[]
