@@ -273,12 +273,9 @@ public static class Replication
         }
         using var destination = await target.OpenConnectionAsync(cancellation);
         var cursor = await CursorAsync(destination, null, databaseId, cancellation);
-        if (cursor > available)
-        {
-            await RegisterAsync(path, target, cancellation);
-            throw new InvalidDataException("The source journal was rolled back. Use a new capture journal.");
-        }
-        await AcknowledgeAsync(path, target, cursor, cancellation, databaseId, available);
+        // Another relay may have advanced the destination while we connected. Verify the higher
+        // revision against the current journal before declaring a rollback or releasing retention.
+        await AcknowledgeAsync(path, target, cursor, cancellation, databaseId, Math.Max(available, cursor));
 
         // Stage snapshots in file-backed temporary storage before network writes, keeping managed memory bounded.
         using (var temporary = source.CreateCommand())

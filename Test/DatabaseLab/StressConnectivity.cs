@@ -151,6 +151,28 @@ internal static class StressConnectivity
                 exact_rows_json_certificates_links_and_health = true
             });
 
+            // Hold the only connection in a separate pool after one relay reads the old source revision.
+            var poolName = "Cipherazzi delayed relay " + Guid.NewGuid().ToString("N");
+            var isolated = target.Provider == DatabaseProvider.SqlServer ?
+                new SqlConnectionStringBuilder(target.ConnectionString)
+                    { ApplicationName = poolName, Pooling = true, MinPoolSize = 0, MaxPoolSize = 1 }.ConnectionString :
+                new NpgsqlConnectionStringBuilder(target.ConnectionString)
+                    { ApplicationName = poolName, Pooling = true, MinPoolSize = 0, MaxPoolSize = 1 }.ConnectionString;
+            var delayed = new DatabaseSource(target.Provider, isolated);
+            using (var blocker = await delayed.OpenConnectionAsync(deadline.Token))
+            {
+                var pending = Replication.SyncAsync(path, delayed, deadline.Token);
+                if (pending.IsCompleted)
+                    throw new InvalidOperationException("Delayed relay did not wait for its connection.");
+                Bump(path);
+                await CatchUp();
+                blocker.Close();
+                var resumed = await pending;
+                if (resumed.More || resumed.Connections != 0 || resumed.Revision != Revision(source))
+                    throw new InvalidOperationException("The delayed relay failed to accept a newer cursor.");
+            }
+            results.Add(new { scenario = "relay_overtaken", provider = target.Provider.ToString() });
+
             // Session heartbeats advance the durable cursor without invalidating unchanged observation views.
             var stamp = Database.ReadStamp(target, deadline.Token);
             using (var writer = new SqliteConnection($"Data Source={path};Pooling=False"))
