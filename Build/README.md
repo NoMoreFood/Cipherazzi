@@ -26,6 +26,8 @@ Release output is written to `Build\Temp\bin\Release` and `Build\Temp\managed\bi
 
 `-Publish` places the standalone x64 applications in `Build\Output`. `-Installer` publishes the applications and creates `Build\Output\Cipherazzi-win-x64.msi`. Published managed applications bundle their runtime. Framework-dependent build output requires the corresponding .NET runtime.
 
+`Build/ManagedApp.props` sets the Windows runtime and single-file publish options for the Viewer, Relay, and Publisher. Keep those options in the application projects so the shared data library restores with the same dependency lock file during builds and publishing.
+
 Use `-ProductVersion` to set the package version and `-Sign` when publishing or creating an installer with code signing. [Install and use Cipherazzi](../docs/Deployment.md).
 
 ## Source directories

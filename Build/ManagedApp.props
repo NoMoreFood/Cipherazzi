@@ -1,0 +1,12 @@
+<Project>
+  <!-- Keep the Windows publish settings local to the executable and out of library restores. -->
+  <PropertyGroup>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishSingleFile>true</PublishSingleFile>
+    <PublishSelfContained>true</PublishSelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- The verifier and integration tests use bin/<project>/<configuration>. -->
+    <ArtifactsPivots>$(Configuration.ToLowerInvariant())</ArtifactsPivots>
+  </PropertyGroup>
+</Project>

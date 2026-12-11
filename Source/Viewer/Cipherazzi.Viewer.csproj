@@ -6,10 +6,8 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationIcon>../Assets/Cipherazzi.ico</ApplicationIcon>
     <AssemblyName>Cipherazzi.Viewer</AssemblyName>
-    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
-    <PublishSingleFile>true</PublishSingleFile>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
+  <Import Project="../../Build/ManagedApp.props" />
   <ItemGroup>
     <EmbeddedResource Include="../Assets/Cipherazzi.ico" LogicalName="Cipherazzi.Viewer.Cipherazzi.ico" />
     <None Update="Cipherazzi.Viewer.config" CopyToOutputDirectory="PreserveNewest"
