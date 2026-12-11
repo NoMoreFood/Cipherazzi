@@ -71,96 +71,114 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
     }
 }
 
-void Engine::emit(Observation& observation, std::string_view reason, bool release)
+namespace
+{
+using Protocol = Observation::Protocol;
+
+std::string_view vpnState(const Observation& observation)
+{
+    const auto& fields = observation.vpn->fields;
+    if (observation.protocol == Protocol::WireGuard)
+    {
+        const auto type = fields.value("wireguard_message_type", 0);
+        return type == 2 ? "wireguard_response" : type == 3 ? "wireguard_cookie_reply" : "wireguard_initiation";
+    }
+    if (observation.protocol == Protocol::Ike)
+        return fields.contains("ike_selection") ? "ike_sa_selection" : "ike_sa_offers";
+    if (observation.protocol == Protocol::IkeV1)
+        return fields.value("ikev1_quick_mode_observed", false) ? "ikev1_quick_mode" :
+            fields.value("ikev1_encrypted_payload_observed", false) ? "ikev1_protected_exchange" :
+            fields.contains("ikev1_initiator_auth_payload_type") ||
+                fields.contains("ikev1_responder_auth_payload_type") ? "ikev1_auth_payload" :
+            fields.contains("ikev1_initiator_key_exchange_bytes") ||
+                fields.contains("ikev1_responder_key_exchange_bytes") ? "ikev1_key_exchange" :
+            fields.contains("ikev1_selection") ? "ikev1_sa_selection" : "ikev1_sa_offers";
+    return observation.clientHello && observation.serverHello ? "openvpn_tls_hellos" :
+        observation.clientHello ? "openvpn_tls_client_hello" : "openvpn_control";
+}
+
+std::string_view applicationState(Protocol protocol, const Json& fields)
+{
+    switch (protocol)
+    {
+    case Protocol::Smb:
+        // Keep observed protected SMB frames distinct from negotiation capabilities.
+        return fields.value("smb_encrypted_transform_observed", false) ? "smb_encrypted_transform" :
+            fields.contains("rpc_binds") ? "smb_rpc_bind" :
+            fields.value("smb_rdma_signed_payload_observed", false) ? "smb_rdma_signed_payload" :
+            fields.value("smb_compressed_transform_observed", false) ? "smb_compressed_transform" :
+            fields.value("smb_signed_message_observed", false) ? "smb_signed_message" :
+            fields.contains("smb_session_setup_status") ? "smb_authentication" : "smb_negotiation";
+    case Protocol::Kerberos:
+        return fields.contains("krb_error") ? "kerberos_error" :
+            fields.contains("krb_as_reply") || fields.contains("krb_tgs_reply") ||
+            fields.contains("krb_password_reply") ? "kerberos_reply" : "kerberos_request";
+    case Protocol::Ldap:
+        return fields.contains("ldap_bind_response") ? "ldap_bind_response" :
+            fields.contains("ldap_bind_request") ? "ldap_bind_request" :
+            fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
+    case Protocol::Ipsec:
+        return "ipsec_headers_observed";
+    case Protocol::Http:
+        if (fields.value("http_tunnel_established", false))
+            return "http_tunnel";
+        return fields.contains("http_basic_auth_observed") || fields.contains("http_basic_challenge_observed") ||
+            fields.contains("http_ntlm_auth_observed") || fields.contains("http_ntlm_challenge_observed") ||
+            fields.contains("http_negotiate_auth_observed") || fields.contains("http_negotiate_challenge_observed")
+            ? "http_authentication" : "http_observed";
+    case Protocol::PostgreSql:
+    case Protocol::MySql:
+        return "database_negotiation";
+    case Protocol::Rpc:
+        return "rpc_bind";
+    case Protocol::Smtp:
+    case Protocol::Imap:
+    case Protocol::Pop3:
+    case Protocol::Ftp:
+        return "cleartext_login";
+    case Protocol::Rdp:
+        return fields.value("rdp_client_security_exchange_observed", false) ?
+            "rdp_security_exchange" : "rdp_negotiation";
+    default:
+        return fields.value("tds_unencrypted_login_observed", false) ||
+            fields.value("tds_sspi_response_observed", false) ||
+            fields.value("tds_sspi_continuation_observed", false) ? "tds_authentication" :
+            fields.value("tds_prelogin_observed", false) ? "tds_prelogin" : "tds_framing";
+    }
+}
+
+std::string_view observationState(const Observation& observation)
 {
     if (observation.vpn)
-    {
-        const auto& fields = observation.vpn->fields;
-        if (observation.protocol == Observation::Protocol::WireGuard)
-            observation.state = fields.value("wireguard_message_type", 0) == 2 ? "wireguard_response" :
-                fields.value("wireguard_message_type", 0) == 3 ? "wireguard_cookie_reply" : "wireguard_initiation";
-        else if (observation.protocol == Observation::Protocol::Ike)
-            observation.state = fields.contains("ike_selection") ? "ike_sa_selection" : "ike_sa_offers";
-        else if (observation.protocol == Observation::Protocol::IkeV1)
-            observation.state = fields.value("ikev1_quick_mode_observed", false) ? "ikev1_quick_mode" :
-                fields.value("ikev1_encrypted_payload_observed", false) ? "ikev1_protected_exchange" :
-                fields.contains("ikev1_initiator_auth_payload_type") ||
-                    fields.contains("ikev1_responder_auth_payload_type") ? "ikev1_auth_payload" :
-                fields.contains("ikev1_initiator_key_exchange_bytes") ||
-                    fields.contains("ikev1_responder_key_exchange_bytes") ? "ikev1_key_exchange" :
-                fields.contains("ikev1_selection") ? "ikev1_sa_selection" : "ikev1_sa_offers";
-        else
-            observation.state = observation.clientHello && observation.serverHello ? "openvpn_tls_hellos" :
-                observation.clientHello ? "openvpn_tls_client_hello" : "openvpn_control";
-    }
-    else if (observation.protocol == Observation::Protocol::Ssh && (observation.ssh && observation.ssh->observed))
+        return vpnState(observation);
+    if (observation.protocol == Protocol::Ssh && observation.ssh && observation.ssh->observed)
     {
         const auto& ssh = *observation.ssh;
-        observation.state = !ssh.noCommon.empty() ? "ssh_no_common_algorithm" :
+        return !ssh.noCommon.empty() ? "ssh_no_common_algorithm" :
             ssh.peers[0].newKeys && ssh.peers[1].newKeys ? "ssh_newkeys_observed" :
             ssh.rolesKnown && !ssh.selected[0].empty() ? "ssh_kex_selection" :
             ssh.peers[0].kexInit || ssh.peers[1].kexInit ? "ssh_kex_offers" : "ssh_identification";
     }
-    else if (observation.application && observation.protocol != Observation::Protocol::Tls)
-    {
-        // Keep observed protected SMB frames distinct from negotiation capabilities.
-        const auto& fields = observation.application->fields;
-        if (observation.protocol == Observation::Protocol::Smb)
-            observation.state = fields.value("smb_encrypted_transform_observed", false) ? "smb_encrypted_transform" :
-                fields.contains("rpc_binds") ? "smb_rpc_bind" :
-                fields.value("smb_rdma_signed_payload_observed", false) ? "smb_rdma_signed_payload" :
-                fields.value("smb_compressed_transform_observed", false) ? "smb_compressed_transform" :
-                fields.value("smb_signed_message_observed", false) ? "smb_signed_message" :
-                fields.contains("smb_session_setup_status") ? "smb_authentication" : "smb_negotiation";
-        else if (observation.protocol == Observation::Protocol::Kerberos)
-            observation.state = fields.contains("krb_error") ? "kerberos_error" :
-                fields.contains("krb_as_reply") || fields.contains("krb_tgs_reply") ||
-                fields.contains("krb_password_reply") ? "kerberos_reply" : "kerberos_request";
-        else if (observation.protocol == Observation::Protocol::Ldap)
-            observation.state = fields.contains("ldap_bind_response") ? "ldap_bind_response" :
-                fields.contains("ldap_bind_request") ? "ldap_bind_request" :
-                fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
-        else if (observation.protocol == Observation::Protocol::Ipsec)
-            observation.state = "ipsec_headers_observed";
-        else if (observation.protocol == Observation::Protocol::Http)
-            observation.state = fields.value("http_tunnel_established", false) ? "http_tunnel"
-                : fields.contains("http_basic_auth_observed") || fields.contains("http_basic_challenge_observed") ||
-                    fields.contains("http_ntlm_auth_observed") || fields.contains("http_ntlm_challenge_observed") ||
-                    fields.contains("http_negotiate_auth_observed") ||
-                    fields.contains("http_negotiate_challenge_observed")
-                ? "http_authentication"
-                : "http_observed";
-        else if (observation.protocol == Observation::Protocol::PostgreSql ||
-            observation.protocol == Observation::Protocol::MySql)
-            observation.state = "database_negotiation";
-        else if (observation.protocol == Observation::Protocol::Rpc)
-            observation.state = "rpc_bind";
-        else if (observation.protocol == Observation::Protocol::Smtp ||
-            observation.protocol == Observation::Protocol::Imap ||
-            observation.protocol == Observation::Protocol::Pop3 ||
-            observation.protocol == Observation::Protocol::Ftp)
-            observation.state = "cleartext_login";
-        else
-            observation.state = observation.protocol == Observation::Protocol::Rdp ?
-                fields.value("rdp_client_security_exchange_observed", false) ?
-                    "rdp_security_exchange" : "rdp_negotiation" :
-                fields.value("tds_unencrypted_login_observed", false) ||
-                fields.value("tds_sspi_response_observed", false) ||
-                fields.value("tds_sspi_continuation_observed", false) ? "tds_authentication" :
-                fields.value("tds_prelogin_observed", false) ? "tds_prelogin" : "tds_framing";
-    }
-    else if (observation.protocol == Observation::Protocol::Unknown && observation.raw.possibleEncryption)
-        observation.state = "possible_encryption";
-    else
-    {
-        if (!observation.clientHello && !observation.serverHello && !observation.retrySeen &&
-            observation.crypto.ssl2ErrorCode < 0)
-            return;
-        observation.state = observation.crypto.ssl2ErrorCode >= 0 ? "ssl2_error" :
-            observation.clientHello && observation.serverHello ? "hellos_observed" :
-            observation.serverHello ? "server_hello_only" :
-                observation.clientHello ? "client_hello_only" : "retry_only";
-    }
+    if (observation.application && observation.protocol != Protocol::Tls)
+        return applicationState(observation.protocol, observation.application->fields);
+    if (observation.protocol == Protocol::Unknown && observation.raw.possibleEncryption)
+        return "possible_encryption";
+    if (observation.crypto.ssl2ErrorCode >= 0)
+        return "ssl2_error";
+    if (observation.serverHello)
+        return observation.clientHello ? "hellos_observed" : "server_hello_only";
+    if (observation.clientHello)
+        return "client_hello_only";
+    return observation.retrySeen ? "retry_only" : "";
+}
+}
+
+void Engine::emit(Observation& observation, std::string_view reason, bool release)
+{
+    const auto state = observationState(observation);
+    if (state.empty())
+        return;
+    observation.state = state;
     if (!reason.empty())
         observation.detail = reason;
 
@@ -191,8 +209,9 @@ void Engine::followHttp(Flow& flow, const TransportPacket& packet, int64_t times
     // HTTP decoding follows the connection through its whole life, after handshake inspection has retired.
     const auto retained = memory() - flow.plusBytes;
     const bool active = flow.plus->feed(packet, timestampUs, limits_.bytes > retained ? limits_.bytes - retained : 0);
-    plusBytes_ = plusBytes_ - flow.plusBytes + (active ? flow.plus->memory() : 0);
-    flow.plusBytes = active ? flow.plus->memory() : 0;
+    const auto current = active ? flow.plus->memory() : 0;
+    plusBytes_ = plusBytes_ - flow.plusBytes + current;
+    flow.plusBytes = current;
     if (!active)
         flow.plus.reset();
 }
