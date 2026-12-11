@@ -5,6 +5,13 @@ using System.Xml.Linq;
 
 namespace Cipherazzi.Data;
 
+// The Collector flattens adapter socket objects when writing endpoint_events.detail_json.
+public static class EndpointSocketFields
+{
+    public const string LocalAddress = "local_address", LocalPort = "local_port";
+    public const string RemoteAddress = "remote_address", RemotePort = "remote_port";
+}
+
 public enum InvestigationTarget { Connections, Endpoints }
 public enum ObservationField
 {
@@ -172,12 +179,20 @@ internal static class InvestigationSql
         var document = endpoint ? source.SafeJson("e.detail_json") : "c.crypto_json";
         string Json(string path) => endpoint ? source.JsonValue(document, path) : source.Evidence(path);
         var role = endpoint ? $"LOWER(COALESCE({Json("assessment.local_role")},{Json("role")},''))" : "";
+        string EndpointValue(bool local, string field)
+        {
+            var key = field == "port" ?
+                (local ? EndpointSocketFields.LocalPort : EndpointSocketFields.RemotePort) :
+                (local ? EndpointSocketFields.LocalAddress : EndpointSocketFields.RemoteAddress);
+            // Continue reading journals with the original nested adapter representation.
+            return $"COALESCE({Json(key)},{Json((local ? "local." : "remote.") + field)})";
+        }
         string Socket(string side, string field)
         {
             if (!endpoint)
                 return $"c.{(side == "client" ? "source" : "destination")}_{field}";
-            var value = $"CASE WHEN {role}='{side}' THEN {Json("local." + field)} " +
-                $"WHEN {role}='{(side == "client" ? "server" : "client")}' THEN {Json("remote." + field)} END";
+            var value = $"CASE WHEN {role}='{side}' THEN {EndpointValue(true, field)} " +
+                $"WHEN {role}='{(side == "client" ? "server" : "client")}' THEN {EndpointValue(false, field)} END";
             return field == "port" ? $"CAST(({value}) AS BIGINT)" : value;
         }
         string[] Process(string side) => endpoint ?
@@ -217,8 +232,8 @@ internal static class InvestigationSql
                 "NOT IN ('HTTP','HTTP/1.0','HTTP/1.1')");
         if (!query.IncludeLoopback)
         {
-            var local = endpoint ? Json("local.address") : "c.source_address";
-            var remote = endpoint ? Json("remote.address") : "c.destination_address";
+            var local = endpoint ? EndpointValue(true, "address") : "c.source_address";
+            var remote = endpoint ? EndpointValue(false, "address") : "c.destination_address";
             string Loopback(string address) => $"(COALESCE({address},'') LIKE '127.%' OR " +
                 $"COALESCE({address},'') IN ('::1','0:0:0:0:0:0:0:1') OR " +
                 $"LOWER(COALESCE({address},'')) LIKE '::ffff:127.%' OR " +

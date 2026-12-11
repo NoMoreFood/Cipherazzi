@@ -489,9 +489,16 @@ try
     var connectionEvidence = await Run(publisher, "--source", endpointJournal, "--syslog", tcp,
         "--allow-plaintext-syslog", "--events", "endpoints", "--once");
     await plain.Until(() => plain.Messages.Count >= beforeConnectionEvidence + 2);
-    var connectionPayload = plain.Messages.Skip(beforeConnectionEvidence).Select(Receiver.Envelope)
-        .Select(value => value.GetProperty("payload")).Single(value => value.GetProperty("kind").GetString() ==
-            "TLS connection").GetProperty("evidence");
+    var endpointPayloads = plain.Messages.Skip(beforeConnectionEvidence).Select(Receiver.Envelope)
+        .Select(value => value.GetProperty("payload")).ToArray();
+    var sockets = endpointPayloads.Single(value => value.GetProperty("kind").GetString() != "TLS connection")
+        .GetProperty("evidence");
+    Check(sockets.GetProperty("local_address").GetString() == "127.0.0.1" &&
+        sockets.GetProperty("remote_address").GetString() == "127.0.0.1" &&
+        sockets.GetProperty("local_port").GetInt32() == 55000 && sockets.GetProperty("remote_port").GetInt32() == 443,
+        "Endpoint snapshots preserve the Collector's socket fields");
+    var connectionPayload = endpointPayloads.Single(value => value.GetProperty("kind").GetString() == "TLS connection")
+        .GetProperty("evidence");
     Check(connectionEvidence.Exit == 0 && connectionPayload.GetProperty("observation").GetString() == "connection" &&
         connectionPayload.GetProperty("handshake_started_us").ValueKind == JsonValueKind.Null &&
         connectionPayload.GetProperty("correlation").GetString()!.StartsWith("Handshake timing unavailable"),

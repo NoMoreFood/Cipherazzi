@@ -43,6 +43,17 @@ internal sealed class Journal(string path, string destination,
     private const int MaximumPolicyIssueLength = 256;
     private const int CompactedPolicyIssueLength = 64;
 
+    private static readonly string[] EvidenceFields =
+    [
+        "group_class", "group_status", "group_standardization", "signature", "signature_class", "dh_bits",
+        "handshake_signature", "dh_parameter_bits", "selected_group_id", "handshake_confirmation",
+        "transport", "quic", "dtls_version", "success", "peer_verified", "selected_alpn", "group_id",
+        "signature_scheme", "local_signature_scheme", "confirmation", "endpoint_confirmations",
+        EndpointSocketFields.LocalAddress, EndpointSocketFields.LocalPort, EndpointSocketFields.RemoteAddress,
+        EndpointSocketFields.RemotePort, "local", "remote", "role", "process_started_us", "handshake_started_us",
+        "operation_started_us", "algorithm", "mode", "key_bits", "correlation", "observation"
+    ];
+
     private SqliteConnection Open(bool write)
     {
         var connection = (SqliteConnection)DatabaseSource.Sqlite(path, write).OpenConnectionAsync()
@@ -309,14 +320,7 @@ internal sealed class Journal(string path, string destination,
                     using var document = JsonDocument.Parse(metadata,
                         new JsonDocumentOptions { MaxDepth = DatabaseSource.MaximumJsonDepth });
                     var evidence = new Dictionary<string, JsonElement>();
-                    foreach (var name in new[]
-                    {
-                        "group_class", "group_status", "signature", "signature_class", "dh_bits", "transport",
-                        "quic", "dtls_version", "success", "peer_verified", "selected_alpn", "group_id",
-                        "signature_scheme", "local_signature_scheme", "confirmation", "endpoint_confirmations",
-                        "local", "remote", "role", "process_started_us", "handshake_started_us", "operation_started_us",
-                        "algorithm", "mode", "key_bits", "correlation", "observation"
-                    })
+                    foreach (var name in EvidenceFields)
                     {
                         if (!document.RootElement.TryGetProperty(name, out var value))
                             continue;

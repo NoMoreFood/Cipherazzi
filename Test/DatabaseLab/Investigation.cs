@@ -58,8 +58,10 @@ internal static class Investigation
                 {
                     ["role"] = unknown ? "unknown" : server ? "server" : "client",
                     ["transport"] = "TCP",
-                    ["local"] = new { address = server ? "192.0.2.2" : "192.0.2.1", port = server ? 443 : 45000 },
-                    ["remote"] = new { address = server ? "192.0.2.1" : "192.0.2.2", port = server ? 45000 : 443 },
+                    ["local_address"] = index == 0 ? "127.0.0.1" : server ? "192.0.2.2" : "192.0.2.1",
+                    ["local_port"] = server ? 443 : 45000,
+                    ["remote_address"] = index == 0 ? "127.0.0.1" : server ? "192.0.2.1" : "192.0.2.2",
+                    ["remote_port"] = server ? 45000 : 443,
                     ["assessment"] = new
                     {
                         first_us = first + index,
@@ -359,6 +361,14 @@ internal static class Investigation
             "\uffff", 0, CancellationToken.None).Rows;
         Check(events.Count == 250 && events.All(row => row.Provider == "Investigation adapter"),
             "Typed endpoint filters preserve bounded paging and interpret client/server socket roles");
+        var localhost = endpointQuery with
+        {
+            Conditions = [.. endpointQuery.Conditions, new(ObservationField.ClientAddress, FilterComparison.Equals,
+                "127.0.0.1")]
+        };
+        Check(Insights.ReadEvents(database, localhost, long.MaxValue, "\uffff", 0, default).Rows.Count == 1 &&
+            Insights.ReadEvents(database, localhost with { IncludeLoopback = false }, long.MaxValue,
+                "\uffff", 0, default).Rows.Count == 0, "Collector socket fields support loopback exclusion");
         // Walk the exact final page without requesting an empty extra page.
         var endpointIds = new HashSet<string>();
         var beforeTime = long.MaxValue;
