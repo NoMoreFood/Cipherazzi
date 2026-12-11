@@ -6,7 +6,13 @@ public sealed record ConnectionRow(
     long Id, long FirstUs, string Time, string Source, string Destination, string Tls,
     string Cipher, string Sni, string Process, string State)
 {
-    public Dictionary<string, string> Values { get; init; } = [];
+    private Dictionary<string, string> summary = [];
+    internal Lazy<Dictionary<string, string>>? ExpandedValues { get; init; }
+    public Dictionary<string, string> Values
+    {
+        get => ExpandedValues?.Value ?? summary;
+        init { summary = value; ExpandedValues = null; }
+    }
     private Lazy<List<ObservationProperty>> properties = new(() => []);
     public List<ObservationProperty> Properties
     {
@@ -15,7 +21,8 @@ public sealed record ConnectionRow(
     }
     public Func<List<ObservationProperty>> PropertyFactory { init => properties = new(value); }
     public string[] Certificates { get; init; } = [];
-    public string Value(string name) => Values.GetValueOrDefault(name, "");
+    public string Value(string name) => ExpandedValues is { IsValueCreated: false } &&
+        summary.TryGetValue(name, out var common) ? common : Values.GetValueOrDefault(name, "");
 }
 
 public sealed record PageCursor(long Time, long Id)

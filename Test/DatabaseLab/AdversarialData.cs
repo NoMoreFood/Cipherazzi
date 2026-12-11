@@ -109,6 +109,12 @@ internal static class AdversarialData
                 throw new InvalidOperationException("Damaged metadata changed the analytics denominator or evidence.");
         }
         results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });
+        var page = Database.Read(source, new Query("", "", false, PageCursor.Newest), default);
+        var damaged = page.Rows.MinBy(row => row.Id)!;
+        if (page.Rows.Count != 2 || !damaged.Value("Findings").Contains("could not be read") ||
+            damaged.Properties.All(property => property.Name != "Read status") ||
+            page.Rows.MaxBy(row => row.Id)!.Value("GroupClass") != "Classical")
+            throw new InvalidOperationException("A damaged row hid its neighbor or lost the evidence warning.");
         File.WriteAllText(Path.Combine(directory, "results.json"), JsonSerializer.Serialize(new
         { result = "passed", scenarios = results }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("Corrupt timestamps, bounded timelines, and damaged metadata recovery passed.");
