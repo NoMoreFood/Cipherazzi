@@ -78,6 +78,13 @@ internal static class AdversarialData
             if (!passed)
                 throw new InvalidOperationException("Analytics failed its corrupt-timestamp deadline. " + failure);
         }
+        using (var borrowed = source.OpenValidated(CancellationToken.None))
+        {
+            var query = new Query("", "", false, PageCursor.Newest);
+            foreach (var dimension in new[] { "Protocol", "Group classification" })
+                if (Insights.ReadAnalytics(source, query, 0, dimension, 20, default, borrowed).Total != 2)
+                    throw new InvalidOperationException("Analytics changed data on a reused connection.");
+        }
         // Damaged metadata retains its observation count without supplying inferred cryptographic evidence.
         using (var writer = new SqliteConnection($"Data Source={path};Pooling=False"))
         {

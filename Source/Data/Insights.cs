@@ -181,9 +181,9 @@ public static class Insights
                 timeline.Add(new(Convert.ToInt64(reader[0]), Convert.ToInt64(reader[1])));
             }
         }
-        if (materialize && source.Provider == DatabaseProvider.SqlServer)
+        if (materialize)
         {
-            using var cleanup = Command("DROP TABLE #analysis_scope");
+            using var cleanup = Command($"DROP TABLE {table}");
             using var registration = cancellation.Register(cleanup.Cancel);
             cleanup.ExecuteNonQueryAsync(cancellation).GetAwaiter().GetResult();
         }
