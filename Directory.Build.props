@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <CipherazziRoot>$(MSBuildThisFileDirectory)</CipherazziRoot>
-    <ProductVersion Condition="'$(ProductVersion)' == ''">1.0.0</ProductVersion>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">1.1.0</ProductVersion>
     <Version>$(ProductVersion)</Version>
     <SignArtifacts Condition="'$(SignArtifacts)' == ''">false</SignArtifacts>
     <PowerShellCommand>pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File</PowerShellCommand>
