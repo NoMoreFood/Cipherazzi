@@ -9,8 +9,8 @@ New-Item -ItemType Directory -Force $cipherArchives | Out-Null
 
 # Pin source archives and verify their contents before making them available to the compiler.
 $cipherPackages = @(
-    @('sqlite', 'https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip',
-        '0a9c8e34352dad46006aa82836d5383bff9dc6bc9ce5a60553c05aa30e6ad1f9', 'sqlite-amalgamation-3540100'),
+    @('sqlite', 'https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip',
+        'c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782', 'sqlite-amalgamation-3550000'),
     @('windivert', 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip',
         '63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15', 'WinDivert-2.2.2-A')
 )

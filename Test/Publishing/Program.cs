@@ -664,10 +664,11 @@ try
         {
             using (entry)
             {
-                if (entry.Id is < 1001 or > 1004 || entry.FormatDescription()?.StartsWith('{') != true)
+                if (entry.Id is < 1001 or > 1004 || entry.FormatDescription()?.StartsWith('{') != true ||
+                    entry.Properties is not [{ Value: string json }, ..])
                     throw new InvalidDataException("An event did not render its registered message.");
                 hasPolicyEvent |= entry.Id == 1004;
-                events.Add(JsonSerializer.Deserialize<JsonElement>((string)entry.Properties[0].Value));
+                events.Add(JsonSerializer.Deserialize<JsonElement>(json));
             }
         }
         var rendered = JsonSerializer.Serialize(events);
