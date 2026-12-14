@@ -159,9 +159,17 @@ def verify(package, payload, output):
             kind, binary, entry = actions[action]
             assert_true(int(kind) & 0xC01 == 0xC01 and binary == "InstallerActions",
                         f"{action} must execute as an elevated deferred DLL action")
-        assert_true(sequence["PrepareJournalDirectory"][1] < sequence["CreateFolders"][1]
-                    and sequence["PrepareJournalDirectory"][0] == "$CaptureDirectory=3",
-                    "Existing journal contents must be validated before directory permissions change")
+        assert_true(sequence["StopServices"][1] < sequence["PrepareJournalDirectory"][1]
+                    < sequence["RemoveFiles"][1] < sequence["CreateFolders"][1] < sequence["StartServices"][1],
+                    "Validate the stopped Collector's journal directory before clearing stale databases")
+        # Restrict cleanup to the default SQLite files. Other journals and configuration can share the folder.
+        removals = {(folder, name.split("|")[-1], mode) for component, folder, name, mode in rows(database,
+                    "SELECT `Component_`, `DirProperty`, `FileName`, `InstallMode` FROM `RemoveFile`")
+                    if component == "CollectorService"}
+        assert_true(removals == {(folder, "capture.db" + suffix, "1")
+                                for folder in ("ResetJournalFolder", "ResetHttpSpyFolder")
+                                for suffix in ("", "-wal", "-shm", "-journal")},
+                    "Collector cleanup must reset both databases and their SQLite sidecars only on installation")
         for label, component in [("Collector", "CollectorService"), ("Relay", "Relay"), ("Publisher", "Publisher")]:
             verify = f"Verify{label}Files"
             condition, order = sequence[verify]
@@ -236,6 +244,8 @@ def verify(package, payload, output):
                                 f"Wrong action for {feature} when selecting {sorted(chosen)}: {requested.value}")
                 selected_components = {component for feature, component in components if feature in chosen}
                 for action, component in [("PrepareJournalDirectory", "CaptureDirectory"),
+                                          ("SetResetJournalFolder", "CollectorService"),
+                                          ("SetResetHttpSpyFolder", "CollectorService"),
                                           ("ConfigureCollectorRecovery", "CollectorService"),
                                           ("ConfigureRelayRecovery", "Relay"),
                                           ("ConfigurePublisherRecovery", "Publisher")]:

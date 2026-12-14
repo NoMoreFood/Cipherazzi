@@ -106,17 +106,30 @@ try
     Send-Http
     Stop-Service Cipherazzi
     (Get-Service Cipherazzi).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+
+    # Restart with the default journal and no ProgramData directory, then switch back to a custom journal.
+    Move-Item -LiteralPath "$journal/service.log" -Destination "$resultRoot/install.log"
+    [IO.Directory]::Delete($journal)
     foreach ($disabled in $false, $true)
     {
-        $database = if ($disabled) { 'hidden.db' } else { 'enabled.db' }
-        @{ db = $database; 'no-http' = $disabled; 'loopback-only' = $true; 'no-process' = $true } |
-            ConvertTo-Json | Set-Content -LiteralPath $configuration -Encoding UTF8
+        $settings = @{ 'no-http' = $disabled; 'loopback-only' = $true; 'no-process' = $true }
+        if ($disabled) { $settings.db = 'hidden.db' }
+        $settings | ConvertTo-Json | Set-Content -LiteralPath $configuration -Encoding UTF8
         Start-Service Cipherazzi
         (Get-Service Cipherazzi).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
         Send-Http
         Start-Sleep -Milliseconds 500
         Stop-Service Cipherazzi
         (Get-Service Cipherazzi).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(20))
+        if (!$disabled)
+        {
+            if (!(Get-Acl -LiteralPath $journal).AreAccessRulesProtected -or
+                !(Select-String -LiteralPath "$journal/service.log" -SimpleMatch 'Starting capture service' -Quiet))
+            {
+                throw 'The service did not restore its protected data directory and startup log.'
+            }
+            Move-Item -LiteralPath "$journal/capture.db" -Destination "$testRoot/enabled.db"
+        }
     }
     $verification = @'
 import json, pathlib, sqlite3, sys

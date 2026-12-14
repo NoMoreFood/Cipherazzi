@@ -18,9 +18,13 @@
     <UIRef Id="CipherazziUI" />
 
     <Binary Id="InstallerActions" SourceFile="$(var.Cipherazzi.InstallerActions.TargetPath)" />
-    <CustomAction Id="SetJournalDirectory" Property="PrepareJournalDirectory" Value="[DATADIR]" />
+    <CustomAction Id="SetJournalDirectory" Property="PrepareJournalDirectory" Value="[JournalFolder]" />
     <CustomAction Id="PrepareJournalDirectory" BinaryRef="InstallerActions" DllEntry="PrepareJournalDirectory"
                   Execute="deferred" Impersonate="no" Return="check" />
+    <SetProperty Id="ResetJournalFolder" Value="[JournalFolder]" After="CostFinalize" Sequence="execute"
+                 Condition="$CollectorService=3 AND !Collector&lt;&gt;3" />
+    <SetProperty Id="ResetHttpSpyFolder" Value="[JournalFolder]HttpSpy\" After="CostFinalize" Sequence="execute"
+                 Condition="$CollectorService=3 AND !Collector&lt;&gt;3" />
     <CustomAction Id="SetCollectorFiles" Property="VerifyCollectorFiles"
                   Value="[#CollectorExe]|[LOOPBACKFOLDER]WinDivert.dll|[LOOPBACKFOLDER]WinDivert64.sys" />
     <CustomAction Id="VerifyCollectorFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
@@ -46,7 +50,7 @@
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="CommonAppDataFolder">
-      <Directory Id="DATADIR" Name="Cipherazzi" />
+      <Directory Id="JournalFolder" Name="Cipherazzi" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="CipherazziPrograms" Name="Cipherazzi" />
@@ -85,6 +89,15 @@
 
     <Component Id="CollectorService" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Id="CollectorExe" Source="$(var.PayloadDirectory)/Cipherazzi.Collector.exe" KeyPath="yes" />
+      <!-- Reset the default journal and its paired HTTP Spy store only when installing Collector. -->
+      <RemoveFile Id="CaptureDb" Name="capture.db" Property="ResetJournalFolder" On="install" />
+      <RemoveFile Id="CaptureWal" Name="capture.db-wal" Property="ResetJournalFolder" On="install" />
+      <RemoveFile Id="CaptureShm" Name="capture.db-shm" Property="ResetJournalFolder" On="install" />
+      <RemoveFile Id="CaptureJournal" Name="capture.db-journal" Property="ResetJournalFolder" On="install" />
+      <RemoveFile Id="HttpSpyDb" Name="capture.db" Property="ResetHttpSpyFolder" On="install" />
+      <RemoveFile Id="HttpSpyWal" Name="capture.db-wal" Property="ResetHttpSpyFolder" On="install" />
+      <RemoveFile Id="HttpSpyShm" Name="capture.db-shm" Property="ResetHttpSpyFolder" On="install" />
+      <RemoveFile Id="HttpSpyJournal" Name="capture.db-journal" Property="ResetHttpSpyFolder" On="install" />
       <RegistryValue Root="HKLM" Key="Software\Cipherazzi" Name="CollectorInstaller" Type="string"
                      Value="$(var.UpgradeCode)" />
       <RegistryValue Root="HKLM" Key="Software\Cipherazzi" Name="CollectorOptions" Type="string"
@@ -105,7 +118,7 @@
       <ServiceControl Id="CollectorLifecycle" Name="Cipherazzi" Start="install" Stop="both"
                       Remove="uninstall" Wait="yes" />
     </Component>
-    <Component Id="CaptureDirectory" Directory="DATADIR" Guid="{50610D2D-869C-4F65-863D-57E8B3DD910C}"
+    <Component Id="CaptureDirectory" Directory="JournalFolder" Guid="{50610D2D-869C-4F65-863D-57E8B3DD910C}"
                Bitness="always64">
       <CreateFolder>
         <PermissionEx Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
@@ -240,8 +253,10 @@
                       Type="raw" Bitness="always64" />
     </Property>
     <InstallExecuteSequence>
-      <Custom Action="SetJournalDirectory" Before="PrepareJournalDirectory" Condition="$CaptureDirectory=3" />
-      <Custom Action="PrepareJournalDirectory" Before="CreateFolders" Condition="$CaptureDirectory=3" />
+      <Custom Action="SetJournalDirectory" Before="PrepareJournalDirectory"
+              Condition="$CaptureDirectory=3 OR $CollectorService=3" />
+      <Custom Action="PrepareJournalDirectory" Before="RemoveFiles"
+              Condition="$CaptureDirectory=3 OR $CollectorService=3" />
       <Custom Action="SetCollectorFiles" After="InstallFiles" Condition="$CollectorService=3" />
       <Custom Action="VerifyCollectorFiles" After="SetCollectorFiles" Condition="$CollectorService=3" />
       <Custom Action="SetRelayFiles" After="VerifyCollectorFiles" Condition="$Relay=3" />

@@ -330,9 +330,13 @@ struct Runtime
             return;
         }
         self.progress(ServicePhase::Starting);
-        log("Starting capture service");
         try
         {
+            // Restore the protected ProgramData folder before opening the log or the default journal.
+            const auto directory = serviceDatabase().parent_path();
+            if (!std::filesystem::exists(directory))
+                FileSecurity::prepareJournalDirectory(directory);
+            log("Starting capture service");
             self.work();
             log("Capture stopped; queues drained");
         }
