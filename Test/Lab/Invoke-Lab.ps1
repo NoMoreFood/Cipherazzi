@@ -55,7 +55,8 @@ try
     Invoke-Command -Session $session -ScriptBlock {
         New-Item -ItemType Directory -Path C:\Cipherazzi -Force | Out-Null
     }
-    $files = @('Cipherazzi.Collector.exe','Cipherazzi.Viewer.exe','Cipherazzi.Relay.exe','Cipherazzi.Viewer.config')
+    $files = @('Cipherazzi.Collector.exe','Cipherazzi.Viewer.exe','Cipherazzi.Relay.exe','Cipherazzi.Viewer.config',
+        'e_sqlite3.dll','Microsoft.Data.SqlClient.SNI.dll')
     $loopbackSource = Join-Path $cipherRoot 'Build/Output/CipherazziLoopback'
     if (Test-Path -LiteralPath $loopbackSource)
     {

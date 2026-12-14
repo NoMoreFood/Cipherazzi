@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import socket
 import sqlite3
 import struct
@@ -19,9 +20,14 @@ def main():
     publisher = payload / "Cipherazzi.Publisher.exe"
     relay = payload / "Cipherazzi.Relay.exe"
 
+    # Require packaged applications to work even when the runtime cannot extract native libraries.
+    blocked = output / "blocked"
+    blocked.touch()
+    environment = dict(os.environ, DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(blocked), DOTNET_DISABLE_GUI_ERRORS="1")
+
     def run(executable, *arguments, success=True):
         result = subprocess.run([str(executable), *map(str, arguments)], capture_output=True,
-                                text=True, timeout=20)
+                                text=True, timeout=20, env=environment)
         assert (result.returncode == 0) == success, result.stdout + result.stderr
         return result.stdout + result.stderr
 
@@ -34,6 +40,8 @@ def main():
     journal = output / "journal.db"
     with sqlite3.connect(journal) as database:
         assert database.execute("SELECT count(*) FROM capture_sessions").fetchone()[0] == 1
+    run(payload / "Cipherazzi.Viewer.exe", "--verify", journal)
+    run(relay, "--help")
     run(collector, "--config", configuration, "--db", output / "override.db")
     assert (output / "override.db").exists()
 
@@ -46,7 +54,7 @@ def main():
         publishing.write_text(json.dumps({"source": "journal.db",
             "syslog": f"tcp://127.0.0.1:{server.getsockname()[1]}", "allow-plaintext-syslog": True}))
         process = subprocess.Popen([str(publisher), "--config", str(publishing), "--once"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
         try:
             with server.accept()[0] as connection:
                 connection.settimeout(10)

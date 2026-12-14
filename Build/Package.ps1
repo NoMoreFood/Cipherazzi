@@ -37,8 +37,13 @@ foreach ($cipherApplication in @('Viewer', 'Relay', 'Publisher'))
     if ($LASTEXITCODE) { throw "$cipherApplication publishing failed." }
     Copy-Item -LiteralPath (Join-Path $cipherPublish "Cipherazzi.$cipherApplication.exe") -Destination $cipherStage
 }
-Copy-Item -LiteralPath (Join-Path $cipherBuild "publish/$Configuration/Viewer/Cipherazzi.Viewer.config") `
-    -Destination $cipherStage
+
+# The managed applications share the same native database libraries beside their executables.
+foreach ($cipherFile in 'Cipherazzi.Viewer.config', 'e_sqlite3.dll', 'Microsoft.Data.SqlClient.SNI.dll')
+{
+    Copy-Item -LiteralPath (Join-Path $cipherBuild "publish/$Configuration/Viewer/$cipherFile") `
+        -Destination $cipherStage
+}
 Copy-Item -LiteralPath (Join-Path $cipherBuild "bin/$Configuration/CipherazziLoopback") `
     -Destination $cipherStage -Recurse
 foreach ($cipherFile in @('Source/Collector/EndpointReport.schema.json',

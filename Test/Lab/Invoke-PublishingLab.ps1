@@ -25,7 +25,8 @@ try
         param($guestRun)
         New-Item -ItemType Directory -Path $guestRun | Out-Null
     }
-    foreach ($file in 'Cipherazzi.Collector.exe', 'Cipherazzi.Publisher.exe')
+    foreach ($file in 'Cipherazzi.Collector.exe', 'Cipherazzi.Publisher.exe',
+        'e_sqlite3.dll', 'Microsoft.Data.SqlClient.SNI.dll')
     {
         Copy-Item -LiteralPath "$cipherRoot\Build\Output\$file" `
             -Destination "$guestRun\$file" -ToSession $session

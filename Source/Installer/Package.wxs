@@ -29,10 +29,12 @@
                   Value="[#CollectorExe]|[LOOPBACKFOLDER]WinDivert.dll|[LOOPBACKFOLDER]WinDivert64.sys" />
     <CustomAction Id="VerifyCollectorFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
                   Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="SetRelayFiles" Property="VerifyRelayFiles" Value="[#RelayExe]" />
+    <CustomAction Id="SetRelayFiles" Property="VerifyRelayFiles"
+                  Value="[#RelayExe]|[#SqliteDll]|[#SqlClientSniDll]" />
     <CustomAction Id="VerifyRelayFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
                   Execute="deferred" Impersonate="no" Return="check" />
-    <CustomAction Id="SetPublisherFiles" Property="VerifyPublisherFiles" Value="[#PublisherExe]" />
+    <CustomAction Id="SetPublisherFiles" Property="VerifyPublisherFiles"
+                  Value="[#PublisherExe]|[#SqliteDll]|[#SqlClientSniDll]" />
     <CustomAction Id="VerifyPublisherFiles" BinaryRef="InstallerActions" DllEntry="VerifyServiceFiles"
                   Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="SetCollectorRecovery" Property="ConfigureCollectorRecovery" Value="Cipherazzi" />
@@ -72,12 +74,16 @@
              Description="Automatically uploads metadata. Requires the RELAYCONFIG configuration file property.">
       <ComponentRef Id="Relay" />
       <ComponentRef Id="RelayExample" />
+      <ComponentRef Id="SqliteLibrary" />
+      <ComponentRef Id="SqlClientSniLibrary" />
       <ComponentRef Id="CaptureDirectory" />
     </Feature>
     <Feature Id="Publisher" Title="Event Publishing Service" Level="1000" AllowAdvertise="no"
              Description="Automatically publishes events. Requires the PUBLISHERCONFIG configuration file property.">
       <ComponentRef Id="Publisher" />
       <ComponentRef Id="PublisherExample" />
+      <ComponentRef Id="SqliteLibrary" />
+      <ComponentRef Id="SqlClientSniLibrary" />
       <ComponentRef Id="CaptureDirectory" />
     </Feature>
     <Feature Id="Viewer" Title="Viewer" Level="1" AllowAdvertise="no"
@@ -85,6 +91,8 @@
              ConfigurableDirectory="INSTALLFOLDER">
       <ComponentRef Id="ViewerApplication" />
       <ComponentRef Id="ViewerDefaults" />
+      <ComponentRef Id="SqliteLibrary" />
+      <ComponentRef Id="SqlClientSniLibrary" />
     </Feature>
 
     <Component Id="CollectorService" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
@@ -147,6 +155,12 @@
     </Component>
     <Component Id="PublisherExample" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Source="$(var.PayloadDirectory)/Publisher.example.json" />
+    </Component>
+    <Component Id="SqliteLibrary" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
+      <File Id="SqliteDll" Source="$(var.PayloadDirectory)/e_sqlite3.dll" DefaultLanguage="0" KeyPath="yes" />
+    </Component>
+    <Component Id="SqlClientSniLibrary" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
+      <File Id="SqlClientSniDll" Source="$(var.PayloadDirectory)/Microsoft.Data.SqlClient.SNI.dll" KeyPath="yes" />
     </Component>
     <Component Id="Relay" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Id="RelayExe" Source="$(var.PayloadDirectory)/Cipherazzi.Relay.exe" KeyPath="yes" />

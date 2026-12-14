@@ -213,6 +213,12 @@ def verify(package, payload, output):
         assert_true(locations.get("WinDivert.dll") == "CipherazziLoopback/WinDivert.dll" and
                     locations.get("WinDivert64.sys") == "CipherazziLoopback/WinDivert64.sys",
                     "The loopback backend is outside the collector's expected directory")
+        for library in ("e_sqlite3.dll", "Microsoft.Data.SqlClient.SNI.dll"):
+            owners = [component for name, _, component in files if name.split("|")[-1] == library]
+            assert_true(locations.get(library) == library and len(owners) == 1 and
+                        {feature for feature, component in components if component in owners} ==
+                        {"Viewer", "Relay", "Publisher"},
+                        f"Every managed application must install the shared {library} beside its executable")
         assert_true(not any(name.split("|")[-1].endswith(".db") for name, _, _ in files),
                     "Capture journals must not be managed installer payload")
         report["payload_files"] = list(locations.values())

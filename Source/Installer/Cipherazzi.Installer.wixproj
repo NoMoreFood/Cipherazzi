@@ -10,6 +10,8 @@
     <Cultures>en-us</Cultures>
     <!-- Same-version major upgrades intentionally include the current product version. -->
     <SuppressIces>$(SuppressIces);ICE61</SuppressIces>
+    <!-- The SQLite package supplies a version without a language. SqliteDll explicitly uses neutral language. -->
+    <SuppressSpecificWarnings>$(SuppressSpecificWarnings);1101</SuppressSpecificWarnings>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>

@@ -55,8 +55,10 @@ try
         -Destination "$cipherGuestRun\Cipherazzi.Tests.exe" -ToSession $cipherSession
     Copy-Item -LiteralPath (Join-Path $cipherRoot 'Test/Integration/LoopbackCapture.py') `
         -Destination "$cipherGuestRun\LoopbackCapture.py" -ToSession $cipherSession
-    Copy-Item -LiteralPath (Join-Path $cipherPayload 'Cipherazzi.Publisher.exe') `
-        -Destination "$cipherGuestRun\Cipherazzi.Publisher.exe" -ToSession $cipherSession
+    foreach ($file in 'Cipherazzi.Publisher.exe', 'e_sqlite3.dll', 'Microsoft.Data.SqlClient.SNI.dll')
+    {
+        Copy-Item -LiteralPath (Join-Path $cipherPayload $file) -Destination $cipherGuestRun -ToSession $cipherSession
+    }
     Copy-Item -LiteralPath $cipherPublishingTests -Destination "$cipherGuestRun\Publishing.Tests.exe" `
         -ToSession $cipherSession
     $cipherOpenSsl = Join-Path $cipherRoot 'Build/Temp/Work/lab-payload/openssl/openssl.exe'
