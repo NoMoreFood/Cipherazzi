@@ -162,9 +162,7 @@ public static class Database
         DatabaseSource.AddParameter(command, "@time", query.Before.Time);
         DatabaseSource.AddParameter(command, "@id", query.Before.Id);
         using var registration = cancellation.Register(command.Cancel);
-        if (query.PageSize is < MinimumPageSize or > MaximumPageSize)
-            throw new ArgumentOutOfRangeException(nameof(query),
-                $"Page size must be between {MinimumPageSize} and {MaximumPageSize}.");
+
         // A live page can retain observations whose last write predates its revision.
         var previous = previousPage is not null && previousPage.Stamp == knownStamp &&
             previousPage.Stamp.Identity == stamp.Identity && previousPage.Stamp.Revision < stamp.Revision &&
