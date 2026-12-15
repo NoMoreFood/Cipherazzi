@@ -236,8 +236,7 @@ public static class HttpSpyStore
             };
             conditions.Append(" AND (").Append(string.Join(" OR ", columns.Select(column =>
                 $"{column} LIKE @t{index} ESCAPE '\\'"))).Append(')');
-            DatabaseSource.AddParameter(command, "@t" + index, "%" +
-                term.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%");
+            DatabaseSource.AddParameter(command, "@t" + index, "%" + InvestigationSql.Escape(term) + "%");
         }
         return conditions.ToString();
     }
