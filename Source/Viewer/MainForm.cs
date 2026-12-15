@@ -1134,7 +1134,7 @@ internal sealed partial class MainForm : Form
             {
                 // Apply a bounded window in place so selection and the reader's scroll position survive new arrivals.
                 var hadSelection = SelectedRow is not null;
-                var position = grid.FindPosition(rows, snapshot.Rows, row => row.Id);
+                var position = grid.FindPosition(rows, snapshot.Rows, row => row.Identity);
                 var horizontalOffset = grid.HorizontalScrollingOffset;
                 applying = true;
                 rows = snapshot.Rows;
@@ -1193,7 +1193,7 @@ internal sealed partial class MainForm : Form
         if (rows.Count != updated.Count)
             return false;
         for (var index = 0; index < rows.Count; ++index)
-            if (rows[index].Id != updated[index].Id)
+            if (!ReferenceEquals(rows[index], updated[index]) && rows[index].Identity != updated[index].Identity)
                 return false;
 
         var previous = rows;
@@ -1225,7 +1225,7 @@ internal sealed partial class MainForm : Form
             details.Clear(rows.Count == 0 ? "No matching observations." : "No observation selected.");
             return;
         }
-        var key = $"{source?.CacheKey}:{row.Id}:{string.Join('|', row.Certificates)}";
+        var key = $"{source?.CacheKey}:{row.Identity}:{string.Join('|', row.Certificates)}";
         if (key == detailKey)
         {
             details.ShowObservation(row, certificateProperties, row.Certificates);
@@ -1250,7 +1250,7 @@ internal sealed partial class MainForm : Form
             properties = [new("Certificates", "Read Status", error.Message)];
         }
         if (IsDisposed || key != detailKey || token.IsCancellationRequested || SelectedRow is not { } current ||
-            current.Id != row.Id)
+            current.Identity != row.Identity)
             return;
         certificateProperties = properties;
         details.ShowObservation(current, certificateProperties, current.Certificates);
@@ -1270,7 +1270,7 @@ internal sealed partial class MainForm : Form
             // Read and validate the linked certificate without blocking selection or collection.
             var der = await Task.Run(() => CertificateInventory.ReadDer(selectedSource, hash, cancellation.Token),
                 cancellation.Token);
-            if (closing || IsDisposed || source != selectedSource || SelectedRow?.Id != row.Id ||
+            if (closing || IsDisposed || source != selectedSource || SelectedRow?.Identity != row.Identity ||
                 cancellation.IsCancellationRequested)
                 return;
             CertificatesView.DisplayCertificate(der, Handle);
@@ -1280,7 +1280,7 @@ internal sealed partial class MainForm : Form
         catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            if (!closing && !IsDisposed && source == selectedSource && SelectedRow?.Id == row.Id)
+            if (!closing && !IsDisposed && source == selectedSource && SelectedRow?.Identity == row.Identity)
                 status.Text = "Certificate could not be opened. " + error.Message;
         }
         finally

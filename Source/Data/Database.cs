@@ -21,6 +21,7 @@ public sealed record ConnectionRow(
     }
     public Func<List<ObservationProperty>> PropertyFactory { init => properties = new(value); }
     public string[] Certificates { get; init; } = [];
+    public (string Run, string Flow) Identity => (Value("Run"), Value("Flow"));
     public string Value(string name) => ExpandedValues is { IsValueCreated: false } &&
         summary.TryGetValue(name, out var common) ? common : Values.GetValueOrDefault(name, "");
 }

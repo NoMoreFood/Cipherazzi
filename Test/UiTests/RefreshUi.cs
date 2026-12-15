@@ -105,6 +105,22 @@ internal static class RefreshUi
                 Check(!ReferenceEquals(rows[0], updatedRows[0]) && ReferenceEquals(rows[1], updatedRows[1]) &&
                     grid.CurrentRow?.Index == 1 && ReferenceEquals(inspector.SelectedObject, inspected),
                     "A live update replaces its decoded row and preserves the untouched inspector and selection");
+
+                // Reuse a retired row number for a different flow at the same position in the live page.
+                command.CommandText = """
+                    BEGIN IMMEDIATE;
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    DELETE FROM connection_certificates WHERE (run_id,flow_id) IN
+                        (SELECT run_id,flow_id FROM connections WHERE id=@id);
+                    UPDATE connections SET flow_id=(SELECT max(flow_id)+1 FROM connections),
+                        change_revision=(SELECT revision FROM metadata) WHERE id=@id;
+                    COMMIT;
+                    """;
+                command.Parameters.AddWithValue("@id", rows[1].Id);
+                command.ExecuteNonQuery();
+                command.Parameters.Clear();
+                await Until(() => Field<List<ConnectionRow>>(window, "rows")[1].Identity != rows[1].Identity);
+                Check(grid.CurrentRow is null, "Retention clears selection when another flow reuses the row ID");
                 live.Checked = false;
 
                 // Each inactive data set stays cached while readiness coverage can still change.
