@@ -294,38 +294,46 @@ try
         "--events", "health", "--start-now", "--once");
     var beforeTail = plain.Messages.Count;
     Check(skipped.Exit == 0, "A new destination can start at the current journal revision");
-    // Keep the publisher alive through synchronous heartbeat writes and receiver waits.
+
+    // Keep the run shorter than the health interval so periodic updates cannot race the warning.
     var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var tail = RunProcess(publisher, ["--source", journal, "--syslog", tcp, "--allow-plaintext-syslog",
-        "--events", "health", "--poll-ms", "100", "--health-seconds", "5", "--duration", "30"], ready);
+        "--events", "health", "--poll-ms", "100", "--duration", "30"], ready);
     await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
     var duplicate = await Run(publisher, "--source", journal, "--syslog", tcp,
         "--allow-plaintext-syslog", "--once");
     Check(duplicate.Exit != 0 && duplicate.Text.Contains("already using", StringComparison.Ordinal),
         "A duplicate publisher cannot use the same journal and destination");
     Check(plain.Messages.Count == beforeTail, "Starting at the current revision does not backfill history");
-    Fixtures.Heartbeat(journal, true);
-    await plain.Until(() => plain.Messages.Count > beforeTail);
-    for (var attempt = 0; attempt < 30; attempt++)
+
+    // A socket write precedes the cursor commit. Wait for both before changing the session again.
+    using (var writer = new SqliteConnection($"Data Source={journal};Pooling=False"))
     {
-        Fixtures.Heartbeat(journal, true);
-        await Task.Delay(30);
+        writer.Open();
+        using var acknowledged = writer.CreateCommand();
+        acknowledged.CommandText = "SELECT max(acknowledged_revision)=(SELECT revision FROM metadata) " +
+            "FROM replication_consumers";
+        async Task Heartbeat(bool running, int losses, int expected)
+        {
+            Fixtures.Heartbeat(writer, running, losses);
+            await plain.Until(() => plain.Messages.Count >= beforeTail + expected &&
+                Convert.ToInt64(acknowledged.ExecuteScalar()) == 1);
+        }
+
+        await Heartbeat(true, 0, 1);
+        await Heartbeat(true, 0, 1);
+        await Heartbeat(true, 1, 2);
+        Check(plain.Messages.Last().StartsWith("<132>1", StringComparison.Ordinal),
+            "New capture losses publish a warning without waiting for the health interval");
+        await Heartbeat(false, 1, 3);
+        Check(Receiver.Envelope(plain.Messages.Last()).GetProperty("payload")
+            .GetProperty("status").GetString() == "stopped",
+            "A capture status change bypasses health throttling");
+        var tailed = await tail;
+        Check(tailed.Exit == 0 && plain.Messages.Count - beforeTail == 3,
+            "Live health changes are coalesced and a timed publisher stops cleanly");
+        Fixtures.Heartbeat(writer, false);
     }
-    var beforeWarning = plain.Messages.Count;
-    Fixtures.Heartbeat(journal, true, 1);
-    await plain.Until(() => plain.Messages.Count > beforeWarning);
-    Check(plain.Messages.Last().StartsWith("<132>1", StringComparison.Ordinal),
-        "New capture losses publish a warning without waiting for the health interval");
-    var beforeStopped = plain.Messages.Count;
-    Fixtures.Heartbeat(journal, false, 1);
-    await plain.Until(() => plain.Messages.Count > beforeStopped);
-    Check(Receiver.Envelope(plain.Messages.Last()).GetProperty("payload")
-        .GetProperty("status").GetString() == "stopped",
-        "A capture status change bypasses health throttling");
-    var tailed = await tail;
-    Check(tailed.Exit == 0 && plain.Messages.Count - beforeTail is >= 3 and <= 5,
-        "Live health changes are coalesced and a timed publisher stops cleanly");
-    Fixtures.Heartbeat(journal, false);
     await Run(publisher, "--source", journal, "--syslog", tcp, "--allow-plaintext-syslog", "--unregister");
 
     // Policy delivery uses the actual publisher, parser journal, and receiver across updates and restarts.

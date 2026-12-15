@@ -3,10 +3,8 @@ using Microsoft.Data.Sqlite;
 
 internal static class Fixtures
 {
-    public static void Heartbeat(string path, bool running, long losses = 0)
+    public static void Heartbeat(SqliteConnection connection, bool running, long losses = 0)
     {
-        using var connection = new SqliteConnection($"Data Source={path};Pooling=False");
-        connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = """
             BEGIN IMMEDIATE;
