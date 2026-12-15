@@ -63,9 +63,15 @@ struct HttpExchange
 
 namespace HttpSpyDetail
 {
+struct Http1Headers
+{
+    std::string recorded, host, contentType, upgrade;
+    size_t length{};
+    bool hasLength{}, chunked{}, close{}, expectContinue{};
+    [[nodiscard]] bool parse(std::string_view fields, bool response, const HttpSpyOptions& options);
+};
+
 void unfoldHeaders(std::string& head);
-std::string_view trimmed(std::string_view value);
-std::string lowered(std::string_view value);
 void addHeader(std::string& text, std::string_view name, std::string_view value, const HttpSpyOptions& options);
 void addBody(std::vector<uint8_t>& body, uint64_t& total, Bytes bytes, size_t limit);
 }

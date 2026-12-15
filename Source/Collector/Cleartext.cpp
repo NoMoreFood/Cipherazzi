@@ -210,6 +210,37 @@ int http1Status(std::string_view line)
     return httpStatusCode(line.substr(9, 3));
 }
 
+bool parseHttpRequestLine(std::string_view line, std::string_view& method, std::string_view& target)
+{
+    // Require a complete request line before treating arbitrary text as HTTP.
+    const auto space = line.find(' ');
+    if (space == std::string_view::npos || !validToken(line.substr(0, space)) ||
+        (!line.ends_with(" HTTP/1.0") && !line.ends_with(" HTTP/1.1")) || line.size() <= space + 10)
+        return false;
+    method = line.substr(0, space);
+    target = line.substr(space + 1, line.size() - space - 10);
+    return std::ranges::none_of(target, [](unsigned char ch) { return ch <= 32 || ch == 127; });
+}
+
+bool parseHttpField(std::string_view line, std::string_view& name, std::string_view& value)
+{
+    const auto colon = line.find(':');
+    if (colon == std::string_view::npos || !validToken(line.substr(0, colon)))
+        return false;
+    name = line.substr(0, colon);
+    value = trim(line.substr(colon + 1));
+    return std::ranges::none_of(value, invalidHttpFieldByte);
+}
+
+bool parseHttpChunkSize(std::string_view line, size_t& size)
+{
+    // A chunk extension may follow the hexadecimal size with optional whitespace.
+    const auto digits = trim(line.substr(0, line.find(';')));
+    const auto end = digits.data() + digits.size();
+    const auto result = std::from_chars(digits.data(), end, size, 16);
+    return result.ec == std::errc{} && result.ptr == end;
+}
+
 bool parseHttpContentLength(std::string_view value, size_t& length, bool& seen)
 {
     size_t parsed{};
@@ -257,14 +288,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
         if (state)
             state->upgradeSettings.reset();
 
-        // Require a complete request line before treating arbitrary text as HTTP; targets are never retained.
-        const auto space = first.find(' ');
-        if (space > 32 || !validToken(first.substr(0, space)) ||
-            (!first.ends_with(" HTTP/1.0") && !first.ends_with(" HTTP/1.1")) || first.size() <= space + 10)
-            return false;
-        method = first.substr(0, space);
-        const auto target = first.substr(space + 1, first.size() - space - 10);
-        if (std::ranges::any_of(target, [](unsigned char ch) { return ch <= 32 || ch == 127; }))
+        std::string_view target;
+        if (!parseHttpRequestLine(first, method, target) || method.size() > 32)
             return false;
     }
     const bool tunnel = responseTo == HttpMethod::Connect && status >= 200 && status < 300;
@@ -281,12 +306,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
             return false;
         if (end == position)
             break;
-        const auto line = text.substr(position, end - position);
-        const auto colon = line.find(':');
-        if (colon > 128 || !validToken(line.substr(0, colon)))
-            return false;
-        const auto name = line.substr(0, colon), value = trim(line.substr(colon + 1));
-        if (std::ranges::any_of(value, invalidHttpFieldByte))
+        std::string_view name, value;
+        if (!parseHttpField(text.substr(position, end - position), name, value) || name.size() > 128)
             return false;
         if (!response && equalsIgnoreCase(name, "Host"))
         {

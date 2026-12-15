@@ -1,4 +1,5 @@
 #include "Proxy.h"
+#include "Cleartext.h"
 #include "Loopback.h"
 #include "Model.h"
 #include "Processes.h"
@@ -20,7 +21,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -434,28 +434,6 @@ struct TlsConn
     }
 };
 
-static bool headerToken(std::string_view value, std::string_view expected)
-{
-    // HTTP token lists are case-insensitive; a substring is not a token.
-    while (!value.empty())
-    {
-        const auto comma = value.find(',');
-        auto token = value.substr(0, comma);
-        const auto first = token.find_first_not_of(" \t");
-        if (first != std::string_view::npos)
-        {
-            token = token.substr(first, token.find_last_not_of(" \t") - first + 1);
-            if (std::ranges::equal(token, expected, [](char a, char b)
-            { return std::tolower(static_cast<unsigned char>(a)) == b; }))
-                return true;
-        }
-        if (comma == std::string_view::npos)
-            break;
-        value.remove_prefix(comma + 1);
-    }
-    return false;
-}
-
 static bool readLine(TlsConn& tls, std::string& line, size_t* remaining = nullptr)
 {
     line.clear();
@@ -499,67 +477,30 @@ static bool readLine(TlsConn& tls, std::string& line, size_t* remaining = nullpt
     }
 }
 
-struct ProxyHeaders
+static bool readHeaders(TlsConn& source, size_t& remaining, std::string& wire, HttpSpyDetail::Http1Headers& headers,
+    bool response, const HttpSpyOptions& options)
 {
-    std::string recorded, host, contentType;
-    int64_t contentLength{-1};
-    bool chunked{}, close{}, expectContinue{};
-
-    bool read(TlsConn& source, size_t& remaining, std::string& wire, const HttpSpyOptions& options)
+    const auto start = wire.size();
+    std::string part;
+    do
     {
-        const auto start = wire.size();
-        std::string part;
-        do
-        {
-            if (!readLine(source, part, &remaining))
-                return false;
-            wire.append(part).append("\r\n");
-        } while (!part.empty());
+        if (!readLine(source, part, &remaining))
+            return false;
+        wire.append(part).append("\r\n");
+    } while (!part.empty());
 
-        // Interpret and record the same logical fields that reach the peer.
-        HttpSpyDetail::unfoldHeaders(wire);
-        auto fields = std::string_view(wire).substr(start);
-        while (!fields.empty())
-        {
-            const auto endLine = fields.find("\r\n");
-            const auto line = fields.substr(0, endLine);
-            fields.remove_prefix(endLine + 2);
-            if (line.empty())
-                return true;
-            const auto colon = line.find(':');
-            if (colon == std::string_view::npos || !colon || line.starts_with(' ') || line.starts_with('\t'))
-                return false;
-            const auto name = HttpSpyDetail::trimmed(line.substr(0, colon));
-            const auto value = HttpSpyDetail::trimmed(line.substr(colon + 1));
-            const auto lower = HttpSpyDetail::lowered(name);
-            if (!options.credentials && credentialHeader(lower))
-                HttpSpyDetail::addHeader(recorded, name, value, options);
-            else
-                recorded.append(line).append("\r\n");
-            if (lower == "host") host = value;
-            else if (lower == "content-type") contentType = value;
-            else if (lower == "content-length")
-            {
-                int64_t length{};
-                const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), length);
-                if (error == std::errc{} && end == value.data() + value.size() && length >= 0)
-                    contentLength = length;
-            }
-            else if (lower == "transfer-encoding" && headerToken(value, "chunked")) chunked = true;
-            else if (lower == "connection" && headerToken(value, "close")) close = true;
-            else if (lower == "expect" && headerToken(value, "100-continue")) expectContinue = true;
-        }
-        return false;
-    }
-};
+    // Interpret and record the same logical fields that reach the peer.
+    HttpSpyDetail::unfoldHeaders(wire);
+    return headers.parse(std::string_view(wire).substr(start), response, options);
+}
 
-static bool relayBytes(TlsConn& src, TlsConn& dst, std::optional<int64_t> count,
+static bool relayBytes(TlsConn& src, TlsConn& dst, std::optional<size_t> count,
     std::vector<uint8_t>& body, size_t limit, uint64_t& total)
 {
     uint8_t buffer[8192];
     while (!count || *count > 0)
     {
-        const size_t size = count ? static_cast<size_t>(std::min<int64_t>(*count, sizeof(buffer))) : sizeof(buffer);
+        const auto size = count ? std::min(*count, sizeof(buffer)) : sizeof(buffer);
         const auto read = src.read(buffer, size);
         if (read <= 0)
             return !count && read == 0;
@@ -586,13 +527,8 @@ static bool relayChunked(TlsConn& src, TlsConn& dst,
     for (;;)
     {
         if (!relayLine()) return false;
-        int64_t chunkSize = 0;
-        // The size may be followed by optional whitespace and chunk extensions.
-        const auto end = line.data() + line.size();
-        const auto [p, ec] = std::from_chars(line.data(), end, chunkSize, 16);
-        const auto rest = std::string_view(p, end);
-        if (ec != std::errc{} || p == line.data() || chunkSize < 0 ||
-            rest.find_first_not_of(" \t") < std::min(rest.find(';'), rest.size()))
+        size_t chunkSize{};
+        if (!parseHttpChunkSize(line, chunkSize))
             return false;
         if (chunkSize == 0)
         {
@@ -604,7 +540,8 @@ static bool relayChunked(TlsConn& src, TlsConn& dst,
             }
             return false;
         }
-        if (!relayBytes(src, dst, chunkSize, body, limit, total) || !relayLine()) return false;
+        if (!relayBytes(src, dst, chunkSize, body, limit, total) || !relayLine() || !line.empty())
+            return false;
     }
 }
 
@@ -1258,18 +1195,15 @@ struct Proxy::Impl
                 break;
             }
             auto started = nowUs();
-            auto sp1 = requestLine.find(' ');
-            auto sp2 = requestLine.rfind(' ');
-            if (sp1 == std::string::npos || sp1 == sp2) break;
-            auto method = requestLine.substr(0, sp1);
-            auto target = requestLine.substr(sp1 + 1, sp2 - sp1 - 1);
-            auto version = requestLine.substr(sp2 + 1);
+            std::string_view method, target;
+            if (!parseHttpRequestLine(requestLine, method, target))
+                break;
 
             // Read and forward request headers.
-            ProxyHeaders request;
+            HttpSpyDetail::Http1Headers request;
             {
                 auto head = requestLine + "\r\n";
-                if (!request.read(client, requestHeadRemaining, head, options))
+                if (!readHeaders(client, requestHeadRemaining, head, request, false, options))
                 {
                     ++proxy.failed;
                     note(failure, client.failure == ERROR_BUFFER_OVERFLOW ? "request headers exceeded 64 KiB" :
@@ -1283,7 +1217,7 @@ struct Proxy::Impl
             int statusCode = 0;
             int64_t responseStart = 0;
             std::string reasonPhrase;
-            ProxyHeaders response;
+            HttpSpyDetail::Http1Headers response;
             size_t responseHeadRemaining = MaximumHttpHeadBytes;
             auto readHead = [&](bool untilContinue)
             {
@@ -1292,13 +1226,13 @@ struct Proxy::Impl
                     std::string respLine;
                     if (!readLine(server, respLine, &responseHeadRemaining) || respLine.empty()) return false;
                     responseStart = nowUs();
-                    auto rsp1 = respLine.find(' ');
-                    statusCode = rsp1 != std::string::npos ? std::atoi(respLine.c_str() + rsp1 + 1) : 0;
-                    auto rsp2 = respLine.find(' ', rsp1 + 1);
-                    reasonPhrase = rsp2 != std::string::npos ? respLine.substr(rsp2 + 1) : std::string{};
+                    statusCode = http1Status(respLine);
+                    if (!statusCode)
+                        return false;
+                    reasonPhrase = respLine.size() > 13 ? respLine.substr(13) : std::string{};
                     response = {};
                     auto head = respLine + "\r\n";
-                    if (!response.read(server, responseHeadRemaining, head, options) ||
+                    if (!readHeaders(server, responseHeadRemaining, head, response, true, options) ||
                         !client.write(head.data(), head.size()))
                         return false;
                     const bool interim = statusCode >= 100 && statusCode < 200 && statusCode != 101;
@@ -1310,7 +1244,7 @@ struct Proxy::Impl
             uint64_t reqBytes = 0;
             bool headRead = false, complete = true;
             std::string failureNote;
-            if (request.expectContinue && (request.chunked || request.contentLength > 0))
+            if (request.expectContinue && (request.chunked || request.length))
             {
                 complete = readHead(true);
                 if (!complete) failureNote = "Reading the response headers failed.";
@@ -1322,8 +1256,8 @@ struct Proxy::Impl
             {
                 if (request.chunked)
                     complete = relayChunked(client, server, reqBody, options.bodyBytes, reqBytes);
-                else if (request.contentLength > 0)
-                    complete = relayBytes(client, server, request.contentLength, reqBody, options.bodyBytes, reqBytes);
+                else if (request.length)
+                    complete = relayBytes(client, server, request.length, reqBody, options.bodyBytes, reqBytes);
                 if (!complete) failureNote = "Relaying the request body failed.";
             }
             auto requestEnd = nowUs();
@@ -1340,9 +1274,8 @@ struct Proxy::Impl
             {
                 if (response.chunked)
                     complete = relayChunked(server, client, respBody, options.bodyBytes, respBytes);
-                else if (response.contentLength >= 0)
-                    complete = relayBytes(server, client, response.contentLength, respBody,
-                        options.bodyBytes, respBytes);
+                else if (response.hasLength)
+                    complete = relayBytes(server, client, response.length, respBody, options.bodyBytes, respBytes);
                 else
                 {
                     complete = relayBytes(server, client, std::nullopt, respBody, options.bodyBytes, respBytes);
@@ -1367,7 +1300,7 @@ struct Proxy::Impl
             exchange.connectionClientPort = upstream.port;
             exchange.transport = "tcp";
             exchange.scheme = "https";
-            exchange.version = version;
+            exchange.version = requestLine.substr(requestLine.size() - 8);
             exchange.method = method;
             exchange.host = request.host.empty() ? sni : request.host;
             exchange.target = target;

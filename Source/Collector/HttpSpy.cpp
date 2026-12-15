@@ -8,6 +8,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <ranges>
 #include <stdexcept>
 
 namespace Cipherazzi
@@ -148,10 +149,53 @@ void addHeader(std::string& text, std::string_view name, std::string_view value,
     text.append("\r\n");
 }
 
-struct Field
+bool Http1Headers::parse(std::string_view fields, bool response, const HttpSpyOptions& options)
 {
-    std::string_view name, value;
-};
+    // Replay and the live proxy must agree on body boundaries before consuming the next message.
+    auto token = [](std::string_view value, std::string_view expected)
+    {
+        return std::ranges::any_of(value | std::views::split(','), [&](auto part)
+        {
+            return lowered(trimmed(std::string_view(part))) == expected;
+        });
+    };
+    bool transfer = false;
+    while (!fields.empty())
+    {
+        const auto end = fields.find("\r\n");
+        const auto line = fields.substr(0, end);
+        if (line.empty())
+            break;
+        fields = end == std::string_view::npos ? std::string_view{} : fields.substr(end + 2);
+        std::string_view name, value;
+        if (!parseHttpField(line, name, value))
+            return false;
+        const auto lower = lowered(name);
+        if (lower == "content-length")
+        {
+            if (!parseHttpContentLength(value, length, hasLength))
+                return false;
+        }
+        else if (lower == "transfer-encoding")
+        {
+            transfer = true;
+            if (!parseHttpTransferEncoding(value, chunked))
+                return false;
+        }
+        else if (!response && lower == "host")
+        {
+            if (!host.empty() && host != value)
+                return false;
+            host = value;
+        }
+        else if (response && lower == "content-type") contentType = value.substr(0, HttpExchange::ContentTypeLimit);
+        else if (response && lower == "upgrade") upgrade = value;
+        else if (lower == "connection" && token(value, "close")) close = true;
+        else if (lower == "expect" && token(value, "100-continue")) expectContinue = true;
+        addHeader(recorded, name, value, options);
+    }
+    return !transfer || (!hasLength && (response || chunked));
+}
 
 bool matches(std::string_view data, std::string_view token)
 {
@@ -194,7 +238,7 @@ private:
     struct Pending
     {
         HttpExchange exchange;
-        bool head{}, connect{}, requestDone{}, responseStarted{};
+        bool requestDone{};
     };
     struct Stream
     {
@@ -203,10 +247,6 @@ private:
         uint64_t remaining{};
     };
     bool head(int direction, std::string_view view, int64_t timestampUs);
-    bool request(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
-        int64_t timestampUs);
-    bool response(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
-        int64_t timestampUs);
     void body(int direction, Bytes bytes);
     void end(int direction, int64_t timestampUs);
     HttpContext& context_;
@@ -215,8 +255,6 @@ private:
     std::deque<Pending> pending_;
     Pending* requesting_{};
     bool stopped_{};
-    bool chunked_{}, hasLength_{};
-    size_t length_{};
 };
 
 bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
@@ -306,10 +344,8 @@ bool Http1Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
                     end(direction, timestampUs);
                 break;
             }
-            uint64_t size = 0;
-            const auto digits = line.substr(0, line.find(';'));
-            const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), size, 16);
-            if (parsed.ec != std::errc{} || parsed.ptr != digits.data() + digits.size())
+            size_t size{};
+            if (!parseHttpChunkSize(line, size))
                 return false;
             stream.buffer.clear();
             stream.remaining = size;
@@ -329,142 +365,77 @@ bool Http1Parser::head(int direction, std::string_view view, int64_t timestampUs
         return true;
     const auto first = view.find("\r\n");
     const auto line = view.substr(0, first);
-    auto rest = first == std::string_view::npos ? std::string_view{} : view.substr(first + 2);
-    std::vector<Field> fields;
-    std::string headers;
-    bool transfer = false;
-    chunked_ = hasLength_ = false;
-    length_ = 0;
-    while (!rest.empty())
+    Http1Headers headers;
+    if (first != std::string_view::npos && !headers.parse(view.substr(first + 2), direction != 0, options_))
+        return false;
+
+    // Pair the final response with the oldest outstanding request.
+    if (direction)
     {
-        const auto end = rest.find("\r\n");
-        const auto part = rest.substr(0, end);
-        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 2);
-        if (part.empty())
-            continue;
-        const auto colon = part.find(':');
-        if (colon == std::string_view::npos || colon == 0)
+        const auto status = http1Status(line);
+        if (!status || pending_.empty())
             return false;
-        const Field field{trimmed(part.substr(0, colon)), trimmed(part.substr(colon + 1))};
-        fields.push_back(field);
-        addHeader(headers, field.name, field.value, options_);
-        const auto name = lowered(field.name);
-        if (name == "content-length")
+        if (status < 200 && status != 101)
+            return true;
+        auto& exchange = pending_.front().exchange;
+        exchange.status = status;
+        if (line.size() > 13)
+            exchange.reason = trimmed(line.substr(13));
+        exchange.responseHeaders = std::move(headers.recorded);
+        exchange.responseStartUs = timestampUs;
+        exchange.contentType = std::move(headers.contentType);
+        const bool tunnel = exchange.method == "CONNECT" && status >= 200 && status < 300;
+        if (status == 101 || tunnel)
         {
-            if (!parseHttpContentLength(field.value, length_, hasLength_))
-                return false;
+            stopped_ = true;
+            exchange.note = tunnel ? "Tunnel established" :
+                "Switched protocols" + (headers.upgrade.empty() ? "" : " to " + headers.upgrade);
+            if (tunnel)
+            {
+                context_.tunnel = true;
+                context_.tunnelHost = exchange.target;
+                if (context_.tls)
+                    exchange.note += "; traffic inside this TLS tunnel is not decoded.";
+            }
         }
-        else if (name == "transfer-encoding")
+        if (stopped_ || exchange.method == "HEAD" || status == 204 || status == 304)
         {
-            transfer = true;
-            if (!parseHttpTransferEncoding(field.value, chunked_))
-                return false;
+            end(direction, timestampUs);
+            return true;
         }
     }
-    if (transfer && (hasLength_ || (direction == 0 && !chunked_)))
-        return false;
-    return direction == 0 ? request(line, fields, std::move(headers), timestampUs) :
-        response(line, fields, std::move(headers), timestampUs);
-}
+    else
+    {
+        std::string_view method, target;
+        if (!parseHttpRequestLine(line, method, target) || pending_.size() >= MaximumPipeline)
+            return false;
+        requesting_ = &pending_.emplace_back();
+        auto& exchange = requesting_->exchange;
+        exchange = context_.create(timestampUs);
+        exchange.sequence = context_.sequence++;
+        exchange.version = line.substr(line.size() - 8);
+        exchange.method = method;
+        exchange.target = target;
+        exchange.requestHeaders = std::move(headers.recorded);
+        if (method == "CONNECT")
+            exchange.host = target;
+        else if (!headers.host.empty())
+            exchange.host = std::move(headers.host);
+    }
 
-bool Http1Parser::request(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
-    int64_t timestampUs)
-{
-    const auto first = line.find(' '), last = line.rfind(' ');
-    if (first == std::string_view::npos || last <= first || !line.substr(last + 1).starts_with("HTTP/1."))
-        return false;
-    if (pending_.size() >= MaximumPipeline)
-        return false;
-    Pending item;
-    auto& exchange = item.exchange;
-    exchange = context_.create(timestampUs);
-    exchange.sequence = context_.sequence++;
-    exchange.version = std::string(line.substr(last + 1));
-    exchange.method = std::string(line.substr(0, first));
-    exchange.target = std::string(trimmed(line.substr(first + 1, last - first - 1)));
-    exchange.requestHeaders = std::move(headers);
-    for (const auto& field : fields)
-        if (lowered(field.name) == "host")
-            exchange.host = std::string(field.value);
-    item.head = exchange.method == "HEAD";
-    item.connect = exchange.method == "CONNECT";
-    if (item.connect)
-        exchange.host = exchange.target;
-    pending_.push_back(std::move(item));
-    requesting_ = &pending_.back();
-    auto& stream = streams_[0];
-    if (chunked_)
+    // Requests without a length have no body. Responses without a length end when the server closes.
+    auto& stream = streams_[direction];
+    if (headers.chunked)
         stream.phase = Stream::Phase::ChunkSize;
-    else if (hasLength_ && length_)
+    else if (headers.length)
     {
         stream.phase = Stream::Phase::Length;
-        stream.remaining = length_;
+        stream.remaining = headers.length;
     }
-    else
-        end(0, timestampUs);
-    return true;
-}
-
-bool Http1Parser::response(std::string_view line, const std::vector<Field>& fields, std::string&& headers,
-    int64_t timestampUs)
-{
-    const auto status = http1Status(line);
-    if (!status)
-        return false;
-
-    // Interim responses precede the final one for the same request.
-    if (status < 200 && status != 101)
-        return true;
-    if (pending_.empty())
-        return false;
-    auto& item = pending_.front();
-    auto& exchange = item.exchange;
-    exchange.status = status;
-    exchange.reason = line.size() > 13 ? std::string(trimmed(line.substr(13))) : std::string{};
-    exchange.responseHeaders = std::move(headers);
-    exchange.responseStartUs = timestampUs;
-    item.responseStarted = true;
-    std::string upgrade;
-    for (const auto& field : fields)
-    {
-        const auto name = lowered(field.name);
-        if (name == "content-type")
-            exchange.contentType = std::string(field.value.substr(0, HttpExchange::ContentTypeLimit));
-        else if (name == "upgrade")
-            upgrade = std::string(field.value);
-    }
-    auto& stream = streams_[1];
-    if (status == 101 || (item.connect && status >= 200 && status < 300))
-    {
-        exchange.note = status == 101 ? "Switched protocols" + (upgrade.empty() ? "" : " to " + upgrade) :
-            "Tunnel established";
-        stopped_ = true;
-        if (item.connect)
-        {
-            context_.tunnel = true;
-            context_.tunnelHost = exchange.target;
-            if (context_.tls)
-                exchange.note += "; traffic inside this TLS tunnel is not decoded.";
-        }
-        end(1, timestampUs);
-        return true;
-    }
-    if (item.head || status == 204 || status == 304)
-        end(1, timestampUs);
-    else if (chunked_)
-        stream.phase = Stream::Phase::ChunkSize;
-    else if (hasLength_)
-    {
-        if (length_)
-        {
-            stream.phase = Stream::Phase::Length;
-            stream.remaining = length_;
-        }
-        else
-            end(1, timestampUs);
-    }
-    else
+    else if (direction && !headers.hasLength)
         stream.phase = Stream::Phase::Close;
+    else
+        end(direction, timestampUs);
     return true;
 }
 
@@ -485,7 +456,7 @@ void Http1Parser::end(int direction, int64_t timestampUs)
             return;
         requesting_->exchange.requestEndUs = timestampUs;
         requesting_->requestDone = true;
-        if (!requesting_->responseStarted)
+        if (!requesting_->exchange.status)
             context_.emit(requesting_->exchange.pendingSnapshot());
         requesting_ = nullptr;
         return;

@@ -152,7 +152,7 @@ def http1(session, secure_name):
     session.write(1, b'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie:\r\n track=abc\r\n'
                   b'Content-Length: 5\r\n\r\nhello'
                   b'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n'
-                  b'6\r\n{"a":1\r\n2\r\n}\n\r\n0\r\n\r\n')
+                  b'6 ;part=first\r\n{"a":1\r\n2\r\n}\n\r\n0\r\n\r\n')
     session.read(0)
 
 
@@ -367,6 +367,7 @@ def main():
     malformed_responses = [
         b'HTTP/1.1 200 OK\r\nContent-Length: 3oops\r\n\r\nabc',
         b'HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Length: 3\r\n\r\nabc',
+        b'HTTP/1.1 200 OK\r\nBad Header: value\r\nContent-Length: 3\r\n\r\nabc',
         b'HTTP/1.1 20x OK\r\nContent-Length: 3\r\n\r\nabc',
         b'HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n',
         b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip\r\n\r\n3\r\nabc\r\n0\r\n\r\n',

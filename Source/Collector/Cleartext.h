@@ -52,6 +52,9 @@ CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort);
 int httpStatusCode(std::string_view digits);
 int http1Status(std::string_view line);
 constexpr bool invalidHttpFieldByte(unsigned char ch) { return ch != '\t' && (ch < 32 || ch == 127); }
+[[nodiscard]] bool parseHttpRequestLine(std::string_view line, std::string_view& method, std::string_view& target);
+[[nodiscard]] bool parseHttpField(std::string_view line, std::string_view& name, std::string_view& value);
+[[nodiscard]] bool parseHttpChunkSize(std::string_view line, size_t& size);
 [[nodiscard]] bool parseHttpContentLength(std::string_view value, size_t& length, bool& seen);
 [[nodiscard]] bool parseHttpTransferEncoding(std::string_view value, bool& chunked);
 [[nodiscard]] bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chunked,

@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cctype>
 #include <string_view>
 #include <windows.h>
@@ -637,12 +636,8 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                     continue;
                 }
                 const auto line = std::string_view(reinterpret_cast<const char*>(pending.data()), lineSize);
-                const auto extension = line.find(';');
                 size_t size{};
-                const auto result = std::from_chars(line.data(), line.data() +
-                    (extension == std::string_view::npos ? line.size() : extension), size, 16);
-                if (result.ec != std::errc{} || result.ptr != line.data() +
-                    (extension == std::string_view::npos ? line.size() : extension))
+                if (!parseHttpChunkSize(line, size))
                     return false;
                 consumed += lineSize + 2;
                 textChunkRemaining_ = size;
