@@ -35,6 +35,8 @@ bool validToken(std::string_view value)
     });
 }
 
+constexpr bool invalidHttpFieldByte(unsigned char ch) { return ch != '\t' && (ch < 32 || ch == 127); }
+
 std::string_view trim(std::string_view text)
 {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
@@ -194,7 +196,7 @@ bool parseHttp2Settings(Bytes bytes, Http2Settings& settings)
     return true;
 }
 
-int httpStatusCode(std::string_view digits)
+static int httpStatusCode(std::string_view digits)
 {
     if (digits.size() != 3 || digits[0] < '1' || digits[0] > '5' || digits[1] < '0' || digits[1] > '9' ||
         digits[2] < '0' || digits[2] > '9')
@@ -239,6 +241,55 @@ bool parseHttpChunkSize(std::string_view line, size_t& size)
     const auto end = digits.data() + digits.size();
     const auto result = std::from_chars(digits.data(), end, size, 16);
     return result.ec == std::errc{} && result.ptr == end;
+}
+
+bool HttpStreamHeaders::add(std::string_view name, std::string_view value)
+{
+    // HPACK and QPACK preserve field order. Pseudo-fields are unique and precede regular fields.
+    if (name.empty() || value.size() != trim(value).size() || std::ranges::any_of(value, invalidHttpFieldByte))
+        return false;
+    if (name.front() == ':')
+    {
+        if (regular || value.empty() || value.find_first_of(" \t") != std::string_view::npos)
+            return false;
+        pseudo = true;
+        if (response)
+        {
+            if (name != ":status" || status)
+                return false;
+            status = httpStatusCode(value);
+            return status && status != 101;
+        }
+        if (name == ":method" && method.empty() && validToken(value)) method = value;
+        else if (name == ":scheme" && scheme.empty() && validToken(value)) scheme = value;
+        else if (name == ":authority" && authority.empty()) authority = value;
+        else if (name == ":path" && path.empty()) path = value;
+        else if (name == ":protocol" && !extended && validToken(value)) extended = true;
+        else return false;
+        return true;
+    }
+
+    // A Host field can supply a missing authority, but cannot contradict it.
+    regular = true;
+    if (!response && name == "host")
+    {
+        if (!authority.empty() && authority != value)
+            return false;
+        authority = value;
+    }
+    return std::ranges::all_of(name, lowerTokenChar) && name != "connection" &&
+        name != "upgrade" && name != "transfer-encoding" && name != "keep-alive" && name != "proxy-connection" &&
+        (name != "te" || (!response && equalsIgnoreCase(value, "trailers")));
+}
+
+bool HttpStreamHeaders::complete() const
+{
+    if (response)
+        return status != 0;
+    if (method == "CONNECT" && !extended)
+        return !authority.empty() && scheme.empty() && path.empty();
+    return !method.empty() && !scheme.empty() && !path.empty() &&
+        (!extended || (method == "CONNECT" && !authority.empty()));
 }
 
 bool parseHttpContentLength(std::string_view value, size_t& length, bool& seen)

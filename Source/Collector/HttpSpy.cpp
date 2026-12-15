@@ -4,7 +4,6 @@
 #include "Hpack.h"
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -18,6 +17,59 @@ HttpExchange HttpExchange::pendingSnapshot() const
     auto snapshot = *this;
     snapshot.state = "pending";
     return snapshot;
+}
+
+static void addHeader(std::string& text, std::string_view name, std::string_view value, bool redact)
+{
+    text.append(name).append(": ");
+    if (redact)
+        text.append("[redacted, " + std::to_string(value.size()) + " characters]");
+    else
+        text.append(value);
+    text.append("\r\n");
+}
+
+bool HttpExchange::applyHeaders(std::span<const std::pair<std::string, std::string>> fields,
+    bool response, bool trailers, int64_t timestampUs, const HttpSpyOptions& options)
+{
+    // Validate the whole section before recording it.
+    HttpStreamHeaders headers{response};
+    std::string_view type;
+    std::string text;
+    for (const auto& [name, value] : fields)
+    {
+        if (!headers.add(name, value))
+            return false;
+        if (name.front() == ':')
+            continue;
+        if (name == "content-type")
+            type = value;
+        addHeader(text, name, value, options.redact(name));
+    }
+
+    // Interim responses leave the stream waiting for its final status. Trailers only append regular fields.
+    auto& output = response ? responseHeaders : requestHeaders;
+    if ((trailers ? headers.pseudo : !headers.complete()) || text.size() > MaximumFieldSectionBytes - output.size())
+        return false;
+    if (!trailers && response)
+    {
+        if (headers.status < 200)
+            return true;
+        status = headers.status;
+        responseStartUs = timestampUs;
+        contentType = type.substr(0, ContentTypeLimit);
+    }
+    else if (!trailers)
+    {
+        method = std::move(headers.method);
+        target = headers.path.empty() ? headers.authority : std::move(headers.path);
+        if (!headers.scheme.empty())
+            scheme = std::move(headers.scheme);
+        if (!headers.authority.empty())
+            host = std::move(headers.authority);
+    }
+    output += text;
+    return true;
 }
 
 void HttpExchange::addBody(int direction, Bytes bytes, size_t limit)
@@ -139,16 +191,6 @@ void unfoldHeaders(std::string& head)
     }
 }
 
-void addHeader(std::string& text, std::string_view name, std::string_view value, const HttpSpyOptions& options)
-{
-    text.append(name).append(": ");
-    if (!options.credentials && credentialHeader(lowered(name)))
-        text.append("[redacted, " + std::to_string(value.size()) + " characters]");
-    else
-        text.append(value);
-    text.append("\r\n");
-}
-
 bool Http1Headers::parse(std::string_view fields, bool response, const HttpSpyOptions& options)
 {
     // Replay and the live proxy must agree on body boundaries before consuming the next message.
@@ -192,7 +234,7 @@ bool Http1Headers::parse(std::string_view fields, bool response, const HttpSpyOp
         else if (response && lower == "upgrade") upgrade = value;
         else if (lower == "connection" && token(value, "close")) close = true;
         else if (lower == "expect" && token(value, "100-continue")) expectContinue = true;
-        addHeader(recorded, name, value, options);
+        addHeader(recorded, name, value, options.redact(lower));
     }
     return !transfer || (!hasLength && (response || chunked));
 }
@@ -653,62 +695,30 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
         return true;
     const auto id = side.blockStream;
     const bool last = (side.blockFlags & 1) != 0;
-    std::string text, method, scheme, authority, path;
-    int status = 0;
-    std::string contentType;
-    for (const auto& [name, value] : fields)
-    {
-        if (name.starts_with(':'))
-        {
-            if (name == ":method") method = value;
-            else if (name == ":scheme") scheme = value;
-            else if (name == ":authority") authority = value;
-            else if (name == ":path") path = value;
-            else if (name == ":status") std::from_chars(value.data(), value.data() + value.size(), status);
-            continue;
-        }
-        addHeader(text, name, value, options_);
-        if (name == "content-type")
-            contentType = value.substr(0, HttpExchange::ContentTypeLimit);
-    }
     auto found = streams_.find(id);
-    if (direction == 0)
+    if (found == streams_.end())
     {
-        if (found == streams_.end())
-        {
-            if ((id & 1) == 0 || method.empty() || streams_.size() >= MaximumStreams)
-                return false;
-            Stream stream;
-            auto& exchange = stream.exchange;
-            exchange = context_.create(timestampUs);
-            exchange.sequence = context_.sequence++;
-            exchange.version = "HTTP/2";
-            exchange.method = method;
-            exchange.target = path.empty() ? authority : path;
-            if (!authority.empty())
-                exchange.host = authority;
-            if (!scheme.empty())
-                exchange.scheme = scheme;
-            exchange.requestHeaders = std::move(text);
-            found = streams_.emplace(id, std::move(stream)).first;
-        }
-        else
-            found->second.exchange.requestHeaders += text;
+        // Responses on untracked streams still contribute to the HPACK table.
+        if (direction)
+            return true;
+        if (!(id & 1) || streams_.size() >= MaximumStreams)
+            return false;
+        auto exchange = context_.create(timestampUs);
+        if (!exchange.applyHeaders(fields, false, false, timestampUs, options_))
+            return false;
+        exchange.sequence = context_.sequence++;
+        exchange.version = "HTTP/2";
+        found = streams_.emplace(id, Stream{std::move(exchange)}).first;
     }
     else
     {
-        if (found == streams_.end() || (status >= 100 && status < 200))
-            return true;
         auto& stream = found->second;
-        if (!stream.exchange.status)
-        {
-            stream.exchange.status = status;
-            stream.exchange.responseStartUs = timestampUs;
-            stream.exchange.responseHeaders = std::move(text);
-            stream.exchange.contentType = contentType;
-        }
-        else
-            stream.exchange.responseHeaders += text;
+        const bool trailers = !direction || stream.exchange.status;
+        if ((direction ? stream.responseDone : stream.requestDone) || (trailers && !last) ||
+            !stream.exchange.applyHeaders(fields, direction != 0, trailers, timestampUs, options_))
+            return false;
+        if (direction && !stream.exchange.status)
+            return !last;
     }
     if (last)
         end(direction, found, timestampUs);

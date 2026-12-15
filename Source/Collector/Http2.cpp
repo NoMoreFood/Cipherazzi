@@ -1,7 +1,6 @@
 #include "Http2.h"
 
 #include <algorithm>
-#include <set>
 
 namespace Cipherazzi
 {
@@ -166,59 +165,31 @@ bool Http2Stream::frame(const Sink& sink)
 bool Http2Stream::headers(const Sink& sink)
 {
     // Decode HPACK with an allocation cap and retain only the same public fields as HTTP/1.x.
-    std::string method, status, authority, host, authentication;
-    std::set<std::string> pseudo;
-    bool regular = false;
+    const bool response = direction_ != state_.http2Client && !push_;
+    HttpStreamHeaders section{response};
+    std::string authentication;
     if (!decoder_.decode(block_, [&](std::string_view name, std::string_view value)
     {
-        // HTTP/2 permits lowercase token names and field values without control characters.
-        if (name.empty() || std::ranges::any_of(value, invalidHttpFieldByte))
+        if (!section.add(name, value))
             return false;
-        if (name.front() == ':')
-        {
-            if (regular || !pseudo.insert(std::string(name)).second)
-                return false;
-            if (name == ":method") method = value;
-            else if (name == ":status") status = value;
-            else if (name == ":authority") authority = value;
-            else if (name != ":scheme" && name != ":path" && name != ":protocol") return false;
-        }
-        else
-        {
-            regular = true;
-            if (!std::ranges::all_of(name, lowerTokenChar) || name == "connection" ||
-                name == "upgrade" || name == "transfer-encoding" ||
-                name == "keep-alive" || name == "proxy-connection" || (name == "te" && value != "trailers"))
-                return false;
-            if (name == "host")
-            {
-                if (!host.empty() && host != value)
-                    return false;
-                host = value;
-            }
-            if (name == "authorization" || name == "proxy-authorization" ||
-                name == "www-authenticate" || name == "proxy-authenticate")
-                authentication += std::string(name) + ": " + std::string(value) + "\r\n";
-        }
+        if (name == "authorization" || name == "proxy-authorization" ||
+            name == "www-authenticate" || name == "proxy-authenticate")
+            authentication += std::string(name) + ": " + std::string(value) + "\r\n";
         return true;
     }))
         return false;
-    if (pseudo.empty())
+    if (!section.pseudo)
         return true;
-    const bool response = direction_ != state_.http2Client && !push_;
-    if (response ? status.empty() || !method.empty() || pseudo.size() != 1 :
-        method.empty() || !status.empty() || (method != "CONNECT" &&
-            (!pseudo.contains(":path") || !pseudo.contains(":scheme"))))
-        return false;
-    if (!authority.empty() && !host.empty() && authority != host)
+    if (!section.complete())
         return false;
     if (push_)
         return true;
 
     // Reuse authentication parsing without copying targets, cookies, or bodies into evidence.
-    std::string metadata = response ? "HTTP/1.1 " + status + "\r\n" : method + " / HTTP/1.1\r\n";
-    if (!response && (!authority.empty() || !host.empty()))
-        metadata += "Host: " + (authority.empty() ? host : authority) + "\r\n";
+    std::string metadata = response ? "HTTP/1.1 " + std::to_string(section.status) + "\r\n" :
+        section.method + " / HTTP/1.1\r\n";
+    if (!response && !section.authority.empty())
+        metadata += "Host: " + section.authority + "\r\n";
     metadata += authentication + "\r\n";
     Json fields;
     size_t length = 0;

@@ -23,17 +23,16 @@ struct HttpSpyOptions
     size_t queueBytes{MaximumStreamInspectionBytes};
     // Live writers may flush secrets after the TCP connection has already closed.
     int64_t secretWaitUs{};
-};
 
-// Headers whose values are secrets: credentials, session cookies, and API, session, or CSRF tokens. The decoded
-// message store masks them unless the options keep credentials.
-inline bool credentialHeader(std::string_view lowerName)
-{
-    constexpr std::string_view names[]{"authorization", "proxy-authorization", "proxy-authenticate", "cookie",
-        "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token", "x-session-token",
-        "x-csrf-token", "x-xsrf-token", "x-amz-security-token"};
-    return std::ranges::contains(names, lowerName);
-}
+    // Mask credentials, session cookies, and API, session, or CSRF tokens in the decoded message store.
+    bool redact(std::string_view lowerName) const
+    {
+        constexpr std::string_view names[]{"authorization", "proxy-authorization", "proxy-authenticate", "cookie",
+            "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token", "x-refresh-token",
+            "x-session-token", "x-csrf-token", "x-xsrf-token", "x-amz-security-token"};
+        return !credentials && std::ranges::contains(names, lowerName);
+    }
+};
 
 // Counts for the store's session row, in order: HTTPS connections, decoded, without secrets, unsupported, failed,
 // messages, and logged secrets.
@@ -57,6 +56,8 @@ struct HttpExchange
     std::vector<uint8_t> requestBody, responseBody;
     uint64_t requestBytes{}, responseBytes{};
     HttpExchange pendingSnapshot() const;
+    [[nodiscard]] bool applyHeaders(std::span<const std::pair<std::string, std::string>> fields,
+        bool response, bool trailers, int64_t timestampUs, const HttpSpyOptions& options);
     void addBody(int direction, Bytes bytes, size_t limit);
     size_t memory() const;
 };
@@ -72,7 +73,6 @@ struct Http1Headers
 };
 
 void unfoldHeaders(std::string& head);
-void addHeader(std::string& text, std::string_view name, std::string_view value, const HttpSpyOptions& options);
 void addBody(std::vector<uint8_t>& body, uint64_t& total, Bytes bytes, size_t limit);
 }
 

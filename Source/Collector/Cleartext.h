@@ -36,6 +36,14 @@ struct Http2Settings
 {
     uint32_t headerTable{4096}, frameLimit{16384};
 };
+struct HttpStreamHeaders
+{
+    bool response, regular{}, pseudo{}, extended{};
+    std::string method, scheme, authority, path;
+    int status{};
+    [[nodiscard]] bool add(std::string_view name, std::string_view value);
+    [[nodiscard]] bool complete() const;
+};
 struct HttpState
 {
     enum class Upgrade : uint8_t { None, Tunnel, Other } upgrade{};
@@ -49,9 +57,7 @@ struct HttpState
 enum class CleartextProtocol : uint8_t { None, Http, Smtp, Imap, Pop3, Ftp };
 
 CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort);
-int httpStatusCode(std::string_view digits);
 int http1Status(std::string_view line);
-constexpr bool invalidHttpFieldByte(unsigned char ch) { return ch != '\t' && (ch < 32 || ch == 127); }
 [[nodiscard]] bool parseHttpRequestLine(std::string_view line, std::string_view& method, std::string_view& target);
 [[nodiscard]] bool parseHttpField(std::string_view line, std::string_view& name, std::string_view& value);
 [[nodiscard]] bool parseHttpChunkSize(std::string_view line, size_t& size);

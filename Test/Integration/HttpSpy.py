@@ -161,15 +161,16 @@ def http2(session):
     client = PREFACE + frame(4) + frame(4, flags=1)
     get = (literal(':method', 'GET') + literal(':scheme', 'https') + literal(':authority', 'httpspy.test') +
            literal(':path', '/h2?x=1') + literal('authorization', 'Bearer hunter2') + literal('accept', '*/*'))
-    post = (literal(':method', 'POST') + literal(':scheme', 'https') + literal(':authority', 'httpspy.test') +
-            literal(':path', '/upload') + literal('content-type', 'application/octet-stream'))
+    post = (literal(':method', 'POST') + literal(':scheme', 'https') + literal(':path', '/upload') +
+            literal('host', 'upload.test') + literal('content-type', 'application/octet-stream'))
     client += frame(1, 1, get, 5) + frame(1, 3, post, 4) + frame(0, 3, b'part-one,')
     session.write(0, client)
     session.read(1)
     ok = literal(':status', '200') + literal('content-type', 'text/plain') + literal('set-cookie', 'a=b')
     created = literal(':status', '201') + literal('content-type', 'text/plain')
-    server = frame(4) + frame(4, flags=1) + frame(1, 1, ok, 4) + frame(1, 3, created[:9], 0)
-    server += frame(9, 3, created[9:], 4) + frame(0, 1, b'hello h2', 1) + frame(0, 3, b'done', 1)
+    server = frame(4) + frame(4, flags=1) + frame(1, 1, literal(':status', '103'), 4)
+    server += frame(1, 1, ok, 4) + frame(1, 3, created[:9]) + frame(9, 3, created[9:], 4)
+    server += frame(0, 1, b'hello h2') + frame(1, 1, literal('x-trailer', 'done'), 5) + frame(0, 3, b'done', 1)
     session.write(1, server)
     session.read(0)
 
@@ -296,7 +297,9 @@ def main():
         assert (get['method'], get['target'], get['host'], get['status'], get['version']) == \
             ('GET', '/h2?x=1', 'httpspy.test', 200, 'HTTP/2'), get
         assert bytes(get['response_body']) == b'hello h2' and 'redacted' in get['request_headers'], get
-        assert (post['method'], post['target'], post['status']) == ('POST', '/upload', 201), post
+        assert 'x-trailer: done' in get['response_headers'] and 'a=b' not in get['response_headers'], get
+        assert (post['method'], post['target'], post['host'], post['status']) == \
+            ('POST', '/upload', 'upload.test', 201), post
         assert bytes(post['request_body']) == b'part-one,part-two' and bytes(post['response_body']) == b'done', post
         assert post['response_start_us'] < post['request_end_us'] <= post['ended_us'], post
         assert post['state'] == 'complete' and get['state'] == 'complete'
@@ -382,11 +385,35 @@ def main():
         link.send(0, b'GET /malformed HTTP/1.1\r\nHost: framing.test\r\n\r\n')
         link.send(1, response)
         link.close()
+    request = literal(':method', 'GET') + literal(':scheme', 'http') + literal(':path', '/malformed')
+    malformed_h2 = [
+        frame(1, 1, literal(':status', '200x'), 5),
+        frame(1, 1, literal(':status', '101'), 5),
+        frame(1, 1, literal(':status', '200') + literal(':status', '204'), 5),
+        frame(1, 1, literal('content-type', 'text/plain'), 5),
+        frame(1, 1, literal(':status', '200'), 4) + frame(1, 1, literal(':status', '204'), 5),
+        frame(0, 1, b'no headers', 1),
+    ]
+    # A malformed second stream must also leave the first in-flight request incomplete.
+    bad_requests = [
+        literal(':method', 'BA D') + literal(':scheme', 'http') + literal(':path', '/'),
+        literal(':method', 'GET') + literal(':scheme', 'http') + literal(':path', '/bad path'),
+        request + literal(':protocol', 'websocket'),
+        request + literal('accept', 'text/plain '),
+    ]
+    cases = [(b'', response) for response in malformed_h2]
+    cases += [(frame(1, 3, bad, 5), frame(1, 1, literal(':status', '200'), 5)) for bad in bad_requests]
+    for index, (extra, response) in enumerate(cases, len(malformed_responses)):
+        link = Wire(malformed_packets, clock, 9100 + index)
+        link.open()
+        link.send(0, PREFACE + frame(4) + frame(1, 1, request, 5) + extra)
+        link.send(1, frame(4) + response)
+        link.close()
     malformed_capture = output / 'malformed.pcap'
     pcap(malformed_capture, malformed_packets)
     run(args.collector, output, 'malformed.db', malformed_capture, None)
     malformed, _ = database(output, 'malformed.db')
-    for index in range(len(malformed_responses)):
+    for index in range(len(malformed_responses) + len(cases)):
         observed = malformed.get(9100 + index, [])
         assert len(observed) == 1 and observed[0]['state'] == 'partial', \
             (index, [(row['state'], row['note']) for row in observed])

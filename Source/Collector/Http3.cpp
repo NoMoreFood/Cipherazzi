@@ -1,5 +1,4 @@
 #include "Http3.h"
-#include "Cleartext.h"
 
 #include <algorithm>
 #include <set>
@@ -613,80 +612,20 @@ bool Http3Flow::headers(Stream& stream, uint64_t id, int direction)
         return true;
     auto& exchange = message->exchange;
 
-    // Validate pseudo-fields before publishing a request or adding redacted regular headers.
-    std::set<std::string> pseudo;
-    std::string method, scheme, authority, path, text, contentType;
-    bool regular = false;
-    int status = 0;
-    for (const auto& [name, value] : fields)
-    {
-        const auto token = std::string_view(name).substr(!name.empty() && name[0] == ':' ? 1 : 0);
-        if (token.empty() || !std::ranges::all_of(token, lowerTokenChar) ||
-            value.find_first_of("\r\n") != std::string::npos || value.contains('\0'))
-            return false;
-        if (name[0] == ':')
-        {
-            if (trailers || regular || !pseudo.insert(name).second)
-                return false;
-            if (!response && name == ":method") method = value;
-            else if (!response && name == ":scheme") scheme = value;
-            else if (!response && name == ":authority") authority = value;
-            else if (!response && name == ":path") path = value;
-            else if (!response && name == ":protocol") {}
-            else if (response && name == ":status")
-            {
-                status = httpStatusCode(value);
-                if (!status)
-                    return false;
-            }
-            else
-                return false;
-        }
-        else
-        {
-            regular = true;
-            HttpSpyDetail::addHeader(text, name, value, owner_.options());
-            if (name == "content-type")
-                contentType = value.substr(0, HttpExchange::ContentTypeLimit);
-            if (name == "host" && authority.empty())
-                authority = value;
-        }
-    }
-    if (!trailers)
-    {
-        if (response)
-        {
-            if (!status || status == 101)
-                return false;
-            if (status < 200)
-                return true;
-            exchange.status = status;
-            exchange.responseStartUs = stream.blockUs;
-            exchange.contentType = contentType;
-        }
-        else
-        {
-            if (method.empty() || (method != "CONNECT" && (scheme.empty() || path.empty())) ||
-                (method == "CONNECT" && authority.empty()))
-                return false;
-            message->started = true;
-            exchange.startedUs = promise ? stream.blockUs : stream.firstUs;
-            if (!promise && stream.early)
-                exchange.note = "Request began in accepted QUIC 0-RTT data.";
-            exchange.method = method;
-            exchange.target = path.empty() ? authority : path;
-            if (!scheme.empty())
-                exchange.scheme = scheme;
-            if (!authority.empty())
-                exchange.host = authority;
-        }
-    }
-    else
-        stream.trailers = true;
-    auto& output = response ? exchange.responseHeaders : exchange.requestHeaders;
-    if (text.size() > Limit - output.size())
+    if ((trailers && stream.trailers) ||
+        !exchange.applyHeaders(fields, response, trailers, stream.blockUs, owner_.options()))
         return false;
-    output += text;
+    if (response && !exchange.status)
+        return true;
+    if (!response && !trailers)
+    {
+        message->started = true;
+        exchange.startedUs = promise ? stream.blockUs : stream.firstUs;
+        if (!promise && stream.early)
+            exchange.note = "Request began in accepted QUIC 0-RTT data.";
+    }
+    if (trailers)
+        stream.trailers = true;
     if (promise)
         end(key, 0, stream.blockUs, message->canceled ? CanceledPush : "");
     else
