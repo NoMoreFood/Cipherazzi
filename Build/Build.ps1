@@ -16,8 +16,15 @@ if ($Sign -and !$Publish -and !$Installer) { throw 'Use -Sign with -Publish or -
 $cipherRoot = Split-Path $PSScriptRoot
 $cipherVswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 if (!(Test-Path -LiteralPath $cipherVswhere)) { throw 'Visual Studio 2026 or its Build Tools are required.' }
-$cipherVs = & $cipherVswhere -latest -products * -version '[18.0,19.0)' `
-    -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$cipherVsOptions = '-latest', '-products', '*', '-version', '[18.0,19.0)', '-requires',
+    'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+$cipherVs = & $cipherVswhere @cipherVsOptions -property installationPath
+if (!$cipherVs)
+{
+    # A pending restart hides an installed toolchain from the default query.
+    $cipherVs = & $cipherVswhere @cipherVsOptions -all -format json | ConvertFrom-Json |
+        Where-Object isRebootRequired | Select-Object -ExpandProperty installationPath
+}
 if (!$cipherVs) { throw 'Install the Visual Studio 2026 C++ workload and Windows SDK.' }
 $cipherMsbuild = Join-Path $cipherVs 'MSBuild/Current/Bin/amd64/MSBuild.exe'
 $cipherJobs = $NativeJobs
