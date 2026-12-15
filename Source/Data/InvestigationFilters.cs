@@ -148,20 +148,20 @@ internal static class InvestigationSql
         var rows = source.Provider switch
         {
             DatabaseProvider.SqlServer => $"OPENJSON({document}) host_fields CROSS APPLY " +
-                "OPENJSON(CASE WHEN host_fields.[type] IN (4,5) THEN host_fields.value ELSE '[]' END) h",
-            DatabaseProvider.PostgreSql => "JSONB_ARRAY_ELEMENTS_TEXT(CASE WHEN " +
+                "OPENJSON(CASE WHEN host_fields.[type]=4 THEN host_fields.value ELSE '[]' END) h",
+            DatabaseProvider.PostgreSql => "JSONB_ARRAY_ELEMENTS(CASE WHEN " +
                 $"JSONB_TYPEOF(({document})::jsonb->'http_hosts')='array' THEN " +
                 $"({document})::jsonb->'http_hosts' ELSE '[]'::jsonb END) h(value)",
             _ => $"json_each({document},'$.http_hosts') h"
         };
-        var type = source.Provider switch
+        var (type, value) = source.Provider switch
         {
-            DatabaseProvider.SqlServer => source.JsonKeyEquals("host_fields.[key]", "http_hosts") +
-                " AND h.type=1 AND ",
-            DatabaseProvider.Sqlite => "h.type='text' AND ",
-            _ => ""
+            DatabaseProvider.SqlServer => (source.JsonKeyEquals("host_fields.[key]", "http_hosts") +
+                " AND h.type=1", "h.value"),
+            DatabaseProvider.PostgreSql => ("jsonb_typeof(h.value)='string'", "(h.value#>>'{}')"),
+            _ => ("typeof(h.key)='integer' AND h.type='text'", "h.value")
         };
-        var matches = $"EXISTS (SELECT 1 FROM {rows} WHERE {type}{predicate("h.value")})";
+        var matches = $"EXISTS (SELECT 1 FROM {rows} WHERE {type} AND {predicate(value)})";
         return source.Provider == DatabaseProvider.Sqlite ?
             "CASE WHEN c.http_hosts THEN " + matches + " ELSE 0 END" : matches;
     }

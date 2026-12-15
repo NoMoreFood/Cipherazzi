@@ -157,10 +157,11 @@ internal static class Investigation
             command.Parameters.Clear();
             command.CommandText = """
                 UPDATE connections SET sni='SEARCHCHECK-padded-host-key',
-                    crypto_json=json_set(crypto_json,'$.http_hosts ',json('["padded-alias.test"]'))
+                    crypto_json=json_set(crypto_json,'$.http_hosts ',json('["padded-alias.test"]'),
+                        '$.http_hosts',json('{"0":"object-alias.test"}'))
                 WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
                 UPDATE connections SET sni='SEARCHCHECK-neighbor-host-key',
-                    crypto_json=json_set(crypto_json,'$.http_hosts',json('["valid-neighbor.test"]'),
+                    crypto_json=json_set(crypto_json,'$.http_hosts',json('["valid-neighbor.test",987654321]'),
                         '$.http_hosts ',json('["padded-neighbor.test"]'))
                 WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
                 """ + DatabaseSource.RebuildEvidenceColumns;
@@ -302,6 +303,8 @@ internal static class Investigation
             (FilterComparison.Contains, "searchcheck-sigma-ς", 0),
             (FilterComparison.Equals, "escaped-alias.test", 1),
             (FilterComparison.Equals, "padded-alias.test", 0),
+            (FilterComparison.Equals, "object-alias.test", 0),
+            (FilterComparison.Equals, "987654321", 0),
             (FilterComparison.Equals, "valid-neighbor.test", 1),
             (FilterComparison.Equals, "padded-neighbor.test", 0)
         })
