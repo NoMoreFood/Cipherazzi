@@ -2,6 +2,8 @@
 #include <ws2tcpip.h>
 #include <wincrypt.h>
 #include <algorithm>
+#include <charconv>
+#include <chrono>
 #include "Telemetry.h"
 #include "Crypto.h"
 #include "Processes.h"
@@ -33,49 +35,55 @@ std::string readReport(const std::filesystem::path& file, uintmax_t limit, const
     return text;
 }
 
-int64_t javaTimestamp(const std::string& value)
+int64_t javaTimestamp(std::string_view value)
 {
     // JFR JSON uses ISO timestamps; retain microseconds and the explicit offset.
-    if (value.size() < 20)
+    using namespace std::chrono;
+    if (value.size() < 20 || value[4] != '-' || value[7] != '-' || value[10] != 'T' ||
+        value[13] != ':' || value[16] != ':')
         throw std::runtime_error("Invalid JFR timestamp");
-    SYSTEMTIME time{};
-    auto number = [&](size_t at, size_t length)
+    auto number = [&](size_t at, size_t length = 2)
     {
-        const auto part = value.substr(at, length);
-        if (part.size() != length || part.find_first_not_of("0123456789") != std::string::npos)
+        uint16_t result{};
+        const auto end = value.data() + at + length;
+        const auto parsed = std::from_chars(value.data() + at, end, result);
+        if (parsed.ec != std::errc{} || parsed.ptr != end)
             throw std::runtime_error("Invalid JFR timestamp");
-        return static_cast<WORD>(std::stoi(part));
+        return result;
     };
-    time.wYear = number(0, 4);
-    time.wMonth = number(5, 2);
-    time.wDay = number(8, 2);
-    time.wHour = number(11, 2);
-    time.wMinute = number(14, 2);
-    time.wSecond = number(17, 2);
-    FILETIME encoded{};
-    if (!SystemTimeToFileTime(&time, &encoded))
+    const year_month_day date{year{number(0, 4)}, month{number(5)}, day{number(8)}};
+    const auto hour = number(11), minute = number(14), second = number(17);
+    if (!date.ok() || hour > 23 || minute > 59 || second > 59)
         throw std::runtime_error("Invalid JFR timestamp");
-    int64_t result = filetimeUs(encoded);
+
+    // Widen the date before adding the time of day. A minute count can overflow before year 9999.
+    const auto midnight = duration_cast<microseconds>(sys_days{date}.time_since_epoch());
+    auto result = (midnight + hours{hour} + minutes{minute} + seconds{second}).count();
     size_t at = 19;
     if (value[at] == '.')
     {
-        ++at;
+        const auto start = ++at;
         int scale = 100000;
         while (at < value.size() && value[at] >= '0' && value[at] <= '9')
         {
             result += (value[at++] - '0') * scale;
             scale /= 10;
         }
+        if (at == start || at - start > 9)
+            throw std::runtime_error("Invalid JFR timestamp");
     }
-    if (at >= value.size())
-        throw std::runtime_error("JFR timestamp has no timezone");
-    if (value[at] == '+' || value[at] == '-')
+    if (value.substr(at) != "Z")
     {
-        const auto offset = (number(at + 1, 2) * 60 + number(at + 4, 2)) * MicrosecondsPerMinute;
+        if (value.size() - at != 6 || (value[at] != '+' && value[at] != '-') || value[at + 3] != ':')
+            throw std::runtime_error("Invalid JFR timezone");
+        const auto offsetMinutes = number(at + 4);
+        const auto offset = (number(at + 1) * 60 + offsetMinutes) * MicrosecondsPerMinute;
+        if (offsetMinutes > 59 || offset > 18 * 60 * MicrosecondsPerMinute)
+            throw std::runtime_error("Invalid JFR timezone");
         result += value[at] == '+' ? -offset : offset;
     }
-    else if (value[at] != 'Z')
-        throw std::runtime_error("JFR timestamp has an unsupported timezone");
+    if (result < 0 || result > MaximumTimestampUs)
+        throw std::runtime_error("JFR timestamp out of range");
     return result;
 }
 }
@@ -142,7 +150,7 @@ size_t Telemetry::importJava(const std::filesystem::path& file, Storage& storage
         event.provider = "Java Flight Recorder";
         event.kind = kind;
         event.pid = pid;
-        event.timestampUs = javaTimestamp(values.at("startTime").get<std::string>());
+        event.timestampUs = javaTimestamp(values.at("startTime").string());
         event.peer = values.value("peerHost", "");
         event.port = static_cast<uint16_t>(std::clamp(values.value("peerPort", 0), 0, 65535));
         event.protocol = values.value("protocolVersion", "");

@@ -83,6 +83,25 @@ def main():
     run("restart-after-failure", "--import-jfr", valid, events=len(events),
         database=output / "partial-import.db", sessions=2)
 
+    # JFR reports nanoseconds with an explicit UTC offset. Keep equivalent instants together in the journal.
+    timed = output / "timed.json"
+
+    def write_times(*values):
+        entries = [dict(type="jdk.TLSHandshake", values=dict(startTime=value)) for value in values]
+        timed.write_text(json.dumps(dict(recording=dict(events=entries))), encoding="utf-8")
+
+    write_times("2023-11-14T22:13:20.123456Z", "2023-11-15T03:43:20.123456789+05:30",
+                "2023-11-14T18:43:20.123456789-03:30", "1969-12-31T06:00:00.000001-18:00",
+                "9999-12-31T23:59:59.999999999Z")
+    run("timed", "--import-jfr", timed, events=5)
+    with sqlite3.connect((output / "timed.db").as_uri() + "?mode=ro", uri=True) as connection:
+        assert connection.execute("SELECT timestamp_us FROM endpoint_events ORDER BY timestamp_us").fetchall() == [
+            (1,), (1700000000123456,), (1700000000123456,), (1700000000123456,), (253402300799999999,)]
+    for index, invalid in enumerate(["2023-11-14T22:13:20+01:60", "2023-11-14T22:13:20Zextra",
+                                     "9999-12-31T23:59:59-01:00", "2023-11-14T22:13:20.Z"]):
+        write_times(invalid)
+        run(f"bad-time-{index}", "--import-jfr", timed, failed=True)
+
     # Runtime replay errors retain decoded observations and the explicit diagnostic shutdown status.
     capture = Capture()
     capture.tcp([192, 0, 2, 1], [192, 0, 2, 2], 45000, 80,
