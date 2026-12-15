@@ -65,20 +65,19 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
     candidates_ = Sqlite::prepare(database, (std::string(R"SQL(
         SELECT c.id FROM connections c INDEXED BY connections_retention_activity
             CROSS JOIN capture_sessions s ON s.id=c.run_id
-        WHERE max(c.last_us,coalesce(c.ended_us,c.last_us))<? AND
+        WHERE max(c.last_us,coalesce(c.ended_us,c.last_us))<?1 AND s.started_us<?1 AND
             (max(c.last_us,coalesce(c.ended_us,c.last_us))<?2 OR s.stopped_us<?2) AND
             (c.ended_us IS NOT NULL OR s.stopped_us IS NOT NULL)
-            AND c.change_revision<=? AND NOT EXISTS
+            AND c.change_revision<=?3 AND NOT EXISTS
                 (SELECT 1 FROM connection_certificates l WHERE l.run_id=c.run_id AND l.flow_id=c.flow_id
-                    AND l.change_revision>?)
-            AND (? OR (? AND max(c.last_us,coalesce(c.ended_us,c.last_us))<? AND s.started_us<?))
+                    AND l.change_revision>?3)
         ORDER BY max(c.last_us,coalesce(c.ended_us,c.last_us)),c.id LIMIT )SQL") + rowLimit).c_str());
     remember_ = Sqlite::prepare(database, "INSERT INTO retention_ids VALUES(?)");
     events_ = Sqlite::prepare(database, (std::string(R"SQL(
         SELECT e.id FROM endpoint_events e INDEXED BY endpoint_events_time_id
             CROSS JOIN capture_sessions s ON s.id=e.run_id
-        WHERE e.timestamp_us<? AND e.change_revision<=? AND
-            (? OR (? AND e.timestamp_us<? AND s.started_us<?))
+        WHERE e.timestamp_us<?1 AND s.started_us<?1 AND
+            (e.timestamp_us<?2 OR s.stopped_us<?2) AND e.change_revision<=?3
         ORDER BY e.timestamp_us LIMIT )SQL") + rowLimit).c_str());
     eventId_ = Sqlite::prepare(database, "INSERT INTO retention_events VALUES(?)");
     orphanIds_ = Sqlite::prepare(database, (std::string(R"SQL(
@@ -90,7 +89,7 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
     sessions_ = Sqlite::prepare(database, (std::string(R"SQL(
         DELETE FROM capture_sessions WHERE id IN (
             SELECT s.id FROM capture_sessions s WHERE s.id<>? AND s.stopped_us<?
-                AND s.change_revision<=? AND (? OR (? AND s.started_us<?))
+                AND s.change_revision<=? AND s.started_us<?
                 AND NOT EXISTS(SELECT 1 FROM connections c WHERE c.run_id=s.id)
                 AND NOT EXISTS(SELECT 1 FROM endpoint_events e WHERE e.run_id=s.id) LIMIT )SQL") +
         secondaryLimit + ")").c_str());
@@ -128,15 +127,13 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
     const auto liveBytes = (Sqlite::scalar(pageCount_) - Sqlite::scalar(freePages_)) * pageSize;
     const bool overSize = limits_.bytes && static_cast<uint64_t>(liveBytes) > limits_.bytes;
     const auto safeRevision = Sqlite::scalar(safeRevision_);
-    const auto age = limits_.days ? timestampUs - limits_.days * MicrosecondsPerDay : 0;
-    const auto quiet = timestampUs - QuietPeriodUs;
-    const auto cutoff = safeRevision && (limits_.days || overSize) ?
-        (overSize ? quiet : std::min(quiet, age)) : std::numeric_limits<int64_t>::min();
 
-    // When oversized, a completed session's quiet period also bounds future-dated replay activity.
-    const auto horizon = overSize && safeRevision ? std::numeric_limits<int64_t>::max() : cutoff;
-    const auto candidates = Sqlite::bind(candidates_, horizon, cutoff, safeRevision, safeRevision, overSize,
-        limits_.days != 0, age, age);
+    // Age cleanup requires both the activity and its import session to have expired. Under size pressure
+    // a quiet, stopped session also permits cleanup of future-dated packets and endpoint reports.
+    const auto horizon = !safeRevision || (!limits_.days && !overSize) ? std::numeric_limits<int64_t>::min() :
+        overSize ? std::numeric_limits<int64_t>::max() : timestampUs - limits_.days * MicrosecondsPerDay;
+    const auto cutoff = std::min(horizon, timestampUs - QuietPeriodUs);
+    const auto candidates = Sqlite::bind(candidates_, horizon, cutoff, safeRevision);
     Sqlite::execute(database_, "DELETE FROM retention_ids");
     while (Sqlite::next(candidates))
         Sqlite::execute(remember_, sqlite3_column_int64(candidates, 0));
@@ -146,7 +143,7 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
         DELETE FROM connections WHERE id IN(SELECT id FROM retention_ids);
     )SQL");
     const auto connections = sqlite3_changes(database_);
-    const auto events = Sqlite::bind(events_, cutoff, safeRevision, overSize, limits_.days != 0, age, age);
+    const auto events = Sqlite::bind(events_, horizon, cutoff, safeRevision);
     Sqlite::execute(database_, "DELETE FROM retention_events");
     while (Sqlite::next(events))
         Sqlite::execute(eventId_, Sqlite::text(events, 0));
@@ -162,15 +159,15 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
     }
     for (const auto& hash : removed)
         Sqlite::execute(orphan_, hash.c_str());
-    Sqlite::execute(sessions_, currentRun, cutoff, safeRevision, overSize, limits_.days != 0, age);
+    Sqlite::execute(sessions_, currentRun, cutoff, safeRevision, horizon);
     const auto deletedSessions = sqlite3_changes(database_);
-    if (connections || deletedEvents || deletedSessions || !removed.empty())
+    const bool changed = connections || deletedEvents || deletedSessions || !removed.empty();
+    if (changed)
         Sqlite::execute(database_,
             "UPDATE metadata SET revision=revision+1,observation_revision=revision+1 WHERE id=1");
 
     // A size target cannot justify discarding active connections or an unacknowledged upload backlog.
-    Sqlite::execute(status_, timestampUs, connections, deletedEvents, liveBytes,
-        overSize && !connections && !deletedEvents && !deletedSessions && removed.empty(),
+    Sqlite::execute(status_, timestampUs, connections, deletedEvents, liveBytes, overSize && !changed,
         limits_.days, static_cast<int64_t>(limits_.bytes), limits_.replicationRequired);
     Sqlite::execute(database_, "COMMIT");
     if (forget)
@@ -178,7 +175,7 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
             forget(hash);
 
     // Incremental vacuum bounds each maintenance pass; WAL readers may delay physical reclamation.
-    if (connections || deletedEvents || deletedSessions || !removed.empty())
+    if (changed)
     {
         const auto vacuumed = sqlite3_exec(database_,
             ("PRAGMA incremental_vacuum(" + std::to_string(IncrementalVacuumPages) + ")").c_str(),
@@ -188,6 +185,6 @@ bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
     }
     sqlite3_wal_checkpoint_v2(database_, nullptr, SQLITE_CHECKPOINT_PASSIVE, nullptr, nullptr);
     return connections == RowDeleteBatchLimit || deletedEvents == RowDeleteBatchLimit ||
-        removed.size() == SecondaryDeleteBatchLimit;
+        deletedSessions == SecondaryDeleteBatchLimit || removed.size() == SecondaryDeleteBatchLimit;
 }
 }

@@ -507,13 +507,23 @@ void retentionCoverage()
         recent.maintain(nowUs(), "active");
         require(scalar("SELECT count(*) FROM connections") == 0, "Aged completed connections were not pruned");
 
-        // A replay's capture clock may run ahead of the machine that imported it.
+        // An imported capture and its endpoint reports can both run ahead of the local clock.
         execute("INSERT INTO connections SELECT * FROM replay;"
             "UPDATE connections SET last_us=253402300799999999,ended_us=253402300799999999;"
-            "UPDATE capture_sessions SET stopped_us=1 WHERE id='active'");
+            "INSERT INTO endpoint_events VALUES('future','active',253402300799999999,'JFR','handshake','',"
+            "0,'',443,'TLS 1.3','','','{}',1)");
         Retention oversized(database.get(), {.days=0, .bytes=1});
+        oversized.maintain(nowUs(), "active");
+        require(scalar("SELECT count(*) FROM endpoint_events") == 1 &&
+            scalar("SELECT count(*) FROM connections") == 1, "Size cleanup ignored the quiet period");
+        execute("UPDATE capture_sessions SET stopped_us=1 WHERE id='active'");
+        recent.maintain(nowUs(), "current");
+        require(scalar("SELECT count(*) FROM endpoint_events") == 1 &&
+            scalar("SELECT count(*) FROM connections") == 1, "Age cleanup discarded future activity");
         oversized.maintain(nowUs(), "current");
-        require(scalar("SELECT count(*) FROM connections") == 0, "A completed replay escaped size retention");
+        require(scalar("SELECT count(*) FROM connections") == 0 &&
+            scalar("SELECT count(*) FROM endpoint_events") == 0 &&
+            scalar("SELECT count(*) FROM capture_sessions") == 0, "A completed replay escaped size retention");
     }
     std::filesystem::remove_all(directory);
 }
