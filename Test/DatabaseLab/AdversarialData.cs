@@ -95,7 +95,9 @@ internal static class AdversarialData
                 UPDATE connections SET sni='',crypto_json=CASE WHEN id=(SELECT min(id) FROM connections)
                     THEN '{broken' ELSE '{"group_class":"Classical","transport":"UDP",
                         "handshake_confirmation":"Not confirmed by endpoint","http_host":"valid.test"}' END;
-                """ + DatabaseSource.RebuildEvidenceColumns;
+                """ + DatabaseSource.RebuildEvidenceColumns +
+                // A damaged document can retain the host index flag from its last successful write.
+                "UPDATE connections SET http_hosts=1 WHERE id=(SELECT min(id) FROM connections)";
             command.ExecuteNonQuery();
         }
         foreach (var (dimension, observed) in new[] { ("Group classification", "Classical"),
@@ -115,6 +117,10 @@ internal static class AdversarialData
             damaged.Properties.All(property => property.Name != "Read Status") ||
             page.Rows.MaxBy(row => row.Id)!.Value("GroupClass") != "Classical")
             throw new InvalidOperationException("A damaged row hid its neighbor or lost the evidence warning.");
+
+        var matches = Database.Read(source, new Query("valid.test", "", false, PageCursor.Newest), default);
+        if (matches.Rows.Count != 1 || matches.Rows[0].Id == damaged.Id)
+            throw new InvalidOperationException("A damaged host list hid a matching observation.");
         results.Add(new { damaged_metadata = "passed", observations = 2, dimensions = 4 });
         VerifyHttpSpy(source);
         results.Add(new { http_store_identity = "passed", decoded_body_reuse = "passed" });

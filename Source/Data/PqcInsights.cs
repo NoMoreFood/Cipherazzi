@@ -324,7 +324,8 @@ internal static class ObservationSql
             };
             var jsonFields = new[] { "transport", "handshake_confirmation", "group_class", "http_host" };
             string Matches(string field) => source.TextMatch(command, field, "@pattern", query.Search);
-            var document = "c.crypto_json";
+            const string raw = "c.crypto_json";
+            var document = source.SafeJson(raw);
             if (source.Provider != DatabaseProvider.Sqlite)
             {
                 // An unescaped JSON value contains every literal substring present in its decoded text.
@@ -332,8 +333,8 @@ internal static class ObservationSql
                     value <= 127 ? value : '\0').ToArray()).Split('\0').MaxBy(part => part.Length)!;
                 if (ascii.Length >= 3)
                 {
-                    var possible = source.TextMatch(command, document, "@jsonPattern", ascii);
-                    document = $"CASE WHEN {source.JsonHasEscapes(document)} OR {possible} " +
+                    var possible = source.TextMatch(command, raw, "@jsonPattern", ascii);
+                    document = $"CASE WHEN {source.JsonHasEscapes(raw)} OR {possible} " +
                         $"THEN {document} ELSE '{{}}' END";
                 }
             }

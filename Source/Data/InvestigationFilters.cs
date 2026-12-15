@@ -152,7 +152,7 @@ internal static class InvestigationSql
             DatabaseProvider.PostgreSql => "JSONB_ARRAY_ELEMENTS_TEXT(CASE WHEN " +
                 $"JSONB_TYPEOF(({document})::jsonb->'http_hosts')='array' THEN " +
                 $"({document})::jsonb->'http_hosts' ELSE '[]'::jsonb END) h(value)",
-            _ => "json_each(c.crypto_json,'$.http_hosts') h"
+            _ => $"json_each({document},'$.http_hosts') h"
         };
         var type = source.Provider switch
         {

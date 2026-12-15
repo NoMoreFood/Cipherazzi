@@ -124,13 +124,11 @@ public sealed record DatabaseSource
     public string FilePath { get; } = "";
     public string DisplayName { get; }
 
-    internal string JsonText(string key) => JsonValue(key == "http_host" ?
-        JsonWithProperty("c.crypto_json", key) : "c.crypto_json", key);
-
     // A local journal stores these evidence fields in their own columns as well as in the document.
     internal string Evidence(string key) => Provider == DatabaseProvider.Sqlite &&
         key is "transport" or "group_class" or "handshake_confirmation" or "http_host" or "loopback" ?
-        "c." + key : JsonText(key);
+        "c." + key : JsonValue(key == "http_host" ? JsonWithProperty("c.crypto_json", key) :
+            SafeJson("c.crypto_json"), key);
 
     // Rebuilds a local journal's evidence columns from crypto_json, as the collector writes them, for rows that
     // were edited outside the collector.
@@ -303,10 +301,10 @@ public sealed record DatabaseSource
     {
         DatabaseProvider.SqlServer => $"CASE WHEN {JsonHasEscapes(expression)} OR " +
             $"CHARINDEX('\"{key}\"',({expression}) COLLATE Latin1_General_100_BIN2)>0 " +
-            $"THEN {expression} ELSE '{{}}' END",
+            $"THEN {SafeJson(expression)} ELSE '{{}}' END",
         DatabaseProvider.PostgreSql => $"CASE WHEN {JsonHasEscapes(expression)} OR " +
-            $"STRPOS({expression},'\"{key}\"')>0 THEN {expression} ELSE '{{}}' END",
-        _ => expression
+            $"STRPOS({expression},'\"{key}\"')>0 THEN {SafeJson(expression)} ELSE '{{}}' END",
+        _ => SafeJson(expression)
     };
 
     internal string JsonValue(string column, string key) => Provider switch
