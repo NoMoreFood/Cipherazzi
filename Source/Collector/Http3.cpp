@@ -938,7 +938,7 @@ void Http3Flow::end(uint64_t id, int direction, int64_t timestampUs, std::string
         exchange.state = note.empty() ? "complete" : "partial";
         if (!note.empty())
             exchange.note += (exchange.note.empty() ? "" : " ") + std::string(note);
-        exchange.endedUs = std::max(exchange.endedUs, timestampUs);
+        exchange.endedUs = std::max(exchange.requestEndUs, exchange.endedUs);
         if (request.started)
         {
             owner_.emit(std::move(exchange));

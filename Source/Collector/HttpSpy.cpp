@@ -65,11 +65,13 @@ struct HttpContext
         exchange.host = tls && !tls->serverName().empty() ? tls->serverName() : tunnelHost;
         return exchange;
     }
-    void partial(HttpExchange& exchange, bool responseStarted, int64_t timestampUs, std::string_view note)
+    void partial(HttpExchange& exchange, int64_t timestampUs, std::string_view note)
     {
+        if (note.empty() && exchange.endedUs)
+            note = "The response ended before the request was complete.";
         exchange.endedUs = timestampUs;
         exchange.state = "partial";
-        exchange.note = !note.empty() ? std::string(note) : responseStarted ?
+        exchange.note = !note.empty() ? std::string(note) : exchange.status ?
             "The connection ended before the response was complete." : "No response was observed.";
         emit(std::move(exchange));
     }
@@ -491,7 +493,7 @@ void Http1Parser::end(int direction, int64_t timestampUs)
     if (pending_.empty())
         return;
     auto& item = pending_.front();
-    item.exchange.endedUs = timestampUs;
+    item.exchange.endedUs = std::max(item.exchange.requestEndUs, timestampUs);
     item.exchange.state = item.requestDone ? "complete" : "partial";
     if (!item.requestDone && item.exchange.note.empty())
         item.exchange.note = "The response ended before the request was complete.";
@@ -507,7 +509,7 @@ void Http1Parser::finish(int64_t timestampUs, bool graceful, std::string_view no
     if (graceful && streams_[1].phase == Stream::Phase::Close && !pending_.empty())
         end(1, timestampUs);
     for (auto& item : pending_)
-        context_.partial(item.exchange, item.responseStarted, timestampUs, note);
+        context_.partial(item.exchange, timestampUs, note);
     pending_.clear();
     requesting_ = nullptr;
 }
@@ -545,15 +547,16 @@ private:
     struct Stream
     {
         HttpExchange exchange;
-        bool responseStarted{};
+        bool requestDone{}, responseDone{};
     };
+    using Streams = std::map<uint32_t, Stream>;
     bool frame(int direction, uint8_t type, uint8_t flags, uint32_t stream, Bytes payload, int64_t timestampUs);
     bool headers(int direction, int64_t timestampUs);
-    void end(int direction, uint32_t id, int64_t timestampUs);
+    void end(int direction, Streams::iterator found, int64_t timestampUs);
     HttpContext& context_;
     const HttpSpyOptions& options_;
     Direction directions_[2];
-    std::map<uint32_t, Stream> streams_;
+    Streams streams_;
 };
 
 bool Http2Parser::feed(int direction, Bytes bytes, int64_t timestampUs)
@@ -622,10 +625,12 @@ bool Http2Parser::frame(int direction, uint8_t type, uint8_t flags, uint32_t str
             return false;
         if (const auto found = streams_.find(stream); found != streams_.end())
         {
-            auto& exchange = found->second.exchange;
-            exchange.addBody(direction, payload, options_.bodyBytes);
+            auto& item = found->second;
+            if (direction ? !item.exchange.status || item.responseDone : item.requestDone)
+                return false;
+            item.exchange.addBody(direction, payload, options_.bodyBytes);
             if (flags & 1)
-                end(direction, stream, timestampUs);
+                end(direction, found, timestampUs);
         }
         return true;
     case 1:
@@ -724,9 +729,8 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
         if (found == streams_.end() || (status >= 100 && status < 200))
             return true;
         auto& stream = found->second;
-        if (!stream.responseStarted)
+        if (!stream.exchange.status)
         {
-            stream.responseStarted = true;
             stream.exchange.status = status;
             stream.exchange.responseStartUs = timestampUs;
             stream.exchange.responseHeaders = std::move(text);
@@ -736,33 +740,41 @@ bool Http2Parser::headers(int direction, int64_t timestampUs)
             stream.exchange.responseHeaders += text;
     }
     if (last)
-        end(direction, id, timestampUs);
+        end(direction, found, timestampUs);
     return true;
 }
 
-void Http2Parser::end(int direction, uint32_t id, int64_t timestampUs)
+void Http2Parser::end(int direction, Streams::iterator found, int64_t timestampUs)
 {
-    const auto found = streams_.find(id);
-    if (found == streams_.end())
-        return;
+    // Either side can end first. Keep the exchange until both halves of the stream are complete.
     auto& stream = found->second;
-    if (direction == 0)
+    auto& exchange = stream.exchange;
+    if (direction)
     {
-        stream.exchange.requestEndUs = timestampUs;
-        if (!stream.responseStarted)
-            context_.emit(stream.exchange.pendingSnapshot());
-        return;
+        stream.responseDone = true;
+        exchange.endedUs = timestampUs;
     }
-    stream.exchange.endedUs = timestampUs;
-    stream.exchange.state = "complete";
-    context_.emit(std::move(stream.exchange));
-    streams_.erase(found);
+    else
+    {
+        stream.requestDone = true;
+        exchange.requestEndUs = timestampUs;
+        if (!exchange.status)
+            context_.emit(exchange.pendingSnapshot());
+    }
+    if (stream.requestDone && stream.responseDone)
+    {
+        // Deferred TLS records can be decoded in a different order from their capture times.
+        exchange.endedUs = std::max(exchange.requestEndUs, exchange.endedUs);
+        exchange.state = "complete";
+        context_.emit(std::move(exchange));
+        streams_.erase(found);
+    }
 }
 
 void Http2Parser::finish(int64_t timestampUs, bool, std::string_view note)
 {
     for (auto& [id, stream] : streams_)
-        context_.partial(stream.exchange, stream.responseStarted, timestampUs, note);
+        context_.partial(stream.exchange, timestampUs, note);
     streams_.clear();
 }
 }

@@ -163,7 +163,7 @@ def http2(session):
            literal(':path', '/h2?x=1') + literal('authorization', 'Bearer hunter2') + literal('accept', '*/*'))
     post = (literal(':method', 'POST') + literal(':scheme', 'https') + literal(':authority', 'httpspy.test') +
             literal(':path', '/upload') + literal('content-type', 'application/octet-stream'))
-    client += frame(1, 1, get, 5) + frame(1, 3, post, 4) + frame(0, 3, b'part-one,', 0) + frame(0, 3, b'part-two', 1)
+    client += frame(1, 1, get, 5) + frame(1, 3, post, 4) + frame(0, 3, b'part-one,')
     session.write(0, client)
     session.read(1)
     ok = literal(':status', '200') + literal('content-type', 'text/plain') + literal('set-cookie', 'a=b')
@@ -172,6 +172,10 @@ def http2(session):
     server += frame(9, 3, created[9:], 4) + frame(0, 1, b'hello h2', 1) + frame(0, 3, b'done', 1)
     session.write(1, server)
     session.read(0)
+
+    # The server can finish sending its response while the client is still uploading.
+    session.write(0, frame(0, 3, b'part-two', 1))
+    session.read(1)
 
 
 def database(output, name):
@@ -294,6 +298,7 @@ def main():
         assert bytes(get['response_body']) == b'hello h2' and 'redacted' in get['request_headers'], get
         assert (post['method'], post['target'], post['status']) == ('POST', '/upload', 201), post
         assert bytes(post['request_body']) == b'part-one,part-two' and bytes(post['response_body']) == b'done', post
+        assert post['response_start_us'] < post['request_end_us'] <= post['ended_us'], post
         assert post['state'] == 'complete' and get['state'] == 'complete'
     missing = rows[9007]
     assert len(missing) == 1 and missing[0]['state'] == 'encrypted' and 'No TLS secrets' in missing[0]['note'], missing
