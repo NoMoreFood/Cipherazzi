@@ -870,7 +870,7 @@ internal sealed partial class MainForm : Form
                 var query = new Query("", "", false, PageCursor.Newest)
                 {
                     FromUs = Math.Max(0, row.FlowStartedUs - HttpSpyCorrelationBeforeUs),
-                    ToUs = row.StartedUs + HttpSpyCorrelationAfterUs,
+                    ToUs = Math.Min(DatabaseSource.MaximumTimeUs, row.StartedUs + HttpSpyCorrelationAfterUs),
                     Conditions =
                     [
                         new(ObservationField.ClientAddress, FilterComparison.Equals, row.ClientAddress),
