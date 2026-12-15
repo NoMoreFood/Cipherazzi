@@ -461,7 +461,7 @@ internal sealed class HttpSpyView : InvestigationView
         var selectedSource = Source;
         try
         {
-            await PresentAsync(await Task.Run(() => HttpSpyStore.ReadDetail(selectedSource, row.Id, token), token),
+            await PresentAsync(await Task.Run(() => HttpSpyStore.ReadDetail(selectedSource, row, token), token),
                 token);
         }
         catch (OperationCanceledException) { }
@@ -555,7 +555,7 @@ internal sealed class HttpSpyView : InvestigationView
     protected override void ApplyResult(object result)
     {
         var snapshot = (HttpSpySnapshot)result;
-        var position = grid.FindPosition(rows, snapshot.Rows, static row => row.Id);
+        var position = grid.FindPosition(rows, snapshot.Rows, static row => (row.RunId, row.FlowId, row.Sequence));
         rows = snapshot.Rows;
         grid.Rows.Clear();
         foreach (var row in rows)

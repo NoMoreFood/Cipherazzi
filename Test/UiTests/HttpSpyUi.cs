@@ -116,8 +116,25 @@ internal static class HttpSpyUi
                     }
                     grid.CurrentCell = get.Cells["Method"];
                     await Until(() => request.Text.StartsWith("GET /first?q=1"));
+
+                    // A row number can refer to a new message before a paused grid refreshes.
+                    edit.CommandText = """
+                        CREATE TEMP TABLE removed AS SELECT * FROM exchanges WHERE target='/submit';
+                        DELETE FROM exchanges WHERE id IN (SELECT id FROM removed);
+                        UPDATE removed SET sequence=sequence+1000,target='/different-message';
+                        INSERT INTO exchanges SELECT * FROM removed;
+                        """;
+                    edit.ExecuteNonQuery();
+                    grid.CurrentCell = post.Cells["Method"];
+                    await Until(() => request.Text.Contains("removed by retention"));
+                    Require(response.Text.Length == 0, "A reused message ID displayed an unrelated response.");
+                    edit.CommandText = "UPDATE exchanges SET sequence=sequence-1000,target='/submit' " +
+                        "WHERE target='/different-message'";
+                    edit.ExecuteNonQuery();
+                    grid.CurrentCell = get.Cells["Method"];
+                    await Until(() => request.Text.StartsWith("GET /first?q=1"));
                 }
-                checks.Add("Message details report database failures and recover on the next selection");
+                checks.Add("Message details recover from read failures and reject reused row numbers");
 
                 // Copied commands keep ordinary quoted text literal and omit masked or derived headers.
                 var copied = HttpSpyView.Curl(new(new(1, 0, 0, "", "", "", "", "TLS", "https", "HTTP/1.1",

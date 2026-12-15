@@ -14,6 +14,7 @@ public sealed record HttpExchangeRow(long Id, long StartedUs, long EndedUs, stri
     public long? RequestEndUs { get; init; }
     public long? ResponseStartUs { get; init; }
     public string ClientPath { get; init; } = "";
+    public string RunId { get; init; } = "";
     public long FlowId { get; init; }
     public long Sequence { get; init; }
     public string ClientAddress { get; init; } = "";
@@ -169,7 +170,7 @@ public static class HttpSpyStore
 
     private static string Columns(int version, bool detail = false) =>
         RowColumns + (version >= MinimumFlowMetadataVersion ?
-            ",flow_started_us,connection_client_port" : ",started_us,client_port") +
+            ",flow_started_us,connection_client_port" : ",started_us,client_port") + ",run_id" +
             (detail ? ",reason,request_headers,response_headers,request_body,response_body" : "");
 
     private static HttpExchangeRow ReadRow(SqliteDataReader reader)
@@ -200,7 +201,8 @@ public static class HttpSpyStore
             ClientAddress = client, ServerAddress = server,
             ClientPort = (int)clientPort, ServerPort = (int)serverPort,
             FlowStartedUs = reader.GetInt64(27) is > 0 and var start ? start : started,
-            ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : clientPort)
+            ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : clientPort),
+            RunId = reader.GetString(29)
         };
     }
 
@@ -284,16 +286,22 @@ public static class HttpSpyStore
     private static HttpExchangeDetail ReadDetail(SqliteDataReader reader)
     {
         byte[] Blob(int index) => reader.IsDBNull(index) ? [] : (byte[])reader[index];
-        return new(ReadRow(reader), reader.GetString(29), reader.GetString(30), reader.GetString(31), Blob(32),
-            Blob(33));
+        return new(ReadRow(reader), reader.GetString(30), reader.GetString(31), reader.GetString(32), Blob(33),
+            Blob(34));
     }
 
-    public static HttpExchangeDetail ReadDetail(DatabaseSource source, long id, CancellationToken cancellation)
+    public static HttpExchangeDetail ReadDetail(DatabaseSource source, HttpExchangeRow row,
+        CancellationToken cancellation)
     {
         using var connection = Open(source, cancellation, out var version);
         using var command = connection.CreateCommand();
-        command.CommandText = $"SELECT {Columns(version, true)} FROM exchanges WHERE id=@id";
-        DatabaseSource.AddParameter(command, "@id", id);
+
+        // Retention can free a row ID for a different exchange between selection and this read.
+        command.CommandText = $"SELECT {Columns(version, true)} FROM exchanges " +
+            "WHERE run_id=@run AND flow_id=@flow AND sequence=@sequence";
+        DatabaseSource.AddParameter(command, "@run", row.RunId);
+        DatabaseSource.AddParameter(command, "@flow", row.FlowId);
+        DatabaseSource.AddParameter(command, "@sequence", row.Sequence);
         using var reader = command.ExecuteReader();
         if (!reader.Read())
             throw new InvalidDataException("The selected message was removed by retention.");
