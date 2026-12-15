@@ -18,6 +18,7 @@ using Statement = std::unique_ptr<sqlite3_stmt, StatementCloser>;
 
 // Each helper throws the connection's SQLite error message when the statement fails.
 Database openWriter(const std::string& path, const char* error);
+[[nodiscard]] bool beginMaintenance(sqlite3* database);
 void initializeEmpty(sqlite3* database, int pageSize, const char* error);
 Statement prepare(sqlite3* database, const char* sql);
 void execute(sqlite3* database, const char* sql);

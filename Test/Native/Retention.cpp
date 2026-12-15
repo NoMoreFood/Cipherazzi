@@ -185,10 +185,19 @@ void observationRevisionCoverage()
             scalar(maintenance.get(), "SELECT observation_revision<=revision FROM metadata") == 1,
             "Interleaved collectors stalled or inverted the observation cursor");
 
+        // An active writer defers retention without consuming the timeout needed for the next batch.
+        Retention retention(maintenance.get(), {.days=0, .bytes=1});
+        Sqlite::execute(reader.get(), "BEGIN IMMEDIATE");
+        const auto started = std::chrono::steady_clock::now();
+        require(!retention.maintain(nowUs(), first.runId()) &&
+            std::chrono::steady_clock::now() - started < std::chrono::seconds(1) &&
+            scalar(maintenance.get(), "PRAGMA busy_timeout") == SqliteBusyTimeoutMs,
+            "Retention waited for a busy journal or disabled the writer timeout");
+        Sqlite::execute(reader.get(), "ROLLBACK");
+
         // Retention publishes a new stamp without changing a viewer's existing WAL snapshot.
         require(sqlite3_exec(reader.get(), "BEGIN; SELECT * FROM metadata", nullptr, nullptr, nullptr) == SQLITE_OK,
             "Could not pin the revision reader snapshot");
-        Retention retention(maintenance.get(), {.days=0, .bytes=1});
         retention.maintain(nowUs(), first.runId());
         const auto cleaned = scalar(maintenance.get(), "SELECT observation_revision FROM metadata");
         require(cleaned > pinned && scalar(maintenance.get(), "SELECT count(*) FROM connections") == 1 &&

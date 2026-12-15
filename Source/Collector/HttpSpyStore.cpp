@@ -63,7 +63,6 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     auto* database = database_.get();
     if (administrative)
         FileSecurity::assignAdministrativeOwner(absolute);
-    sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
     constexpr int InitialSchemaVersion = 1;
     constexpr int JournalIdentityVersion = 3;
     constexpr int StorePageSizeBytes = 8192;
@@ -287,11 +286,8 @@ void HttpSpyStore::maintain(bool final)
     auto* database = database_.get();
 
     // Publish retained messages and their revision together, deferring cleanup while another writer is active.
-    const auto begun = sqlite3_exec(database, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-    if (begun == SQLITE_BUSY)
+    if (!Sqlite::beginMaintenance(database))
         return;
-    if (begun != SQLITE_OK)
-        throw std::runtime_error(sqlite3_errmsg(database));
     int64_t removed = 0;
     try
     {

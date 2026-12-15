@@ -215,8 +215,7 @@ void storageConcurrencyAndFailure()
             "The endpoint memory limit lost its accounting or accepted an unbounded burst");
     }
 
-    // A writer stall longer than the busy timeout keeps its batch and commits once the journal is free. The
-    // stall outlasts both the retention pass's wait and the batch's first wait.
+    // A writer stall longer than the busy timeout keeps its batch and commits once the journal is free.
     {
         Counters stallCounters;
         const auto stallPath = directory / L"long-stall.db";

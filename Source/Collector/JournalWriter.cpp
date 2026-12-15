@@ -22,7 +22,19 @@ Sqlite::Database Sqlite::openWriter(const std::string& path, const char* error)
     Database writer(database);
     if (opened != SQLITE_OK)
         throw std::runtime_error(database ? sqlite3_errmsg(database) : error);
+    sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
     return writer;
+}
+
+bool Sqlite::beginMaintenance(sqlite3* database)
+{
+    // Skip optional work when another writer holds the journal. Reserve the wait for pending writes.
+    sqlite3_busy_timeout(database, 0);
+    const auto result = sqlite3_exec(database, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
+    sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
+    if (result != SQLITE_OK && result != SQLITE_BUSY)
+        throw std::runtime_error(sqlite3_errmsg(database));
+    return result == SQLITE_OK;
 }
 
 void Sqlite::initializeEmpty(sqlite3* database, int pageSize, const char* error)
@@ -118,7 +130,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     database_ = Sqlite::openWriter(utf8(path.wstring()), "Could not open database");
     journalDirectory_ = std::filesystem::absolute(path).parent_path();
     auto* database = database_.get();
-    sqlite3_busy_timeout(database, SqliteBusyTimeoutMs);
 
     // Each observation write opens a cursor per index and builds records; keep them out of the process heap.
     constexpr int LookasideSlotBytes = 1200, LookasideSlots = 1024;

@@ -102,13 +102,8 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
 bool Retention::maintain(int64_t timestampUs, std::string_view currentRun,
     const std::function<void(const std::string&)>& forget)
 {
-    // Short transactions reclaim completed observations without waiting on a remote server.
-    // Another writer can hold the journal for longer than the busy timeout; cleanup then waits for its next pass.
-    const auto begun = sqlite3_exec(database_, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr);
-    if (begun == SQLITE_BUSY)
+    if (!Sqlite::beginMaintenance(database_))
         return false;
-    if (begun != SQLITE_OK)
-        throw std::runtime_error(sqlite3_errmsg(database_));
 
     // OS handles outlive delayed heartbeats and disappear when a collector exits, including after a crash.
     const auto running = Sqlite::bind(running_, currentRun);
