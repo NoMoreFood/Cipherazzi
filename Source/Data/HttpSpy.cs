@@ -151,9 +151,11 @@ public static class HttpSpyStore
         return ReadStamp(connection);
     }
 
-    private static (string Identity, long Revision) ReadStamp(SqliteConnection connection)
+    private static (string Identity, long Revision) ReadStamp(SqliteConnection connection,
+        SqliteTransaction? transaction = null)
     {
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = "SELECT database_id,revision FROM store WHERE id=1";
         using var reader = command.ExecuteReader();
         if (!reader.Read())
@@ -246,10 +248,13 @@ public static class HttpSpyStore
         if (pageSize is < MinimumPageSize or > Database.MaximumPageSize)
             throw new ArgumentOutOfRangeException(nameof(pageSize));
         using var connection = Open(source, cancellation, out var version);
-        var current = ReadStamp(connection);
+        // Read the stamp, exchanges and counters from one committed capture.
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var current = ReadStamp(connection, transaction);
         if (known == current)
             return null;
         using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = $"""
             SELECT {Columns(version)} FROM exchanges
             WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search)}
@@ -266,6 +271,7 @@ public static class HttpSpyStore
             }
         var more = Database.TrimPage(rows, pageSize);
         using var summary = connection.CreateCommand();
+        summary.Transaction = transaction;
         summary.CommandText = "SELECT tls_flows,decoded_flows,missing_secrets,unsupported,failed " +
             "FROM sessions ORDER BY updated_us DESC LIMIT 1";
         HttpSpySummary? latest = null;
