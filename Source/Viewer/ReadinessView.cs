@@ -191,9 +191,8 @@ internal sealed class ReadinessView : JournalView
             split.Panel2MinSize = evidenceHeight;
             views.MinimumSize = new Size(0,
                 split.MinimumSize.Height + views.Font.Height + 16 * DeviceDpi / UiTheme.DefaultDpi);
-            root.MinimumSize = new Size(0, workspace.ClientSize.Height);
         }
-        workspace.SizeChanged += (_, _) => LayoutMetrics();
+        workspace.SizeChanged += (_, _) => root.MinimumSize = new Size(0, workspace.ClientSize.Height);
         FontChanged += (_, _) => LayoutMetrics();
         DpiChangedAfterParent += (_, _) => LayoutMetrics();
         grid.FontChanged += (_, _) => LayoutMetrics();

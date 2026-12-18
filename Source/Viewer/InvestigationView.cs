@@ -342,12 +342,19 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
 
     protected static Control Choice(string label, Control control)
     {
-        var group = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = new Padding(0, 0, 8, 0) };
+        var group = new TableLayoutPanel { ColumnCount = 2, Margin = new Padding(0, 0, 8, 0) };
         group.ColumnStyles.Add(new(SizeType.AutoSize));
         group.ColumnStyles.Add(new(SizeType.AutoSize));
         group.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         control.Anchor = AnchorStyles.Left;
         group.Controls.Add(control, 1, 0);
+
+        // Let the wrapping toolbar reuse the measured label and input size until their metrics change.
+        void FitGroup() => group.Size = group.GetPreferredSize(Size.Empty);
+        control.SizeChanged += (_, _) => FitGroup();
+        control.FontChanged += (_, _) => FitGroup();
+        control.DpiChangedAfterParent += (_, _) => FitGroup();
+        FitGroup();
         return group;
     }
 
