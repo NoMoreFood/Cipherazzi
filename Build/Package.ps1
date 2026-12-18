@@ -62,4 +62,15 @@ if ($SignArtifacts -eq 'true')
 # Expose the same signed payload beside the MSI for portable deployment.
 $cipherDistribution = Join-Path $cipherRoot 'Build/Output'
 New-Item -ItemType Directory -Force $cipherDistribution | Out-Null
-Get-ChildItem -LiteralPath $cipherStage | Copy-Item -Destination $cipherDistribution -Recurse -Force
+# Windows keeps the driver image locked while it is loaded. Preserve only an identical copy.
+$cipherDriver = 'CipherazziLoopback/WinDivert64.sys'
+$cipherInstalled = Join-Path $cipherDistribution $cipherDriver
+$cipherExclude = @()
+if ((Test-Path -LiteralPath $cipherInstalled -PathType Leaf) -and
+    (Get-FileHash -LiteralPath $cipherInstalled).Hash -eq
+    (Get-FileHash -LiteralPath (Join-Path $cipherStage $cipherDriver)).Hash)
+{
+    $cipherExclude += Split-Path -Leaf $cipherDriver
+}
+Get-ChildItem -LiteralPath $cipherStage |
+    Copy-Item -Destination $cipherDistribution -Recurse -Force -Exclude $cipherExclude
