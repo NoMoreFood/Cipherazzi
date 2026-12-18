@@ -248,6 +248,58 @@ void proxyOwnershipCoverage()
             "An ownership update recreated a missing message");
     }
 
+    // The QUIC binding can disappear before the key log yields an HTTP/3 request.
+    {
+        auto hello = client;
+        hello.flowId = 7;
+        hello.firstUs = nowUs();
+        hello.lastUs = hello.firstUs + 100;
+        hello.clientHello = hello.udp = hello.quic = true;
+        hello.state = "client_hello_only";
+        const auto decoded = folder / "quic" / "capture.db";
+        Storage storage(folder / "quic.db", counters, "test", "quic", [&](Observation& row)
+        {
+            require(row.udp && row.quic, "HTTP/3 process lookup used the TCP table");
+            if (!row.clientHello)
+                return;
+            row.sourceOwner = owner;
+            row.sourceOwner.account = "User";
+            row.sourceOwner.accountDomain = "Test";
+            row.destinationOwner = {.pid=456, .name="svchost.exe", .serviceName="HTTP test"};
+        }, {}, false, {}, {.path=decoded});
+        storage.enqueue(hello);
+        HttpExchange request;
+        request.flowId = hello.flowId;
+        request.client = hello.source;
+        request.server = hello.destination;
+        request.flowStartedUs = hello.firstUs;
+        request.startedUs = hello.lastUs;
+        request.transport = "QUIC";
+        request.state = "complete";
+        request.sequence = 1;
+        storage.enqueue(request);
+        request.sequence = 2;
+        request.clientOwner.ambiguous = true;
+        storage.enqueue(request);
+        request.sequence = 3;
+        request.clientOwner = {};
+        ++request.client.port;
+        storage.enqueue(request);
+        request.sequence = 4;
+        --request.client.port;
+        ++request.flowStartedUs;
+        storage.enqueue(request);
+        storage.finish();
+        auto reader = openDb(decoded, SQLITE_OPEN_READONLY);
+        require(scalar(reader.get(), "SELECT count(*) FROM exchanges WHERE sequence=1 AND "
+            "client_process='client.exe' AND client_account='Test\\User' AND server_pid=456 AND "
+            "server_service_name='HTTP test'") == 1, "HTTP/3 lost the recorded QUIC socket owners");
+        require(scalar(reader.get(), "SELECT count(*) FROM exchanges WHERE sequence=2 AND "
+            "client_pid IS NULL AND server_pid=456") == 1, "HTTP/3 overwrote an ambiguous socket owner");
+        require(scalar(reader.get(), "SELECT count(*) FROM exchanges WHERE sequence IN (3,4) AND "
+            "client_pid IS NULL AND server_pid IS NULL") == 2, "HTTP/3 borrowed an unrelated socket owner");
+    }
+
     // Buffered lifetime events arrive after a short-lived client has already sent its request and exited.
     {
         std::atomic<int> evidence{};

@@ -63,7 +63,8 @@ bool ProcessEnrichment::apply(JournalBatch& batch, std::vector<HttpExchange>& ex
             owners.destination = exchange.server;
             owners.firstUs = exchange.flowStartedUs;
             owners.lastUs = exchange.startedUs;
-            owners.udp = exchange.transport == "udp" || exchange.transport == "quic";
+            owners.quic = exchange.transport == "QUIC";
+            owners.udp = owners.quic || exchange.transport == "UDP";
             owners.sourceOwner = exchange.clientOwner;
             owners.destinationOwner = exchange.serverOwner;
             enricher_(owners);

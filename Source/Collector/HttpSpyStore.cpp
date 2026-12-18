@@ -81,6 +81,14 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     if (!identity || identity->empty())
         throw std::runtime_error("The capture journal has no identity");
 
+    // QUIC sockets can close before HTTP/3 decryption. Match the original path of this exact flow.
+    quicOwners_ = Sqlite::prepare(parent, R"SQL(
+        SELECT source_pid,source_process,source_path,source_account,source_account_domain,source_service_name,
+            destination_pid,destination_process,destination_service_name
+        FROM connections WHERE run_id=? AND flow_id=? AND first_us=? AND transport='QUIC'
+            AND source_address=? AND source_port=? AND destination_address=? AND destination_port=?
+    )SQL");
+
     // Recheck the schema under the write lock. Upgrade, identity binding and version change are atomic.
     Sqlite::execute(database, "BEGIN IMMEDIATE");
     const auto version = Sqlite::scalar(database, "PRAGMA user_version");
@@ -258,6 +266,37 @@ void HttpSpyStore::commit(std::vector<HttpExchange>& exchanges, bool final)
     const auto counts = snapshot();
     if (exchanges.empty() && counts == written_ && !final)
         return;
+
+    // The journal has committed this batch. Fill only missing owners, never overriding a conflicting binding.
+    for (auto& exchange : exchanges)
+    {
+        auto& client = exchange.clientOwner;
+        auto& server = exchange.serverOwner;
+        const bool missingClient = !client.pid && !client.ambiguous;
+        const bool missingServer = !server.pid && !server.ambiguous;
+        if (exchange.transport != "QUIC" || (!missingClient && !missingServer))
+            continue;
+        auto* query = Sqlite::bind(quicOwners_, runId_, exchange.flowId, exchange.flowStartedUs,
+            exchange.client.text(), exchange.client.port, exchange.server.text(), exchange.server.port);
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_reset)> reset(query, sqlite3_reset);
+        if (!Sqlite::next(query))
+            continue;
+        if (missingClient && sqlite3_column_type(query, 0) != SQLITE_NULL)
+        {
+            client.pid = static_cast<uint32_t>(sqlite3_column_int64(query, 0));
+            client.name = Sqlite::text(query, 1);
+            client.path = Sqlite::text(query, 2);
+            client.account = Sqlite::text(query, 3);
+            client.accountDomain = Sqlite::text(query, 4);
+            client.serviceName = Sqlite::text(query, 5);
+        }
+        if (missingServer && sqlite3_column_type(query, 6) != SQLITE_NULL)
+        {
+            server.pid = static_cast<uint32_t>(sqlite3_column_int64(query, 6));
+            server.name = Sqlite::text(query, 7);
+            server.serviceName = Sqlite::text(query, 8);
+        }
+    }
     Sqlite::execute(database_.get(), "BEGIN IMMEDIATE");
     try
     {

@@ -33,7 +33,7 @@ private:
     std::array<uint64_t, 7> snapshot() const;
     FileSecurity::Handle directory_{nullptr, CloseHandle};
     Sqlite::Database database_;
-    Sqlite::Statement upsert_, owners_, session_, revision_;
+    Sqlite::Statement upsert_, owners_, quicOwners_, session_, revision_;
     std::string runId_;
     HttpSpyStatistics statistics_;
     std::array<uint64_t, 7> written_{};
