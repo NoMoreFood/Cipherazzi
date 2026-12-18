@@ -487,6 +487,7 @@ internal static class UiTheme
     public static readonly TimeSpan LiveViewPollInterval = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan HealthRefreshInterval = TimeSpan.FromSeconds(5);
     private const int DwmUseImmersiveDarkMode = 20;
+    private static readonly Icon ApplicationIcon = new(typeof(UiTheme), "Cipherazzi.ico");
 
     public static bool Dark { get; private set; }
 
@@ -605,6 +606,7 @@ internal static class UiTheme
             Apply(child);
         if (root is Form form)
         {
+            form.Icon = ApplicationIcon;
             void Caption()
             {
                 var dark = Dark ? 1 : 0;

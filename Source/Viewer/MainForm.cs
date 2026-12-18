@@ -5,7 +5,6 @@ namespace Cipherazzi.Viewer;
 
 internal sealed partial class MainForm : Form
 {
-    private readonly Icon applicationIcon = new(typeof(MainForm), "Cipherazzi.ico");
     private readonly ResultGrid grid = new();
     private readonly InputTextBox search = new();
     private readonly ChoiceBox protocol = new() { AutoSize = true };
@@ -108,7 +107,6 @@ internal sealed partial class MainForm : Form
         live.Checked = this.settings.Live;
         timer.Interval = this.settings.PollMilliseconds;
         Text = $"Cipherazzi v{typeof(MainForm).Assembly.GetName().Version!.ToString(3)} — Network Cryptography";
-        Icon = applicationIcon;
         Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -1318,7 +1316,5 @@ internal sealed partial class MainForm : Form
             SystemEvents.UserPreferenceChanged -= OnSystemThemeChanged;
         }
         base.Dispose(disposing);
-        if (disposing)
-            applicationIcon.Dispose();
     }
 }

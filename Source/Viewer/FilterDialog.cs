@@ -62,7 +62,6 @@ internal sealed class FilterDialog : Form
         MinimumSize = new Size((int)(720 * scale), (int)(550 * scale));
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
-        ShowIcon = false;
         var root = new TableLayoutPanel
         { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 8 };
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
