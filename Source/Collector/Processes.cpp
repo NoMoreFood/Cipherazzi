@@ -40,6 +40,12 @@ uint32_t systemProcessId()
     return 0;
 }
 
+bool isSystemProcess(uint32_t pid)
+{
+    static const auto systemPid = systemProcessId();
+    return pid && pid == systemPid;
+}
+
 // Service membership can change within a process lifetime. Share a short-lived local snapshot across lookups.
 void resolveService(Owner& owner)
 {
@@ -197,8 +203,7 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
             return std::move(*described);
 
     // Resolve the kernel process independently of the account used by ordinary services.
-    static const auto systemPid = systemProcessId();
-    if (pid && pid == systemPid && atUs > 0)
+    if (atUs > 0 && isSystemProcess(pid))
         result.name = "System";
     ProcessHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
     if (!process)
@@ -573,7 +578,9 @@ void Processes::remember(uint32_t pid, int64_t atUs)
 
 void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
 {
-    if (!owner.pid || !owner.startedUs || (endedUs && endedUs < owner.startedUs))
+    // Only the verified System PID stays unique throughout the boot without a readable creation time.
+    if (!owner.pid || (endedUs && endedUs < owner.startedUs) ||
+        (!owner.startedUs && (!verifiedUs || !isSystemProcess(owner.pid))))
         return;
     std::lock_guard lock(mutex_);
     constexpr size_t MaximumLifetimeBytes = 32 * 1024 * 1024;
@@ -1157,8 +1164,7 @@ void Processes::enrich(Observation& observation)
         if (!matches)
             continue;
         if (matches != 1 || !candidate->startUs || candidate->startUs > observation.firstUs ||
-            candidate->endUs < untilUs || !candidate->owner.startedUs ||
-            candidate->owner.startedUs > candidate->startUs)
+            candidate->endUs < untilUs || candidate->owner.startedUs > candidate->startUs)
             owner.ambiguous = true;
         else
         {

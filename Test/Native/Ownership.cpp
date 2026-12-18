@@ -699,9 +699,36 @@ void processLifetimeCoverage()
     }
 
     // Windows exposes System in the process list even when opening the kernel process is denied.
-    const auto systemOwner = Processes::describe(4, nowUs(), "test");
-    require(systemOwner.name == "System" && systemOwner.serviceName.empty() &&
+    ProcessAccess::reset(processes);
+    const auto atUs = nowUs();
+    const auto systemOwner = ProcessAccess::lookup(processes, 4, atUs, atUs);
+    require(systemOwner.pid == 4 && systemOwner.name == "System" && systemOwner.serviceName.empty() &&
         Processes::describe(0, nowUs(), "test").name.empty(), "System and an absent owner were confused");
+
+    // A loopback SMB connection can expose System through both socket sources without a readable creation time.
+    ProcessAccess::reset(processes);
+    Observation smb;
+    smb.protocol = Observation::Protocol::Smb;
+    smb.loopback = true;
+    smb.source.address = smb.destination.address = {127, 0, 0, 1};
+    smb.source.port = 45000;
+    smb.destination.port = 445;
+    smb.firstUs = nowUs() - 200000;
+    smb.lastUs = smb.firstUs + 1000;
+    Owner kernel{.pid=4, .name="System", .evidence="TCP table snapshot"};
+    ProcessAccess::snapshot(processes, smb, kernel, smb.firstUs - 10000);
+    ProcessAccess::event(processes, smb, kernel.pid, 10, smb.firstUs, false, true);
+    processes.recheck(smb);
+    require(smb.sourceOwner == kernel, "The TCP table lost System without a process creation time");
+    kernel.evidence = "ETW connection";
+    require(smb.destinationOwner == kernel, "The ETW socket lost System without a process creation time");
+
+    // A matching name cannot identify another PID, and System cannot override a conflicting socket.
+    ProcessAccess::snapshot(processes, smb, {.pid=pid, .name="System"}, smb.firstUs - 10000);
+    ProcessAccess::event(processes, smb, pid, 20, smb.firstUs, false, true);
+    processes.recheck(smb);
+    require(!smb.sourceOwner.pid && smb.sourceOwner.ambiguous && !smb.destinationOwner.pid &&
+        smb.destinationOwner.ambiguous, "Unverified or conflicting socket ownership was attributed to System");
 
     // A missed process-exit event cannot extend a cached identity over the current process instance.
     ProcessAccess::reset(processes);
