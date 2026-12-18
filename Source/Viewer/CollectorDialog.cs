@@ -51,9 +51,8 @@ internal sealed class CollectorDialog : Form
     private readonly CommandButton start = new() { Text = "&Start Collector", AutoSize = true };
     private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly TableLayoutPanel fields;
+    private readonly TableLayoutPanel checks;
     private readonly TableLayoutPanel limitsTable;
-    private readonly List<(Label Caption, NumericUpDown Value, Func<bool> Applies)> limits = [];
-    private bool spyActive;
     private readonly string collector;
     private bool synchronizing;
     public CollectorOptions? Options { get; private set; }
@@ -63,7 +62,7 @@ internal sealed class CollectorDialog : Form
         this.collector = collector;
         Text = "Launch Collector";
         UiLayout.ConfigureDialog(this, 680);
-        fields = UiLayout.DialogFields(12);
+        fields = UiLayout.DialogFields(13);
         mode.Items.AddRange(["Live Capture", "Replay a Capture File"]);
         traffic.Items.AddRange(["Network and Same-Host Traffic", "Network Only", "Same-Host Traffic Only"]);
         mode.SelectedIndex = traffic.SelectedIndex = 0;
@@ -82,22 +81,16 @@ internal sealed class CollectorDialog : Form
             Filter = "Packet Captures|*.pcap;*.pcapng|All Files|*.*"
         });
         fields.AddField("Capture &File", captureRow, 2);
-        var keyRow = UiLayout.FilePicker(this, keyLog, () => new OpenFileDialog
-        {
-            Title = "Choose the TLS Key Log",
-            Filter = "Key Logs|*.log;*.txt|All Files|*.*",
-            CheckFileExists = false
-        });
-        fields.AddField("&Key Log", keyRow, 3);
-        fields.AddField("&Traffic", traffic, 4);
-        fields.AddField("&Duration (Seconds)", duration, 5);
+        fields.AddField("&Traffic", traffic, 3);
+        fields.AddField("&Duration (Seconds)", duration, 4);
 
-        // Collection choices sit in two columns to keep the dialog short.
-        var checks = new TableLayoutPanel
+        // Keep the checkboxes under the pointer as the optional fields expand below them.
+        checks = new TableLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            Dock = DockStyle.Fill,
+            Anchor = AnchorStyles.Left,
             Margin = Padding.Empty
         };
         checks.StretchColumns(0, 1);
@@ -109,10 +102,17 @@ internal sealed class CollectorDialog : Form
                 box.Margin = new Padding(0, 3, 12, 3);
                 checks.Controls.Add(box, index % 2, index / 2);
             }
-        fields.Controls.Add(checks, 0, 6);
+        fields.Controls.Add(checks, 0, 5);
         fields.SetColumnSpan(checks, 2);
-        checks.Controls.Add(target, 0, 4);
-        checks.SetColumnSpan(target, 2);
+        var keyRow = UiLayout.FilePicker(this, keyLog, () => new OpenFileDialog
+        {
+            Title = "Choose the TLS Key Log",
+            Filter = "Key Logs|*.log;*.txt|All Files|*.*",
+            CheckFileExists = false
+        });
+        fields.AddField("&Key Log", keyRow, 6);
+        fields.Controls.Add(target, 0, 7);
+        fields.SetColumnSpan(target, 2);
         target.Click += (_, _) =>
         {
             using var dialog = new OpenFileDialog
@@ -129,7 +129,7 @@ internal sealed class CollectorDialog : Form
             Synchronize();
         };
 
-        // Limits pair a caption with its value, two to a row; Synchronize shows only those that apply.
+        // Each row applies as a unit, so hidden rows collapse without moving controls between cells.
         limitsTable = new TableLayoutPanel
         {
             AutoSize = true,
@@ -138,31 +138,33 @@ internal sealed class CollectorDialog : Form
             Margin = Padding.Empty
         };
         limitsTable.StretchColumns(1, 3);
-        foreach (var (caption, value, applies) in new (string, NumericUpDown, Func<bool>)[]
+        var position = 0;
+        foreach (var (caption, value) in new[]
         {
-            ("Keep Metadata (Days)", retentionDays, () => true), ("Journal Size (MB)", retentionMegabytes, () => true),
-            ("Max Connections", flows, () => Live), ("Buffer (MB)", buffer, () => Live),
-            ("Body Limit (KB)", bodyKilobytes, () => spyActive), ("Keep Decoded (Days)", spyDays, () => spyActive),
-            ("Decoded Store (MB)", spyMegabytes, () => spyActive)
+            ("Keep Metadata (Days)", retentionDays), ("Journal Size (MB)", retentionMegabytes),
+            ("Max Connections", flows), ("Buffer (MB)", buffer),
+            ("Body Limit (KB)", bodyKilobytes), ("Keep Decoded (Days)", spyDays),
+            ("Decoded Store (MB)", spyMegabytes)
         })
         {
             var label = new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left };
+            label.Margin = new Padding(position % 2 * 12, 4, 8, 4);
             value.Anchor = AnchorStyles.Left;
-            limitsTable.Controls.Add(label);
-            limitsTable.Controls.Add(value);
-            limits.Add((label, value, applies));
+            limitsTable.Controls.Add(label, position % 2 * 2, position / 2);
+            limitsTable.Controls.Add(value, position % 2 * 2 + 1, position / 2);
+            ++position;
         }
-        fields.Controls.Add(limitsTable, 0, 7);
+        fields.Controls.Add(limitsTable, 0, 8);
         fields.SetColumnSpan(limitsTable, 2);
-        fields.Controls.Add(note, 0, 8);
+        fields.Controls.Add(note, 0, 9);
         fields.SetColumnSpan(note, 2);
         note.Margin = new Padding(0, 6, 0, 3);
-        fields.Controls.Add(message, 0, 9);
+        fields.Controls.Add(message, 0, 10);
         fields.SetColumnSpan(message, 2);
         message.Margin = new Padding(0, 3, 0, 3);
-        fields.AddField("Command", command, 10);
+        fields.AddField("Command", command, 11);
         var buttons = UiLayout.DialogButtons(out var cancel, start);
-        fields.Controls.Add(buttons, 0, 11);
+        fields.Controls.Add(buttons, 0, 12);
         fields.SetColumnSpan(buttons, 2);
         Controls.Add(fields);
         AcceptButton = start;
@@ -253,39 +255,54 @@ internal sealed class CollectorDialog : Form
     {
         if (synchronizing)
             return;
+
+        // Measure each nested table once its rows are ready, then let the dialog resize to the final layout.
         synchronizing = true;
-        var live = Live;
+        SuspendLayout();
+        fields.SuspendLayout();
+        checks.SuspendLayout();
+        limitsTable.SuspendLayout();
+        try
+        {
+            if (!schannel.Checked)
+                endpoint.Checked = false;
+            if (Live && endpoint.Checked)
+                traffic.SelectedIndex = 0;
+            ApplyOptions(Gather());
+        }
+        finally
+        {
+            limitsTable.ResumeLayout();
+            checks.ResumeLayout();
+            fields.ResumeLayout();
+            ResumeLayout();
+            synchronizing = false;
+        }
+    }
+
+    private void ApplyOptions(CollectorOptions options)
+    {
+        var live = options.Live;
         foreach (Control control in fields.Controls)
             switch (fields.GetRow(control))
             {
                 case 2: control.Visible = !live; break;
-                case 3: control.Visible = spy.Checked && !(live && endpoint.Checked); break;
-                case 4 or 5: control.Visible = live; break;
+                case 3 or 4: control.Visible = live; break;
+                case 6: control.Visible = options.HttpSpy; break;
             }
         processes.Visible = schannel.Visible = endpoint.Visible = live;
         endpoint.Enabled = schannel.Checked;
-        if (!schannel.Checked)
-            endpoint.Checked = false;
-        var endpointOnly = live && endpoint.Checked;
-        if (endpointOnly)
-            traffic.SelectedIndex = 0;
-        traffic.Enabled = !endpointOnly;
-        spy.Enabled = !endpointOnly;
-        spyActive = spy.Checked && !endpointOnly;
-        credentials.Enabled = spyActive;
-        target.Visible = live && spyActive;
-        var position = 0;
-        foreach (var (caption, value, applies) in limits)
-        {
-            caption.Visible = value.Visible = applies();
-            if (!caption.Visible)
-                continue;
-            caption.Margin = new Padding(position % 2 * 12, 4, 8, 4);
-            limitsTable.SetCellPosition(caption, new TableLayoutPanelCellPosition(position % 2 * 2, position / 2));
-            limitsTable.SetCellPosition(value, new TableLayoutPanelCellPosition(position % 2 * 2 + 1, position / 2));
-            ++position;
-        }
-        var options = Gather();
+        traffic.Enabled = spy.Enabled = !options.EndpointOnly;
+        credentials.Enabled = options.HttpSpy;
+        target.Visible = live && options.HttpSpy;
+        foreach (Control control in limitsTable.Controls)
+            switch (limitsTable.GetRow(control))
+            {
+                case 1: control.Visible = live; break;
+                case 2 or 3: control.Visible = options.HttpSpy; break;
+            }
+
+        // Keep validation, the preview and the capture notice in sync with the displayed choices.
         var problem = options.Validate();
         message.ForeColor = UiTheme.Error;
         message.Text = problem ?? "";
@@ -299,7 +316,6 @@ internal sealed class CollectorDialog : Form
             options.HttpSpy && live ? "HTTP Spy installs a temporary root certificate and routes this computer's " +
                 "outbound HTTPS through the collector while it runs; decoded traffic is readable only by " +
                 "administrators. " : "") + "The collector runs in its own window; press Ctrl+C there to stop it.";
-        synchronizing = false;
     }
 
     private void FitCommand() => command.MinimumSize = new Size(0, Font.Height * 3 + 8 * DeviceDpi / UiTheme.DefaultDpi);

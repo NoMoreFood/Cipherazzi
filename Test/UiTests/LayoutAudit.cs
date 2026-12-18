@@ -187,12 +187,18 @@ internal static class LayoutAudit
                         await Task.Delay(80);
                         var launcherControls = Descendants(launcher).ToList();
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-live", output, frames);
-                        launcherControls.OfType<CheckBox>().Single(control =>
-                            control.Text == "Decode &Web Traffic (HTTP Spy)").Checked = true;
+                        var decode = launcherControls.OfType<CheckBox>().Single(control =>
+                            control.Text == "Decode &Web Traffic (HTTP Spy)");
+                        decode.Checked = true;
+                        await Task.Delay(80);
+                        Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-decode", output, frames);
                         launcherControls.OfType<ComboBox>().Single(control =>
                             control.AccessibleName == "Collector Mode").SelectedIndex = 1;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay", output, frames);
+                        decode.Checked = false;
+                        await Task.Delay(80);
+                        Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay-only", output, frames);
                         launcher.Close();
 
                         // The filter dialog shares the same field, label, and spacing rules.

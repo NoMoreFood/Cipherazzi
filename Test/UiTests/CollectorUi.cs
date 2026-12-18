@@ -254,6 +254,26 @@ internal static class CollectorUi
         var endpoint = Find<CheckBox>(control => control.Text == "&Endpoint Events Only");
         var processes = Find<CheckBox>(control => control.Text == "Attribute Connections to &Processes");
 
+        // A second click at the same screen position must toggle decoding back without intermediate sizes.
+        void ToggleDecode(bool enabled)
+        {
+            spy.Focus();
+            var location = spy.PointToScreen(Point.Empty);
+            var resizes = 0;
+            var moves = 0;
+            void Resized(object? sender, EventArgs args) => ++resizes;
+            void Moved(object? sender, EventArgs args) => ++moves;
+            dialog.SizeChanged += Resized;
+            command.LocationChanged += Moved;
+            spy.Checked = enabled;
+            dialog.SizeChanged -= Resized;
+            command.LocationChanged -= Moved;
+            Require(spy.Focused && spy.PointToScreen(Point.Empty) == location && resizes <= 1 && moves <= 1,
+                $"HTTP Spy moved the checkbox or exposed intermediate layouts ({resizes} resizes, {moves} moves).");
+            Require(keyLog.Visible == enabled && command.Text.Contains("--httpspy") == enabled,
+                "HTTP Spy fields and the command preview did not change together.");
+        }
+
         // Live capture hides the replay files, and choices that cannot combine stay unavailable.
         journal.Text = Path.Combine(output, "dialog.db");
         Require(start.Enabled && !capture.Visible && processes.Visible && command.Text.Contains("dialog.db") &&
@@ -266,12 +286,12 @@ internal static class CollectorUi
             "Endpoint-only collection can still be combined with HTTP Spy.");
         schannel.Checked = false;
         Require(!endpoint.Checked && spy.Enabled, "Clearing Schannel events left endpoint-only collection on.");
-        spy.Checked = true;
+        ToggleDecode(true);
         keyLog.Text = Path.Combine(output, "new-live-keys.log");
         Require(keyLog.Visible && start.Enabled && command.Text.Contains("--keylog") &&
             Descendants(dialog).OfType<Button>().Any(button => button.Visible &&
                 button.Text == "Launch Target App With Key Log…"), "Live key log and target launch are unavailable.");
-        spy.Checked = false;
+        ToggleDecode(false);
         keyLog.Clear();
 
         // Replay asks for the capture and, with HTTP Spy, the key log; a missing file blocks Start with a reason.
@@ -282,7 +302,10 @@ internal static class CollectorUi
         Require(!start.Enabled && Descendants(dialog).OfType<Label>().Any(label =>
             label.Visible && label.Text.Contains("capture file")), "A missing capture file was accepted.");
         capture.Text = Path.Combine(fixtures, "httpspy.pcap");
-        spy.Checked = true;
+        ToggleDecode(true);
+        ToggleDecode(false);
+        ToggleDecode(true);
+        checks.Add("HTTP Spy expands and collapses below the focused checkbox in one resize in live and replay modes");
         keyLog.Text = Path.Combine(fixtures, "secrets.log");
         Require(keyLog.Visible && start.Enabled && command.Text.Contains("--replay") &&
             command.Text.Contains("--keylog") && command.Text.Contains("--httpspy"),
