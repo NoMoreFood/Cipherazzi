@@ -94,9 +94,10 @@ try
             Require ($process.ExitCode -eq $expected) `
                 ("Collector failed: $label " + (Get-Content "$run\$label.stderr" -Raw))
         }
-        function Wait-Running([uint32]$PreviousPid = 0)
+        function Wait-Running([uint32]$PreviousPid = 0, [int]$DelaySeconds = 0)
         {
-            for ($attempt = 0; $attempt -lt 400; ++$attempt)
+            $timeout = [Diagnostics.Stopwatch]::StartNew()
+            while ($timeout.Elapsed.TotalSeconds -lt (40 + $DelaySeconds))
             {
                 $service = Get-CimInstance Win32_Service -Filter "Name='Cipherazzi'"
                 if ($service.State -eq 'Running' -and $service.ProcessId -ne $PreviousPid) { return $service }
@@ -123,7 +124,11 @@ try
         Require ($service.PathName.StartsWith('"' + $installed + '" --service',
             [StringComparison]::OrdinalIgnoreCase)) 'System32 service path is not quoted.'
         Require ((Get-FileHash $source).Hash -eq (Get-FileHash $installed).Hash) 'The installed image differs.'
+
+        # Reinstall must restore crash recovery without restarting the active collector.
         $initialPid = $service.ProcessId
+        & sc.exe failure Cipherazzi reset= 60 actions= restart/300000 | Out-Null
+        Require ($LASTEXITCODE -eq 0) 'Could not change the restart delay for the repair check.'
         Invoke-Collector $installArguments 'repeat-install'
         Require ((Wait-Running).ProcessId -eq $initialPid) 'Repeated setup restarted a running service.'
         $acl = Get-Acl "$env:ProgramData\Cipherazzi"
@@ -155,6 +160,8 @@ try
             "$run\capture.json"
         Require ($LASTEXITCODE -eq 0) 'Service capture verification failed.'
         Copy-Item $journal "$run\capture.db"
+        Start-Sleep -Seconds 7
+        Require ((Get-Service Cipherazzi).Status -eq 'Stopped') 'Recovery restarted an intentionally stopped service.'
         $cycles = @()
         for ($index = 0; $index -lt $RestartCycles; ++$index)
         {
@@ -166,10 +173,19 @@ try
             $cycles += $watch.Elapsed.TotalMilliseconds
             Require ($cycles[-1] -lt 10000) 'An idle service restart cycle stalled during shutdown.'
         }
+
+        # Crash once beyond the configured actions to verify the final restart repeats.
         Start-Service Cipherazzi
-        $beforeCrash = (Wait-Running).ProcessId
-        Stop-Process -Id $beforeCrash -Force
-        $recovered = Wait-Running $beforeCrash
+        $recovered = Wait-Running
+        $recoveryTimes = foreach ($delay in 5, 15, 60, 60)
+        {
+            $beforeCrash = $recovered.ProcessId
+            $watch.Restart()
+            Stop-Process -Id $beforeCrash -Force
+            $recovered = Wait-Running $beforeCrash $delay
+            Require ($watch.Elapsed.TotalSeconds -ge ($delay - 1)) 'The service restarted before its retry delay.'
+            $watch.Elapsed.TotalMilliseconds
+        }
         Invoke-Collector '--uninstall' 'self-uninstall' -Self
         Require (-not (Get-Service Cipherazzi -ErrorAction SilentlyContinue)) 'Self-removal left the service.'
         Require (-not (Test-Path $installed)) 'Self-removal left the installed filename.'
@@ -184,6 +200,7 @@ try
         $service = Wait-Running
         Require (Test-Path $custom) 'The quoted Unicode journal path was not used.'
         @{ stop_ms = $stopMilliseconds; initial_pid = $initialPid; recovered_pid = $recovered.ProcessId
+            recovery_ms = $recoveryTimes
             restart_cycles = $cycles
             retired = $retired; custom_database = $custom; service_command = $service.PathName
             setup_rollback = $true; repeated_install = $true; crash_recovery = $true; self_uninstall = $true } |

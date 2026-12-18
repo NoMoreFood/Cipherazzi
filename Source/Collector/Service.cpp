@@ -2,6 +2,7 @@
 #include "Capture.h"
 #include "Loopback.h"
 #include "../Shared/FileSecurity.h"
+#include "../Shared/ServiceRecovery.h"
 
 #include <windows.h>
 #include <aclapi.h>
@@ -21,7 +22,6 @@ namespace Cipherazzi
 {
 namespace ServiceSupport
 {
-constexpr wchar_t Name[] = L"Cipherazzi";
 using Manager = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
@@ -36,10 +36,6 @@ static constexpr DWORD SetupLockWaitMs = 30000;
 static constexpr DWORD ServiceWaitHintMs = 30000;
 static constexpr DWORD ServicePreshutdownTimeoutMs = 30000;
 static constexpr uint64_t MaximumServiceLogBytes = 1024 * 1024;
-static constexpr DWORD RestartDelayFirstMs = 5000;
-static constexpr DWORD RestartDelaySecondMs = 15000;
-static constexpr DWORD RestartDelayThirdMs = 60000;
-static constexpr DWORD FailureResetPeriodSeconds = 86400;
 
 std::filesystem::path installedExecutable()
 {
@@ -136,8 +132,10 @@ SERVICE_STATUS_PROCESS status(SC_HANDLE service)
     return result;
 }
 
-void start(SC_HANDLE service)
+void configureAndStart(SC_HANDLE service)
 {
+    // Repair recovery on a repeat installation without interrupting a running collector.
+    configureRecovery(service, CollectorName);
     if (status(service).dwCurrentState == SERVICE_RUNNING)
         return;
     if (!StartServiceW(service, 0, nullptr) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING)
@@ -322,7 +320,7 @@ struct Runtime
     static void WINAPI main(DWORD, wchar_t**)
     {
         auto& self = *active;
-        self.handle = RegisterServiceCtrlHandlerExW(Name, control, &self);
+        self.handle = RegisterServiceCtrlHandlerExW(CollectorName, control, &self);
         if (!self.handle)
         {
             self.result.store(1);
@@ -410,7 +408,7 @@ void installService(const std::vector<std::wstring>& arguments)
     std::wstring command = quote(destination.wstring()) + L" --service";
     for (const auto& argument : arguments)
         command += L" " + quote(argument);
-    Manager service(OpenServiceW(manager.get(), Name, SERVICE_ALL_ACCESS), CloseServiceHandle);
+    Manager service(OpenServiceW(manager.get(), CollectorName, SERVICE_ALL_ACCESS), CloseServiceHandle);
     const bool existingService = bool(service);
     bool existingImage = false;
     if (existingService)
@@ -477,7 +475,7 @@ void installService(const std::vector<std::wstring>& arguments)
         }
         if (existingService)
         {
-            start(service.get());
+            configureAndStart(service.get());
             std::cout << "Cipherazzi is already installed and running.\n";
             return;
         }
@@ -497,7 +495,7 @@ void installService(const std::vector<std::wstring>& arguments)
         }
         else
             protect(destination, false);
-        service.reset(CreateServiceW(manager.get(), Name, L"Cipherazzi Network Cryptography Monitor",
+        service.reset(CreateServiceW(manager.get(), CollectorName, L"Cipherazzi Network Cryptography Monitor",
             SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
             command.c_str(), nullptr, nullptr, L"Tcpip\0", nullptr, nullptr));
         require(bool(service), "Register capture service");
@@ -507,16 +505,7 @@ void installService(const std::vector<std::wstring>& arguments)
             "Describe capture service");
         SERVICE_PRESHUTDOWN_INFO shutdown{ServicePreshutdownTimeoutMs};
         require(ChangeServiceConfig2W(service.get(), SERVICE_CONFIG_PRESHUTDOWN_INFO, &shutdown), "Configure shutdown");
-        start(service.get());
-
-        // Retry failed runs without restarting an intentionally stopped collector.
-        SC_ACTION actions[]{{SC_ACTION_RESTART, RestartDelayFirstMs}, {SC_ACTION_RESTART, RestartDelaySecondMs},
-            {SC_ACTION_RESTART, RestartDelayThirdMs}, {SC_ACTION_NONE, 0}};
-        SERVICE_FAILURE_ACTIONSW failure{FailureResetPeriodSeconds, nullptr, nullptr,
-            static_cast<DWORD>(std::size(actions)), actions};
-        SERVICE_FAILURE_ACTIONS_FLAG failures{TRUE};
-        require(ChangeServiceConfig2W(service.get(), SERVICE_CONFIG_FAILURE_ACTIONS, &failure) &&
-            ChangeServiceConfig2W(service.get(), SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &failures), "Configure recovery");
+        configureAndStart(service.get());
     }
     catch (...)
     {
@@ -549,7 +538,7 @@ void uninstallService()
     const auto lock = setupLock();
     Manager manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), CloseServiceHandle);
     require(bool(manager), "Open Service Control Manager");
-    Manager service(OpenServiceW(manager.get(), Name,
+    Manager service(OpenServiceW(manager.get(), CollectorName,
         SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_STOP | DELETE),
         CloseServiceHandle);
     const auto destination = installedExecutable();
@@ -584,7 +573,7 @@ int runService(std::atomic<bool>& stopped, std::function<void()> work)
     ServiceSupport::Runtime runtime{stopped, std::move(work)};
     ServiceSupport::Runtime::active = &runtime;
     SERVICE_TABLE_ENTRYW table[]{
-        {const_cast<PWSTR>(ServiceSupport::Name), ServiceSupport::Runtime::main}, {nullptr, nullptr}};
+        {const_cast<PWSTR>(ServiceSupport::CollectorName), ServiceSupport::Runtime::main}, {nullptr, nullptr}};
     const auto started = StartServiceCtrlDispatcherW(table);
     ServiceSupport::Runtime::active = nullptr;
     ServiceSupport::require(started != FALSE, "Service mode must be launched by the Service Control Manager");

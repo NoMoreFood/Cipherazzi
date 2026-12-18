@@ -120,8 +120,6 @@
                       Arguments="--service [COLLECTOROPTIONS]"
                       Description="Records network cryptography metadata and local process ownership.">
         <ServiceDependency Id="Tcpip" />
-        <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
-                            ThirdFailureActionType="none" ResetPeriodInDays="1" RestartServiceDelayInSeconds="5" />
       </ServiceInstall>
       <ServiceControl Id="CollectorLifecycle" Name="Cipherazzi" Start="install" Stop="both"
                       Remove="uninstall" Wait="yes" />

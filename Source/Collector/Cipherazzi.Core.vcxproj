@@ -94,6 +94,7 @@
     <ClInclude Include="DceRpc.h" />
     <ClInclude Include="Sqlite.h" />
     <ClInclude Include="Service.h" />
+    <ClInclude Include="../Shared/ServiceRecovery.h" />
     <ClInclude Include="SmbPipe.h" />
     <ClInclude Include="Storage.h" />
     <ClInclude Include="JournalWriter.h" />

@@ -24,6 +24,7 @@
   <ItemGroup>
     <ClCompile Include="Actions.cpp" />
     <ClInclude Include="../Shared/FileSecurity.h" />
+    <ClInclude Include="../Shared/ServiceRecovery.h" />
   </ItemGroup>
   <ItemDefinitionGroup>
     <Link>

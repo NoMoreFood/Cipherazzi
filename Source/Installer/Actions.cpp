@@ -1,4 +1,5 @@
 #include "../Shared/FileSecurity.h"
+#include "../Shared/ServiceRecovery.h"
 #include <msi.h>
 #include <msiquery.h>
 #include <string>
@@ -77,19 +78,17 @@ extern "C" __declspec(dllexport) UINT __stdcall VerifyServiceFiles(MSIHANDLE ins
 
 extern "C" __declspec(dllexport) UINT __stdcall ConfigureServiceRecovery(MSIHANDLE installation)
 {
-    // Configure handled-error recovery during installation; workers need no service configuration rights.
+    // Configure recovery before the installer starts the service.
     try
     {
         using Manager = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
         const auto name = Cipherazzi::Installer::data(installation);
         Manager manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT), CloseServiceHandle);
         Cipherazzi::FileSecurity::require(bool(manager), "Open service manager");
-        Manager service(OpenServiceW(manager.get(), name.c_str(), SERVICE_CHANGE_CONFIG), CloseServiceHandle);
+        Manager service(OpenServiceW(manager.get(), name.c_str(), SERVICE_CHANGE_CONFIG | SERVICE_START),
+            CloseServiceHandle);
         Cipherazzi::FileSecurity::require(bool(service), "Open installed service");
-        SERVICE_FAILURE_ACTIONS_FLAG flag{TRUE};
-        Cipherazzi::FileSecurity::require(
-            ChangeServiceConfig2W(service.get(), SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &flag),
-            "Configure service recovery");
+        Cipherazzi::ServiceSupport::configureRecovery(service.get(), name);
         return ERROR_SUCCESS;
     }
     catch (const std::exception& error)
