@@ -36,6 +36,7 @@ internal sealed partial class MainForm : Form
     private const int CollectorPollMilliseconds = 3000;
     private const int FilterDebounceMilliseconds = 350;
     private const int JournalDebounceMilliseconds = 75;
+    private const int ScrollIdleMilliseconds = 150;
     private const int JournalCreationTimeoutSeconds = 30;
     private const int JournalCreationPollMilliseconds = 250;
     private const int JournalSettleDelayMilliseconds = 1000;
@@ -87,6 +88,7 @@ internal sealed partial class MainForm : Form
     private DatabaseSource? source;
     private FileSystemWatcher? journalWatcher;
     private readonly System.Windows.Forms.Timer journalDebounce = new() { Interval = JournalDebounceMilliseconds };
+    private long resumeLiveAt;
     private Snapshot? connectionPage;
     private string journalIdentity = "";
     private DateTime healthRefreshed;
@@ -404,6 +406,11 @@ internal sealed partial class MainForm : Form
         protocol.SelectedIndexChanged += (_, _) => DebounceFilter();
         incomplete.CheckedChanged += (_, _) => DebounceFilter();
         grid.CurrentCellChanged += (_, _) => ShowSelection();
+        grid.Scroll += (_, _) =>
+        {
+            if (!applying && live.Checked)
+                resumeLiveAt = Environment.TickCount64 + ScrollIdleMilliseconds;
+        };
         previous.Click += async (_, _) =>
         {
             pages.Newer();
@@ -1061,9 +1068,19 @@ internal sealed partial class MainForm : Form
     private Task RefreshAsync(bool clear = false, bool streaming = false) =>
         TrackAsync(LoadConnectionsAsync(clear, streaming));
 
+    private bool DeferLiveRefresh()
+    {
+        if (Environment.TickCount64 >= resumeLiveAt && !grid.ScrollBarCaptured)
+            return false;
+
+        // Coalesce pending changes into one fresh read when the reader stops scrolling.
+        journalDebounce.Start();
+        return true;
+    }
+
     private async Task LoadConnectionsAsync(bool clear, bool streaming)
     {
-        if (source is null || IsDisposed || closing || tabs.SelectedIndex != 0)
+        if (source is null || IsDisposed || closing || tabs.SelectedIndex != 0 || streaming && DeferLiveRefresh())
             return;
         var token = ViewCancellation.Restart(ref cancellation);
         var current = ++generation;
@@ -1097,7 +1114,9 @@ internal sealed partial class MainForm : Form
                     checkHealth ? Database.ReadHealth(selectedSource, token) : null;
                 return (result, health);
             }, token);
-            if (current != generation || IsDisposed || streaming && !live.Checked)
+
+            // Scrolling can start while the background read is in progress.
+            if (current != generation || IsDisposed || streaming && (!live.Checked || DeferLiveRefresh()))
                 return;
             if (health is not null)
                 ApplyHealth(health);
@@ -1124,7 +1143,7 @@ internal sealed partial class MainForm : Form
             if (previousPage is null || !ReferenceEquals(previousPage.Rows, rows) || !UpdateLiveRows(snapshot.Rows))
             {
                 // Apply a bounded window in place so selection and the reader's scroll position survive new arrivals.
-                var hadSelection = SelectedRow is not null;
+                var selected = SelectedRow;
                 var position = grid.FindPosition(rows, snapshot.Rows, row => row.Identity);
                 var horizontalOffset = grid.HorizontalScrollingOffset;
                 applying = true;
@@ -1134,16 +1153,16 @@ internal sealed partial class MainForm : Form
                     "Clear filters or include partial exchanges to broaden the view.",
                     "Clear Filters", ClearFilters);
                 if (position.Selected >= 0)
-                    grid.CurrentCell = grid.Rows[position.Selected].Cells[grid.CurrentCell?.ColumnIndex ??
-                        grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index];
-                else if (hadSelection)
+                    grid.RestoreCurrentRow(position.Selected);
+                else if (selected is not null)
                     grid.CurrentCell = null;
                 if (rows.Count != 0)
                     grid.FirstDisplayedScrollingRowIndex = Math.Max(0, position.FirstVisible);
                 grid.HorizontalScrollingOffset = horizontalOffset;
                 grid.Invalidate();
                 applying = false;
-                ShowSelection();
+                if (selected is null || !ReferenceEquals(selected, SelectedRow))
+                    ShowSelection();
             }
             connectionPage = snapshot;
             journalIdentity = snapshot.Stamp.Identity;

@@ -121,6 +121,40 @@ internal static class RefreshUi
                 command.Parameters.Clear();
                 await Until(() => Field<List<ConnectionRow>>(window, "rows")[1].Identity != rows[1].Identity);
                 Check(grid.CurrentRow is null, "Retention clears selection when another flow reuses the row ID");
+
+                // Keep the connection and readiness grids scrollable even at 100% scaling.
+                window.ClientSize = new Size(1000, 650);
+                grid.Columns["Findings"]!.Width = 480;
+                grid.CurrentCell = grid.Rows[3].Cells["Peer"];
+                grid.HorizontalScrollingOffset = 160;
+
+                // Move a connection to the top while the reader scrolls away from the selection.
+                command.CommandText = """
+                    BEGIN IMMEDIATE;
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    UPDATE connections SET first_us=@time,last_us=@time,
+                        change_revision=(SELECT revision FROM metadata) WHERE id=@id;
+                    COMMIT;
+                    """;
+                command.Parameters.AddWithValue("@id", rows[120].Id);
+                command.Parameters.AddWithValue("@time", rows[0].FirstUs + 1);
+                command.ExecuteNonQuery();
+                command.Parameters.Clear();
+                for (var index = 30; index <= 45; ++index)
+                {
+                    grid.FirstDisplayedScrollingRowIndex = index;
+                    await Task.Delay(25);
+                }
+                Check(grid.CurrentRow?.Index == 3 && grid.FirstDisplayedScrollingRowIndex == 45,
+                    "Live reordering waits for scrolling to stop");
+                var movements = new List<int>();
+                void Moved(object? sender, ScrollEventArgs e) => movements.Add(grid.FirstDisplayedScrollingRowIndex);
+                grid.Scroll += Moved;
+                await Until(() => Field<List<ConnectionRow>>(window, "rows")[0].Identity == rows[120].Identity);
+                grid.Scroll -= Moved;
+                Check(movements is [46] && grid.HorizontalScrollingOffset == 160 &&
+                    grid.CurrentCell == grid.Rows[4].Cells["Peer"] && grid.SelectedRows.Count == 1 &&
+                    grid.CurrentRow!.Selected, "Live refresh preserves the viewport without visiting the selection");
                 live.Checked = false;
 
                 // Each inactive data set stays cached while readiness coverage can still change.

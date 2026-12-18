@@ -42,6 +42,7 @@ internal sealed class ResultGrid : DataGridView
     internal bool CacheCellRendering { get; set; } = true;
     internal long CachedCellBytes => cachedBytes;
     internal int CachedCellCount => images.Count;
+    internal bool ScrollBarCaptured => VerticalScrollBar.Capture || HorizontalScrollBar.Capture;
 
     internal static void Configure(DataGridView grid, bool sizeToFont = true)
     {
@@ -112,6 +113,17 @@ internal sealed class ResultGrid : DataGridView
         // At the top of a live page, allow new arrivals to appear above the previous first row.
         var first = FirstDisplayedScrollingRowIndex;
         return (Find(CurrentRow?.Index ?? -1), first > 0 ? Find(first) : -1);
+    }
+
+    public void RestoreCurrentRow(int rowIndex)
+    {
+        // Assigning CurrentCell scrolls to the selection even when the reader is several screens away.
+        if (CurrentCellAddress.Y == rowIndex)
+            return;
+        var column = CurrentCell?.ColumnIndex ?? Columns.GetFirstColumn(DataGridViewElementStates.Visible)!.Index;
+        if (SetCurrentCellAddressCore(column, rowIndex, setAnchorCellAddress: true, validateCurrentCell: false,
+            throughMouseClick: false))
+            ClearSelection(-1, rowIndex, selectExceptionElement: true);
     }
 
     public void RestorePosition((int Selected, int FirstVisible) position)
