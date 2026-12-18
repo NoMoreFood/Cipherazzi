@@ -29,6 +29,7 @@ internal sealed class PropertyInspector : UserControl
 
     private sealed class Values(List<ObservationProperty> values) : CustomTypeDescriptor
     {
+        public List<ObservationProperty> Items { get; set; } = values;
         private readonly PropertyDescriptorCollection properties =
             new(values.Select((item, index) => new Field(item, index)).ToArray(), readOnly: true);
 
@@ -48,7 +49,8 @@ internal sealed class PropertyInspector : UserControl
         public override Type PropertyType => typeof(string);
         public override bool IsReadOnly => true;
         public override bool CanResetValue(object component) => false;
-        public override object GetValue(object? component) => EvidenceLabels.Format(item.Value);
+        public override object GetValue(object? component) =>
+            EvidenceLabels.Format(component is Values owner ? owner.Items[index].Value : item.Value);
         public override void ResetValue(object component) { }
         public override void SetValue(object? component, object? value) { }
         public override bool ShouldSerializeValue(object component) => false;
@@ -211,19 +213,33 @@ internal sealed class PropertyInspector : UserControl
         hints.SetToolTip(overview, summary);
         UpdateTextMetrics();
         UpdateCertificateButtons(properties, certificates ?? []);
-        if (identity == key && values.SequenceEqual(properties))
-            return;
-        var selected = grid.SelectedGridItem?.Label;
-        var selectedCategory = grid.SelectedGridItem?.Parent?.Label;
         var same = identity == key;
+        if (same && values.SequenceEqual(properties))
+            return;
+
+        // A live count or timestamp change can reuse the selected object's fields and scroll position.
+        if (same && grid.SelectedObject is Values current && values.Count == properties.Count &&
+            values.Zip(properties).All(pair => pair.First.Category == pair.Second.Category &&
+                pair.First.Name == pair.Second.Name && pair.First.Evidence == pair.Second.Evidence))
+        {
+            current.Items = values = properties;
+            grid.Refresh();
+            return;
+        }
+
+        // Keep only the selection path and the current record's expansion state across a grid rebuild.
+        var selected = grid.SelectedGridItem;
+        var propertyName = selected?.GridItemType == GridItemType.Property ? selected.Label : null;
+        var categoryName = propertyName is null ? selected?.Label : selected?.Parent?.Label;
         var expanded = new HashSet<string>();
-        GridItem? root = grid.SelectedGridItem;
+        var root = selected;
         while (root?.Parent is { } parent)
             root = parent;
-        if (identity == key && root is not null)
+        if (same && root is not null)
             foreach (GridItem category in root.GridItems)
                 if (category.Expanded)
                     expanded.Add(category.Label ?? "");
+
         identity = key;
         values = properties;
         grid.SelectedObject = properties.Count == 0 ? null : new Values(properties);
@@ -232,6 +248,8 @@ internal sealed class PropertyInspector : UserControl
             root = parent;
         if (root is not null)
         {
+            // A collapsed category still exposes its children, but only the header can be selected.
+            GridItem? target = null;
             foreach (GridItem category in root.GridItems)
             {
                 category.Expanded = same ? expanded.Contains(category.Label ?? "") :
@@ -240,10 +258,14 @@ internal sealed class PropertyInspector : UserControl
                         "Raw Classification" or "Raw Endpoint" or
                         "Cohort" or "Key Establishment" or "Server Authentication" or
                         "Certificate" or "Inventory" or "Policy";
-                foreach (GridItem item in category.GridItems)
-                    if (item.Label == selected && category.Label == selectedCategory)
-                        grid.SelectedGridItem = item;
+                if (category.Label != categoryName)
+                    continue;
+                target = category;
+                if (category.Expanded && propertyName is not null)
+                    target = category.GridItems.Cast<GridItem>()
+                        .FirstOrDefault(item => item.Label == propertyName, category);
             }
+            target?.Select();
         }
         PositionCertificateButtons();
     }

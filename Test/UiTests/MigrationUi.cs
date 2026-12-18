@@ -135,6 +135,32 @@ internal static class MigrationUi
                 Save("readiness.png");
                 if (!performance)
                 {
+                    // Switch between cohorts that share a property in a normally collapsed category.
+                    var cohorts = controls.OfType<DataGridView>().Single(control => control.Name == "ReadinessGrid");
+                    var evidence = Descendants(readiness).OfType<PropertyInspector>().Single().Grid;
+                    void SelectCohort(string peer) => cohorts.CurrentCell = cohorts.Rows.Cast<DataGridViewRow>()
+                        .Single(row => row.Tag is ReadinessRow cohort && cohort.Peer == peer).Cells["Peer"];
+                    GridItem Category(string name)
+                    {
+                        var root = evidence.SelectedGridItem!;
+                        while (root.Parent is { } parent)
+                            root = parent;
+                        return root.GridItems[name]!;
+                    }
+                    void SelectCompletion()
+                    {
+                        var category = Category("Completion");
+                        category.Expanded = true;
+                        evidence.SelectedGridItem = category.GridItems["Completed"]!;
+                    }
+                    SelectCohort("case-2.migration.test:443");
+                    SelectCompletion();
+                    SelectCohort("case-1.migration.test:443");
+                    Check(evidence.SelectedGridItem == Category("Completion") && !Category("Completion").Expanded &&
+                        Category("Cohort").GridItems["Server"]?.Value is "case-1.migration.test:443",
+                        "Changing cohorts selects the collapsed header and displays the new server");
+                    SelectCompletion();
+
                     await readiness.SaveBaselineAsync(Path.Combine(output, "baseline.json"));
                     await readiness.ImportBaselineAsync(Path.Combine(output, "baseline.json"));
                     Check(controls.OfType<DataGridView>().Single(control =>
@@ -168,6 +194,10 @@ internal static class MigrationUi
                         .Rows.SingleOrDefault(row => row.Peer == "case-1.migration.test:443")
                         ?.ClassicalKeys > 0);
                     measurements["readiness_live_latency_ms"] = watch.Elapsed.TotalMilliseconds;
+                    Check(Category("Completion").Expanded && evidence.SelectedGridItem ==
+                        Category("Completion").GridItems["Completed"] &&
+                        Category("Key Establishment").GridItems["Classical"] is not null,
+                        "Refreshing the same cohort updates its evidence and keeps the selected property visible");
                     Check(controls.OfType<DataGridView>().Single(control => control.Name == "BaselineGrid").Rows
                         .Cast<DataGridViewRow>().Any(row => row.Cells["Change"].Value?
                             .ToString()?.Contains("Classical") == true),
