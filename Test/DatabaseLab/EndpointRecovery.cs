@@ -100,6 +100,7 @@ internal static class EndpointRecovery
         foreach (var (name, value, matched, missing) in new (string, string, bool, string?)[]
         {
             ("integer", "1", true, null), ("null", "null", false, null),
+            ("resumed", "null", false, null), ("unconfirmed", "null", false, null),
             ("string-integer", "\"1\"", false, null), ("string-prefix", "\"1garbage\"", false, null),
             ("boolean", "true", false, null), ("fraction", "1.5", false, null),
             ("decimal-integer", "1.0", false, null), ("exponent", "1e0", false, null),
@@ -157,6 +158,15 @@ internal static class EndpointRecovery
                 if (name == "protocol-dtls")
                     crypto["transport"] = "DTLS";
             }
+            if (name is "resumed" or "unconfirmed")
+            {
+                // Only an explicit session flag explains a missing key exchange.
+                detail["session_resumed"] = name == "resumed" ? JsonValue.Create(true) : JsonValue.Create("true");
+                var assessment = detail["assessment"]!;
+                assessment["group_name"] = "";
+                assessment["key_exchange"] = "";
+                assessment["crypto"]!["group_class"] = "Not observed";
+            }
             var json = detail.ToJsonString();
             if (missing == "$malformed") json = "{\"assessment\":";
             if (missing == "$array") json = "[]";
@@ -188,6 +198,11 @@ internal static class EndpointRecovery
             var expected = matched || name == "protocol-raw" || missing is "$malformed" or "$array" ? 1 : 2;
             Check("readiness", () => PqcInsights.Read(source, query, 0, long.MaxValue,
                 "Client application", [new()], CancellationToken.None).Total == expected);
+            if (name is "resumed" or "unconfirmed")
+                Check("endpoint-key-evidence", () => PqcInsights.Read(source, query, 0, long.MaxValue,
+                    "Client application", [new()], CancellationToken.None).Rows
+                    .SelectMany(row => row.UnknownKeyReasons())
+                    .Any(reason => reason == (name == "resumed" ? "Session Resumed" : "Not Observed", 1L)));
             Check("policy-export", () => ReportExport.Write(source, query, ReportKind.Policies,
                 Path.Combine(output, name + ".jsonl"), [new()], CancellationToken.None) == expected);
             if (name.StartsWith("protocol-", StringComparison.Ordinal))

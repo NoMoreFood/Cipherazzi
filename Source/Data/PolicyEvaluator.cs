@@ -196,6 +196,10 @@ public sealed class PolicyEvaluator
         if (firstUs < 0 || lastUs < firstUs || lastUs > DatabaseSource.MaximumTimeUs)
             throw new JsonException("Invalid endpoint operation times.");
 
+        // Only an explicit endpoint assertion establishes resumption. A PSK alone is inconclusive.
+        var resumed = document.RootElement.TryGetProperty("session_resumed", out var flag) &&
+            flag.ValueKind == JsonValueKind.True;
+
         // Unassociated reports retain their own identity, role, and evidence source.
         return new FlowEvidence
         {
@@ -214,6 +218,7 @@ public sealed class PolicyEvaluator
             GroupName = Text("group_name"),
             Tls = assessment.GetProperty("tls_version").GetInt32()
         }.Decode(assessment.GetProperty("crypto").GetRawText(), Text("certificate_facts"),
-            Text("key_exchange"), Text("authentication"), protocol: protocol);
+            Text("key_exchange"), Text("authentication"), protocol: protocol,
+            keyContext: resumed ? "Session Resumed" : "");
     }
 }

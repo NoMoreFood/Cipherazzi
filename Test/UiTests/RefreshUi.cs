@@ -226,14 +226,90 @@ internal static class RefreshUi
                 await Until(() => readiness.Snapshot is not null && !Field<bool>(readiness, "loading"));
                 var cohorts = readiness.Snapshot!.Rows;
                 var packets = readiness.Snapshot.Coverage.Sum(row => row.Packets);
+                var health = Field<DataGridView>(readiness, "coverage");
+                var healthRow = health.Rows[0];
                 command.CommandText = "UPDATE metadata SET revision=revision+1;" +
                     "UPDATE capture_sessions SET packets=packets+1 WHERE id=(SELECT id FROM capture_sessions LIMIT 1)";
                 command.ExecuteNonQuery();
                 await Task.Delay(1100);
                 await readiness.RefreshAsync(source, query, false);
                 Check(ReferenceEquals(cohorts, readiness.Snapshot!.Rows) &&
-                    readiness.Snapshot.Coverage.Sum(row => row.Packets) == packets + 1,
-                    "Readiness refreshes coverage without rebuilding unchanged cohorts");
+                    readiness.Snapshot.Coverage.Sum(row => row.Packets) == packets + 1 && health.Rows[0] == healthRow,
+                    "Readiness updates the existing coverage row without rebuilding unchanged cohorts");
+
+                // Re-rank a changed cohort beside an untouched selection and observe actual grid mutations.
+                var liveGrid = Field<DataGridView>(readiness, "grid");
+                var properties = Field<PropertyInspector>(readiness, "details").Grid;
+                DataGridViewRow Cohort(int number) => liveGrid.Rows.Cast<DataGridViewRow>().Single(row =>
+                    row.Tag is ReadinessRow item && item.ServerName == $"case-{number}.migration.test");
+                var partial = Cohort(9);
+                var selectedCell = Cohort(2).Cells["Peer"];
+                liveGrid.CurrentCell = selectedCell;
+                var selectedObject = properties.SelectedObject;
+                var added = 0;
+                var removed = 0;
+                var writes = 0;
+                liveGrid.RowsAdded += (_, e) => added += e.RowCount;
+                liveGrid.RowsRemoved += (_, e) => removed += e.RowCount;
+                liveGrid.CellValueChanged += (_, _) => writes++;
+                async Task UpdateCohorts(string sql)
+                {
+                    command.CommandText = "BEGIN IMMEDIATE; UPDATE metadata SET revision=revision+1," +
+                        "observation_revision=revision+1;" + sql + "COMMIT;";
+                    command.ExecuteNonQuery();
+                    await readiness.RefreshAsync(source, query, true);
+                    Check(liveGrid.CurrentCell == selectedCell && properties.SelectedObject == selectedObject,
+                        "A readiness update preserves the selected cell and untouched evidence");
+                }
+                await UpdateCohorts("""
+                    UPDATE connections SET group_name='',key_exchange='ECDHE_RSA',tls_name='TLS 1.2',
+                        tls_version=771,state='hellos_observed',crypto_json=json_set(crypto_json,
+                        '$.resumption','Server echoed session ID; resumption selected')
+                        WHERE id=(SELECT min(id) FROM connections WHERE sni='case-9.migration.test');
+                    UPDATE connections SET sni='case-9.migration.test'
+                        WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
+                    """);
+                var mixed = (ReadinessRow)partial.Tag!;
+                Check(liveGrid.Rows[0] == partial && added == 0 && removed == 0 && writes > 0 &&
+                    mixed.UnknownKeys == mixed.Total - 1 &&
+                    mixed.Count("Key establishment", "Session Resumed") == 1 &&
+                    mixed.Count("Key establishment", "Incomplete Handshake") == mixed.UnknownKeys - 1 &&
+                    partial.Cells["KeyReasons"].Value?.ToString() == "Incomplete Handshake, Session Resumed",
+                    "Updated counts move the same row and distinguish resumed sessions from partial handshakes");
+
+                // Insert and expire a cohort under an explicit sort without replacing the other rows.
+                liveGrid.Sort(liveGrid.Columns["Peer"]!, System.ComponentModel.ListSortDirection.Descending);
+                liveGrid.CurrentCell = selectedCell;
+                selectedObject = properties.SelectedObject;
+                liveGrid.FirstDisplayedScrollingRowIndex = 2;
+                var top = liveGrid.Rows[liveGrid.FirstDisplayedScrollingRowIndex];
+                await UpdateCohorts("""
+                    UPDATE connections SET sni='zzz.refresh.test'
+                        WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
+                    """);
+                Check(added == 1 && removed == 0 && liveGrid.SortedColumn?.Name == "Peer" &&
+                    liveGrid.FirstDisplayedScrollingRowIndex == top.Index &&
+                    liveGrid.Rows[0].Tag is ReadinessRow { ServerName: "zzz.refresh.test" },
+                    "A new cohort respects the active column sort and scroll position");
+                await UpdateCohorts("UPDATE connections SET sni='case-0.migration.test' WHERE sni='zzz.refresh.test';");
+                Check(added == 1 && removed == 1 && Cohort(9) == partial, "Only the expired cohort is removed");
+                writes = 0;
+                await UpdateCohorts("");
+                Check(writes == 0 && added == 1 && removed == 1, "An unrelated revision makes no grid changes");
+
+                // Changing counts without adding properties keeps the selected inspector object in place.
+                selectedCell = partial.Cells["Peer"];
+                liveGrid.CurrentCell = selectedCell;
+                selectedObject = properties.SelectedObject;
+                await UpdateCohorts("""
+                    UPDATE connections SET sni='case-9.migration.test'
+                        WHERE id=(SELECT min(id) FROM connections WHERE sni='case-0.migration.test');
+                    """);
+                var root = properties.SelectedGridItem!;
+                while (root.Parent is { } parent)
+                    root = parent;
+                Check(root.GridItems["Cohort"]!.GridItems["Observations"]!.Value?.ToString() ==
+                    (mixed.Total + 1).ToString("N0"), "Selected evidence shows the live observation count");
 
                 // Leaving an in-flight search cancels it without restarting the newly selected investigation.
                 tabs.SelectedIndex = 0;
@@ -256,8 +332,9 @@ internal static class RefreshUi
                 command.Parameters.AddWithValue("@first", DateTimeOffset.UtcNow.AddMinutes(-15).AddSeconds(5)
                     .ToUnixTimeMilliseconds() * 1000);
                 command.ExecuteNonQuery();
-                using var rolling = new AnalyticsView(new ViewerSettings
-                { AnalyticsMinutes = 15, AnalyticsRefreshSeconds = 1 }, visual: false);
+                var timed = new ViewerSettings { AnalyticsMinutes = 15, AnalyticsRefreshSeconds = 1 };
+                using var rolling = new AnalyticsView(timed, visual: false);
+                using var expiring = new ReadinessView(timed);
                 var scoped = query with
                 {
                     Conditions =
@@ -266,10 +343,18 @@ internal static class RefreshUi
                 await rolling.RefreshAsync(source, scoped, true);
                 Check(Field<AnalyticsSnapshot>(rolling, "snapshot").Total == 1,
                     "The rolling window initially includes the expiring observation");
+                await expiring.RefreshAsync(source, scoped, true);
+                var cohortGrid = Field<DataGridView>(expiring, "grid");
+                var evidenceGrid = Field<PropertyInspector>(expiring, "details").Grid;
+                cohortGrid.CurrentCell = cohortGrid.Rows[0].Cells["Peer"];
+                Check(evidenceGrid.SelectedObject is not null, "The expiring cohort displays its evidence");
                 await Task.Delay(5100);
                 await rolling.RefreshAsync(source, scoped, false);
                 Check(Field<AnalyticsSnapshot>(rolling, "snapshot").Total == 0,
                     "Rolling-window expiration bypasses the unchanged-revision gate");
+                await expiring.RefreshAsync(source, scoped, false);
+                Check(expiring.Snapshot is { Total: 0 } && evidenceGrid.SelectedObject is null,
+                    "Readiness clears the evidence when the last cohort expires");
 
                 // Replacing a journal can reuse its revision and row IDs without reusing its evidence.
                 Field<TextBox>(window, "search").Clear();

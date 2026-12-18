@@ -59,6 +59,11 @@ internal static class MigrationFeatures
             "Server-side reporter roles and mixed certificate chains retain their meaning");
         Check(Row(8).ClassicalAuth == Row(8).Total && Row(9).UnknownKeys == Row(9).Total,
             "Visible TLS 1.2 signature and incomplete hello evidence classify correctly");
+        Check(Row(4).UnknownKeyReasons().Single() == ("Unrecognized Group", Row(4).Total) &&
+            Row(5).UnknownKeyReasons().Single() == ("PSK Only", Row(5).Total) &&
+            Row(9).UnknownKeyReasons().Single() == ("Incomplete Handshake", Row(9).Total) &&
+            snapshot.Rows.All(row => row.UnknownKeyReasons().Sum(item => item.Count) == row.UnknownKeys),
+            "Private groups, PSK-only selections and partial handshakes count once under their own reasons");
         var migration = snapshot.Policies.Single(result => result.Name == "Migration");
         Check(migration.Pass == Row(1).Total + Row(2).Total + Row(7).Total &&
             migration.Insufficient > 0 && migration.Violations > 0,

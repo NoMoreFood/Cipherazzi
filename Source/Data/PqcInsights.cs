@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace Cipherazzi.Data;
 
-using EvidenceKey = (string Json, string Certificates, string Exchange, string Authentication, int Tls, bool Ech);
+using EvidenceKey = (string Json, string Certificates, string Exchange, string Authentication, int Tls, bool Ech,
+    string KeyContext);
 using ProfileKey = (string Computer, string Client, string ClientPath, string Server, string ServerPath, string Peer,
     int Port, FlowEvidence Evidence);
 
@@ -52,7 +53,7 @@ public sealed record FlowEvidence
     internal JsonElement ProtocolEvidence { get; private set; }
 
     internal FlowEvidence Decode(string json, string certificateFacts, string keyExchange, string authentication,
-        bool compact = false, string? protocol = null)
+        bool compact = false, string? protocol = null, string keyContext = "")
     {
         // Classification describes observed operations; completion and trust retain independent outcomes.
         using var document = JsonDocument.Parse(json,
@@ -172,8 +173,27 @@ public sealed record FlowEvidence
             .Select(certificate => certificate.SignatureClass));
         CertificateKeys = Classify(Certificates.Where(certificate => certificate.Role == "server")
             .Select(certificate => certificate.KeyClass));
-        if (KeyClass is "Unknown" or "Not observed" or "PSK only")
-            MissingEvidence.Add("Key establishment is unknown or PSK provenance is unavailable");
+
+        // Explain missing key evidence separately from the classification used by policies.
+        var keyEvidence = KeyClass switch
+        {
+            "Unknown" when GroupId >= 0 => "Unrecognized Group",
+            "PSK only" => "PSK Only",
+            "Not observed" when keyContext.Length > 0 => keyContext,
+            "Unknown" or "Not observed" => "Not Observed",
+            _ => KeyClass
+        };
+        var gap = keyEvidence switch
+        {
+            "Session Resumed" => "The resumed session did not expose the original key exchange",
+            "Incomplete Handshake" => "The partial handshake did not reveal the selected key exchange",
+            "PSK Only" => "The origin of the selected pre-shared key is unknown",
+            "Unrecognized Group" => "The selected group has no known key classification",
+            "Not Observed" => "Key establishment evidence is unavailable",
+            _ => ""
+        };
+        if (gap.Length > 0)
+            MissingEvidence.Add(gap);
         if (ServerAuth is "Unknown" or "Not observed" or "PSK selected")
             MissingEvidence.Add(Tls == CryptoPolicy.Tls13Version ? "Server authentication requires endpoint evidence" :
                 "Server authentication was not established from observed messages");
@@ -185,7 +205,7 @@ public sealed record FlowEvidence
             MissingEvidence.Add("Negotiation history reached its inspection limit");
         if (EchOffered)
             MissingEvidence.Add("ECH may conceal the actual server name");
-        CountKeys = [ReadinessRow.KeyEstablishment + ": " + KeyClass,
+        CountKeys = [ReadinessRow.KeyEstablishment + ": " + keyEvidence,
             ReadinessRow.ServerAuth + ": " + ServerAuth,
             "Client authentication: " + ClientAuth,
             ReadinessRow.ChainSignatures + ": " + ChainSignatures,
@@ -269,6 +289,16 @@ public sealed class ReadinessRow
         "Hybrid post-quantum") + Count(KeyEstablishment, "Post-quantum");
     public long ClassicalKeys => Count(KeyEstablishment, "Classical");
     public long UnknownKeys => Total - PqKeys - ClassicalKeys;
+    public IEnumerable<(string Reason, long Count)> UnknownKeyReasons()
+    {
+        if (UnknownKeys == 0)
+            yield break;
+        const string prefix = KeyEstablishment + ": ";
+        foreach (var (key, count) in Counts)
+            if (count > 0 && key.StartsWith(prefix, StringComparison.Ordinal) &&
+                key[prefix.Length..] is not ("Classical" or "Hybrid post-quantum" or "Post-quantum"))
+                yield return (key[prefix.Length..], count);
+    }
     public long PqAuth => Count(ServerAuth, "Post-quantum");
     public long ClassicalAuth => Count(ServerAuth,
         "Classical") + Count(ServerAuth, "Mixed classical/PQ");
@@ -705,7 +735,7 @@ public static class PqcInsights
                 "source_path", "destination_process", "destination_path",
                 "sni", "destination_address", "destination_port", "tls_version",
                 "group_name", "key_exchange", "authentication",
-                "crypto_profile", "certificate_facts", "ech_offered" };
+                "crypto_profile", "certificate_facts", "ech_offered", "key_context" };
 
             // Aggregate complete remote scans in one pass and use indexed certificate lookups for scoped reads.
             var local = source.Provider == DatabaseProvider.Sqlite;
@@ -738,7 +768,20 @@ public static class PqcInsights
             var observationColumns = $"s.computer_name,{ObservationSql.ProcessColumns}," +
                 "c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
                 "c.key_exchange,c.authentication";
-            var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered";
+
+            // A selected PSK alone does not prove resumption. Check explicit session-ID evidence only for
+            // observations without a named group, keeping full documents out of the profile grouping.
+            var resumption = source.JsonValue(source.SafeJson("c.crypto_json"), "resumption");
+            var keyContext = $"""
+                CASE WHEN c.state IN ('client_hello_only','retry_only') THEN 'Incomplete Handshake'
+                    WHEN (CASE WHEN c.group_name='' THEN {resumption} END) IN
+                        ('Server echoed session ID; resumption selected',
+                         'Server reported a session-ID hit; resumption selected')
+                        THEN 'Session Resumed'
+                    WHEN c.state='server_hello_only' THEN 'Incomplete Handshake' ELSE '' END
+                """;
+            var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered," +
+                $"{keyContext} AS key_context";
             var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
             var grouped = string.Join(',', fields);
             command.CommandText = sqlServer ? SqlServerReadinessSql(sqlChains, from, where, projection, grouped) : $"""
@@ -765,7 +808,8 @@ public static class PqcInsights
                     cancellation.ThrowIfCancellationRequested();
                     string Text(int ordinal) => reader.IsDBNull(ordinal) ? "" : reader.GetString(ordinal);
                     EvidenceKey evidenceKey = (Text(14), Text(15), Text(12), Text(13),
-                        reader.IsDBNull(10) ? 0 : Convert.ToInt32(reader[10]), Convert.ToInt32(reader[16]) != 0);
+                        reader.IsDBNull(10) ? 0 : Convert.ToInt32(reader[10]), Convert.ToInt32(reader[16]) != 0,
+                        Text(17));
                     if (!evidenceCache.TryGetValue(evidenceKey, out var evidence))
                     {
                         var bytes = 2L * (evidenceKey.Json.Length + (long)evidenceKey.Certificates.Length +
@@ -782,7 +826,7 @@ public static class PqcInsights
                         {
                             evidence = new FlowEvidence { Tls = evidenceKey.Tls, EchOffered = evidenceKey.Ech }
                                 .Decode(evidenceKey.Json, evidenceKey.Certificates, evidenceKey.Exchange,
-                                    evidenceKey.Authentication, compact: true);
+                                    evidenceKey.Authentication, compact: true, keyContext: evidenceKey.KeyContext);
                         }
                         catch (Exception error) when (error is JsonException or InvalidOperationException or
                             FormatException or OverflowException)
@@ -820,9 +864,9 @@ public static class PqcInsights
                         }, key.Evidence, key.Port);
                         profiles.Add(key, profile);
                     }
-                    profile.Count += Convert.ToInt64(reader[17]);
+                    profile.Count += Convert.ToInt64(reader[18]);
                     profile.FirstUs = Math.Min(profile.FirstUs, Convert.ToInt64(reader[1]));
-                    profile.LastUs = Math.Max(profile.LastUs, Convert.ToInt64(reader[18]));
+                    profile.LastUs = Math.Max(profile.LastUs, Convert.ToInt64(reader[19]));
                 }
             }
             catch (DbException error) when (sqlServer && cancellation.IsCancellationRequested)

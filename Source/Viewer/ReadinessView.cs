@@ -54,6 +54,8 @@ internal sealed class ReadinessView : JournalView
         Text = "No baseline loaded. Changes describe observations; they do not establish an attack."
     };
     private MigrationBaseline? baseline;
+    private ReadinessRow? displayed;
+    private bool updatingRows;
     private bool fixedRange;
     private int BaselineMinutes => fixedRange ? 0 : WindowMinutes(window);
     public PqcSnapshot? Snapshot { get; private set; }
@@ -106,9 +108,10 @@ internal sealed class ReadinessView : JournalView
         {
             Column("Computer", "Computer", 125), Column("Application", "Application", 170),
             Column("Peer", "Server", 170), Column("Transport", "Transport", 80),
-            Column("Total", "Observations", 100, true), Column("PqKey", "PQ Keys %", 90),
-            Column("PqAuth", "PQ Auth %", 90), Column("Complete", "Completed %", 105),
-            Column("UnknownKey", "Unknown Keys %", 130), Column("UnknownAuth", "Unknown Auth %", 135),
+            Column("Total", "Count", 90, true), Column("PqKey", "PQ Keys %", 90),
+            Column("PqAuth", "PQ Auth %", 90), Column("Complete", "Complete %", 105),
+            Column("UnknownKey", "Unknown Keys %", 130), Column("KeyReasons", "Key Gap Reasons", 250),
+            Column("UnknownAuth", "Unknown Auth %", 135),
             Column("Classical", "Classical Keys", 130, true), Column("ChainPq", "PQ Chain Signatures %", 180)
         })
             grid.Columns.Add(column);
@@ -121,6 +124,9 @@ internal sealed class ReadinessView : JournalView
             grid.Columns[name]!.DefaultCellStyle.Format = "N1";
         }
         grid.Columns["PqKey"]!.ToolTipText = "PQ and hybrid key establishment as a percentage of all observations.";
+        grid.Columns["Total"]!.ToolTipText = "Observations in this cohort, including those with missing evidence.";
+        grid.Columns["KeyReasons"]!.ToolTipText =
+            "Reasons for unknown keys. Select a row for counts and percentages under Key Establishment.";
         grid.Columns["PqAuth"]!.ToolTipText =
             "Observed PQ server handshake signatures; certificate signatures are assessed separately.";
         foreach (var column in new[]
@@ -147,7 +153,6 @@ internal sealed class ReadinessView : JournalView
         var split = UiLayout.Split(Orientation.Horizontal, new(1200, 600), 355);
         split.Panel1.Controls.Add(grid);
         split.Panel2.Controls.Add(details);
-        details.Clear("Select a cohort to inspect evidence counts and gaps.");
         var views = new WorkspaceTabs { Dock = DockStyle.Fill };
         foreach (var (name, control) in new (string, Control)[] { ("Readiness",
             split), ("Capture Coverage", coverage) })
@@ -193,7 +198,12 @@ internal sealed class ReadinessView : JournalView
 
         dimension.SelectedIndexChanged += (_, _) => { Reset(); RequestRefresh(); };
         dimension.AutoFitItems();
-        grid.CurrentCellChanged += (_, _) => Selection();
+        grid.CurrentCellChanged += (_, _) =>
+        {
+            // A refresh can move the current cell while rows are added, expired or sorted.
+            if (!updatingRows && grid.CurrentRow?.Tag is ReadinessRow row)
+                ShowEvidence(row);
+        };
         samples.ValueChanged += (_, _) => UpdateComparison();
         capture.Click += async (_, _) => await TrackAsync(CaptureBaselineAsync());
         load.Click += async (_, _) => await TrackAsync(LoadBaselineAsync());
@@ -252,16 +262,73 @@ internal sealed class ReadinessView : JournalView
         if (Snapshot is null)
             return;
         Snapshot = Snapshot with { Coverage = (List<CoverageRow>)result };
-        coverage.Rows.Clear();
-        foreach (var row in Snapshot.Coverage)
-            coverage.Rows.Add(row.Computer, row.Sessions, row.Packets, row.Losses, row.Truncated, row.InspectionLimits,
-                CertificateInventory.At(row.LastUpdatedUs), row.Status);
+        UpdateRows(coverage, Snapshot.Coverage, row => row.Computer, row =>
+            [row.Computer, row.Sessions, row.Packets, row.Losses, row.Truncated, row.InspectionLimits,
+                CertificateInventory.At(row.LastUpdatedUs), row.Status]);
     }
 
-    protected override void ApplyResult(object result)
+    private static void UpdateRows<T>(ResultGrid table, IEnumerable<T> items, Func<T, string> key,
+        Func<T, object[]> values) where T : class
     {
-        var position = workspace.AutoScrollPosition;
-        Snapshot = (PqcSnapshot)result;
+        static bool Same(object? previous, T item) =>
+            previous is ReadinessRow before && item is ReadinessRow after ?
+                before.FirstUs == after.FirstUs && before.LastUs == after.LastUs && before.Total == after.Total &&
+                before.ServerName == after.ServerName && before.Counts.Count == after.Counts.Count &&
+                before.Counts.All(pair => after.Counts.GetValueOrDefault(pair.Key) == pair.Value) :
+                Equals(previous, item);
+
+        // Match by identity even when a user sort or a change in sample count moves a row.
+        var selected = table.CurrentCell;
+        var first = table.FirstDisplayedScrollingRowIndex;
+        var anchor = first > 0 ? table.Rows[first] : null;
+        var offset = table.HorizontalScrollingOffset;
+        var remaining = table.Rows.Cast<DataGridViewRow>().ToDictionary(row => key((T)row.Tag!));
+        var order = new Dictionary<DataGridViewRow, int>();
+        var sorted = table.SortedColumn;
+        var resort = false;
+        foreach (var item in items)
+        {
+            if (!remaining.Remove(key(item), out var row))
+            {
+                row = table.Rows[table.Rows.Add(values(item))];
+                row.Tag = item;
+                resort = true;
+            }
+            else if (!Same(row.Tag, item))
+            {
+                // Attribute and evidence changes can leave every visible percentage unchanged.
+                row.Tag = item;
+                var cells = values(item);
+                for (var index = 0; index < cells.Length; index++)
+                {
+                    if (Equals(row.Cells[index].Value, cells[index]))
+                        continue;
+                    row.Cells[index].Value = cells[index];
+                    resort |= sorted?.Index == index;
+                }
+            }
+            order.Add(row, order.Count);
+        }
+        foreach (var row in remaining.Values)
+            table.Rows.Remove(row);
+
+        // Preserve the user's sort, or follow the snapshot's ranking when the order changes.
+        if (sorted is not null && resort)
+            table.Sort(sorted, table.SortOrder == SortOrder.Descending ?
+                System.ComponentModel.ListSortDirection.Descending : System.ComponentModel.ListSortDirection.Ascending);
+        else if (sorted is null && order.Any(pair => pair.Key.Index != pair.Value))
+            table.Sort(Comparer<DataGridViewRow>.Create((left, right) => order[left].CompareTo(order[right])));
+        if (selected?.DataGridView == table && table.CurrentCell != selected)
+            table.CurrentCell = selected;
+        var top = first == 0 ? 0 : anchor?.Index ?? -1;
+        if (top >= 0 && top < table.RowCount && top != table.FirstDisplayedScrollingRowIndex)
+            table.FirstDisplayedScrollingRowIndex = top;
+        if (offset != table.HorizontalScrollingOffset)
+            table.HorizontalScrollingOffset = offset;
+    }
+
+    private void ConfigureGrouping()
+    {
         var grouping = (string)dimension.SelectedItem!;
         grid.Columns["Computer"]!.Visible = grouping == "Collector computer" ||
             Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Computer" &&
@@ -272,28 +339,50 @@ internal sealed class ReadinessView : JournalView
         grid.Columns["Peer"]!.Visible = grouping != "Collector computer" &&
             Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Peer" &&
             !column.Visible) != true;
-        var selected = (grid.CurrentRow?.Tag as ReadinessRow)?.Key;
-        grid.Rows.Clear();
-        foreach (var row in Snapshot.Rows.Take(MaximumDisplayedCohorts))
+        if (grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible) is null)
+            grid.Columns["Peer"]!.Visible = true;
+        grid.SetEmptyState("No Readiness Observations", "Widen the time range or clear the current filters.",
+            "Show All Observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
+        coverage.SetEmptyState("No Capture Coverage Recorded", "Choose a journal with recorded capture-session health.",
+            "Connect…", Connect);
+    }
+
+    protected override void ApplyResult(object result)
+    {
+        var position = workspace.AutoScrollPosition;
+        var initial = Snapshot is null;
+        if (initial)
+            ConfigureGrouping();
+        Snapshot = (PqcSnapshot)result;
+
+        // Update just the affected cohorts before presenting evidence for the final selection.
+        static object[] Cells(ReadinessRow row)
         {
             double Share(long count) => count * 100.0 / Math.Max(1, row.Total);
-            var index = grid.Rows.Add(row.Computer, row.Application,
-                row.Peer, row.Transport, row.Total, Share(row.PqKeys),
+            var reasons = row.UnknownKeyReasons().OrderByDescending(reason => reason.Count);
+            return [row.Computer, row.Application, row.Peer, row.Transport, row.Total, Share(row.PqKeys),
                 Share(row.PqAuth), Share(row.Complete), Share(row.UnknownKeys),
-                    Share(row.UnknownAuth), row.ClassicalKeys,
-                Share(row.Count(ReadinessRow.ChainSignatures, "Post-quantum")));
-            grid.Rows[index].Tag = row;
-            if (row.Key == selected)
-                grid.CurrentCell = FirstVisibleCell(grid.Rows[index]);
+                row.UnknownKeys == 0 ? EvidenceLabels.NotApplicable :
+                    string.Join(", ", reasons.Select(reason => reason.Reason)),
+                Share(row.UnknownAuth), row.ClassicalKeys,
+                Share(row.Count(ReadinessRow.ChainSignatures, "Post-quantum"))];
         }
+        updatingRows = true;
+        try
+        {
+            UpdateRows(grid, Snapshot.Rows.Take(MaximumDisplayedCohorts), row => row.Key, Cells);
+        }
+        finally { updatingRows = false; }
         ApplyStatusResult(Snapshot.Coverage);
         var total = Snapshot.Total;
         var completed = Snapshot.Rows.Sum(row => row.Complete);
         var failures = Snapshot.Rows.Sum(row => row.Failures);
         var unknownKeys = Snapshot.Rows.Sum(row => row.UnknownKeys);
         var unknownAuth = Snapshot.Rows.Sum(row => row.UnknownAuth);
-        summary.Text = $"{total:N0} observations · {Snapshot.Rows.Count:N0} cohorts · " +
-            "Unknown evidence remains in each percentage.";
+        var reasons = Snapshot.Rows.SelectMany(row => row.UnknownKeyReasons()).GroupBy(item => item.Reason)
+            .Select(group => (Reason: group.Key, Count: group.Sum(item => item.Count))).OrderByDescending(x => x.Count);
+        summary.Text = $"{total:N0} observations · {Snapshot.Rows.Count:N0} cohorts" +
+            string.Concat(reasons.Select(item => $" · {item.Reason} ({item.Count:N0})"));
 
         // Present key establishment, authentication, and completion as independent evidence dimensions.
         keyEvidence.Set($"PQ / Hybrid: {Percent(Snapshot.Rows.Sum(row => row.PqKeys), total)}",
@@ -302,29 +391,37 @@ internal sealed class ReadinessView : JournalView
             $"Unknown: {Percent(unknownAuth, total)} · {unknownAuth:N0}/{total:N0}");
         completionEvidence.Set($"Completed: {Percent(completed, total)} · Failed: {Percent(failures, total)}",
             $"Unconfirmed / Conflicting: {Percent(total - completed - failures, total)}");
-        grid.SetEmptyState("No Readiness Observations", "Widen the time range or clear the current filters.",
-            "Show All Observations", () => { window.SelectedIndex = AllObservationsWindowIndex; ClearFilters(); });
-        coverage.SetEmptyState("No Capture Coverage Recorded", "Choose a journal with recorded capture-session health.",
-            "Connect…", Connect);
         Status.Text = $"Showing {Math.Min(MaximumDisplayedCohorts, Snapshot.Rows.Count):N0} cohorts. " +
             "Counts include unmatched endpoint reports; presented chains " +
             "do not establish trust or include every trust anchor.";
         capture.Enabled = Snapshot.Total > 0;
-        Selection();
-        UpdateComparison();
-        workspace.AutoScrollPosition = new Point(-position.X, -position.Y);
+        ShowEvidence(grid.CurrentRow?.Tag as ReadinessRow);
+        if (initial || baseline is not null)
+            UpdateComparison();
+        if (workspace.AutoScrollPosition != position)
+            workspace.AutoScrollPosition = new Point(-position.X, -position.Y);
     }
 
-    private static string Percent(long count, long total) => total == 0 ? "—" : $"{count * 100.0 / total:N1}%";
+    private static string Percent(long count, long total) =>
+        total == 0 ? EvidenceLabels.NotApplicable : $"{count * 100.0 / total:N1}%";
 
-    private void Selection()
+    private void ShowEvidence(ReadinessRow? row)
     {
-        if (grid.CurrentRow?.Tag is not ReadinessRow row)
+        if (row is not null && ReferenceEquals(displayed, row))
             return;
+        displayed = row;
+        if (row is null)
+        {
+            details.Clear("Select a cohort to inspect evidence counts and gaps.");
+            return;
+        }
+        var grouping = (string)dimension.SelectedItem!;
+        var application = grouping.EndsWith("application") ? row.Application : EvidenceLabels.NotApplicable;
+        var peer = grouping == "Collector computer" ? EvidenceLabels.NotApplicable : row.Peer;
         var values = new List<ObservationProperty>
         {
-            new("Cohort", "Computer", row.Computer), new("Cohort", "Application", row.Application),
-            new("Cohort", "Server", row.Peer), new("Cohort", "Transport", row.Transport),
+            new("Cohort", "Computer", row.Computer), new("Cohort", "Application", application),
+            new("Cohort", "Server", peer), new("Cohort", "Transport", row.Transport),
             new("Cohort", "Observations", row.Total.ToString("N0")),
             new("Cohort", "First Observed", CertificateInventory.At(row.FirstUs)),
             new("Cohort", "Last Observed", CertificateInventory.At(row.LastUs))
@@ -333,13 +430,14 @@ internal sealed class ReadinessView : JournalView
         {
             var separator = key.IndexOf(": ", StringComparison.Ordinal);
             var category = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(key[..separator]);
-            var label = key[(separator + 2)..];
+            var label = EvidenceLabels.Format(key[(separator + 2)..]);
             if (category is not ("Evidence Gaps" or "Evidence Source"))
                 label = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(label);
             values.Add(new(category, label, $"{count:N0} ({Percent(count, row.Total)})",
                 "Count among observations in this cohort. Unknown evidence is retained in the denominator."));
         }
-        details.Show(row.Key, row.Computer + " · " + row.Application + " · " + row.Peer, values, summary:
+        var title = string.Join(" · ", new[] { row.Computer, row.Application, row.Peer }.Where(x => x.Length > 0));
+        details.Show(row.Key, title, values, summary:
             $"Key Evidence Unknown: {Percent(row.UnknownKeys, row.Total)} · Auth Evidence Unknown: " +
             $"{Percent(row.UnknownAuth, row.Total)}\n" +
             $"PQ / Hybrid Keys: {Percent(row.PqKeys, row.Total)} · PQ Auth: {Percent(row.PqAuth, row.Total)}\n" +
@@ -411,9 +509,10 @@ internal sealed class ReadinessView : JournalView
 
     private void UpdateComparison()
     {
-        changes.Rows.Clear();
         if (baseline is null || Snapshot is null)
         {
+            if (changes.RowCount > 0)
+                changes.Rows.Clear();
             baselineLabel.Text = baseline is null ? "No baseline loaded." : "Waiting for current observations.";
             changes.SetEmptyState(baseline is null ? "No Baseline Loaded" : "Waiting for Current Observations",
                 "Load a saved baseline or capture one from the current readiness observations.",
@@ -423,17 +522,21 @@ internal sealed class ReadinessView : JournalView
         try
         {
             var comparison = baseline.Compare(Snapshot, BaselineMinutes, (int)samples.Value);
-            foreach (var row in comparison.Take(MaximumDisplayedCohorts))
-                changes.Rows.Add(row.Computer, row.Application, row.Peer, row.Change, row.BaselineObservations,
-                    row.CurrentObservations, row.BeforePercent?.ToString("N1") ?? "—",
-                    row.AfterPercent?.ToString("N1") ?? "—");
+            UpdateRows(changes, comparison.Take(MaximumDisplayedCohorts), row => row.Key + '\u001f' + row.Change,
+                row => [row.Computer, row.Application, row.Peer, row.Change, row.BaselineObservations,
+                    row.CurrentObservations, row.BeforePercent?.ToString("N1") ?? EvidenceLabels.NotApplicable,
+                    row.AfterPercent?.ToString("N1") ?? EvidenceLabels.NotApplicable]);
             baselineLabel.Text = $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} changes · " +
                 (baseline.DatabaseId == Snapshot.DatabaseId ? "Same journal. " : "Different journal. ") +
                 "Traffic composition can affect comparisons; observed changes do not establish an attack.";
             changes.SetEmptyState("No Qualifying Baseline Changes",
                 "No cohort met the change and minimum-sample criteria in this time range.");
         }
-        catch (InvalidDataException error) { baselineLabel.Text = error.Message; }
+        catch (InvalidDataException error)
+        {
+            changes.Rows.Clear();
+            baselineLabel.Text = error.Message;
+        }
     }
 
     protected override void ClearResult()
@@ -443,7 +546,7 @@ internal sealed class ReadinessView : JournalView
         coverage.Rows.Clear();
         changes.Rows.Clear();
         capture.Enabled = false;
-        details.Clear("Select a cohort to inspect evidence counts and gaps.");
+        ShowEvidence(null);
         summary.Text = "Readiness is based on observed traffic and reported endpoint results.";
         foreach (var metric in new[] { keyEvidence, authEvidence, completionEvidence })
             metric.Set("—", "Evidence Not Loaded");
