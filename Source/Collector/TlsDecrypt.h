@@ -111,6 +111,6 @@ private:
     uint16_t version_{};
     Suite suite_;
     State state_{State::Running};
-    bool haveClient_{}, haveServer_{}, tls13_{};
+    bool haveClient_{}, haveServer_{}, tls13_{}, earlyDataOffered_{};
 };
 }

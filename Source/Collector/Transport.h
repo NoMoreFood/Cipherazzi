@@ -21,7 +21,7 @@ struct TransportPacket
 };
 
 enum class PacketKind : uint16_t { Ethernet = 1, Ip = 3 };
-enum class PacketOrigin : uint8_t { Wire, PacketMonitor, Loopback };
+enum class PacketOrigin : uint8_t { Wire, PacketMonitor, PacketMonitorExport, Loopback };
 std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Counters& counters,
     PacketOrigin origin = PacketOrigin::Wire);
 

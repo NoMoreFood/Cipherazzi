@@ -326,6 +326,19 @@ def main():
     assert all(row['state'] == 'encrypted' for port in (9001, 9002, 9005) for row in rows[port]), rows
     assert rows[9010][0]['status'] == 404 and stats['missing_secrets'] >= 8, stats
 
+    # Losing the ServerHello does not imply the client sent 0-RTT data.
+    incomplete = Wire([], clock, 9013, drop=1)
+    incomplete.open()
+    session = Session(incomplete, keylog, 13, None, ['http/1.1']).handshake()
+    session.write(0, b'GET / HTTP/1.1\r\nHost: httpspy.test\r\n\r\n')
+    incomplete.close()
+    missing_server = output / 'incomplete.pcap'
+    pcap(missing_server, incomplete.packets)
+    run(args.collector, output, 'incomplete.db', missing_server, keylog)
+    incomplete_rows, _ = database(output, 'incomplete.db')
+    note = incomplete_rows[9013][0]['note']
+    assert 'ServerHello' in note and 'early data' not in note, note
+
     # Header-only capture keeps no bodies and masks nothing the operator asked to keep.
     command = [str(args.collector), '--db', str(output / 'headers.db'), '--replay', str(capture), '--no-process',
                '--httpspy', '--keylog', str(keylog), '--httpspy-body-kb', '0', '--httpspy-credentials']

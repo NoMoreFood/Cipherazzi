@@ -4,6 +4,7 @@ import json
 import sqlite3
 import struct
 import subprocess
+from ipaddress import IPv6Address
 from pathlib import Path
 
 from NegotiationFixture import Capture
@@ -85,6 +86,24 @@ def main():
             body = interface(endian) + b"".join(packet(data, base * 1000000 + index * 1000, endian, kind)
                                                for index, data in enumerate(capture.packets))
             assert run(f"{label}-{kind}", section(endian, len(body)) + body) == expected
+
+    # Packet Monitor exports full Ethernet records before TCP segmentation fills the IP length.
+    marked = block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1) +
+                   option(4, b"Packet Monitor") + bytes(4))
+    request = capture.packets[3]
+    assert request[40:].startswith(b"GET ")
+    ipv4 = b"\x08\x00" + request[:2] + bytes(2) + request[4:]
+    ipv6 = (b"\x86\xdd" + struct.pack("!IHBB", 6 << 28, 0, 6, 64) + IPv6Address("2001:db8::1").packed +
+            IPv6Address("2001:db8::2").packed + request[20:])
+    for label, data in (("ipv4", ipv4), ("ipv6", ipv6)):
+        frame = bytes(12) + data
+        offload = interface(link=1) + packet(frame, base * 1000000)
+        assert run(f"pktmon-offload-{label}", marked + offload)[0][4] == "HTTP"
+        assert not run(f"unmarked-offload-{label}", section() + offload)
+        assert not run(f"different-section-{label}", marked + section() + offload)
+        assert not run(f"short-offload-{label}", marked + interface(link=1) +
+                       packet(frame, base * 1000000, original=len(frame) + 1))
+        assert not run(f"raw-offload-{label}", marked + interface() + packet(frame[14:], base * 1000000))
 
     # Mix interface types and resolutions within a section, including an unused unsupported interface.
     body = interface(link=999) + interface(resolution=9, offset=-3) + interface(link=1, resolution=0x80 | 10)

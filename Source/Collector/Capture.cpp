@@ -594,7 +594,7 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
     std::vector<uint8_t> buffer;
     std::array<uint8_t, 8> header{};
     std::array<uint8_t, 4> trailer{};
-    bool little = false, section = false;
+    bool little = false, section = false, packetMonitorExport = false;
     uint64_t position = 0;
     std::optional<uint64_t> sectionEnd;
     int64_t lastUs = 0;
@@ -677,6 +677,7 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
             if (section)
                 engine.expire(lastUs, true);
             section = true;
+            packetMonitorExport = false;
             interfaces.clear();
             lastUs = 0;
             options = 16;
@@ -719,6 +720,10 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
                 throw std::runtime_error("Invalid PCAPNG option length");
             if (!code)
                 break;
+            // The section's shb_userappl option identifies ETL exports from Windows Packet Monitor.
+            if (newSection && code == 4)
+                packetMonitorExport = std::string_view(reinterpret_cast<const char*>(buffer.data() + options),
+                    size) == "Packet Monitor";
             if (type == 1 && (code == 9 || code == 14))
             {
                 if (size != (code == 9 ? 1 : 8))
@@ -779,8 +784,11 @@ void replayPcapng(std::istream& file, Engine& engine, const std::atomic<bool>& s
             interface.link != LinkTypeIpv4 && interface.link != LinkTypeIpv6)
             throw std::runtime_error("PCAPNG requires Ethernet, raw IPv4, or raw IPv6 packets");
         lastUs = std::max(lastUs, timestamp);
+        // Only complete Packet Monitor Ethernet records can carry pre-segmentation TCP buffers.
+        const auto origin = packetMonitorExport && type == 6 && interface.link == LinkTypeEthernet &&
+            captured == original ? PacketOrigin::PacketMonitorExport : PacketOrigin::Wire;
         engine.packet(Bytes(buffer).subspan(packetOffset, captured),
-            interface.link == LinkTypeEthernet ? PacketKind::Ethernet : PacketKind::Ip, timestamp);
+            interface.link == LinkTypeEthernet ? PacketKind::Ethernet : PacketKind::Ip, timestamp, origin);
     }
     engine.expire(lastUs, true);
 }

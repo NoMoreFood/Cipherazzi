@@ -403,8 +403,10 @@ TlsDecryptor::Result TlsDecryptor::handle(int direction, uint8_t type, Bytes fra
         side.aead = {};
     }
     else if (type == TlsRecordApplicationData)
-        fail(State::Unsupported, direction == 0 && !haveServer_ ? "TLS 1.3 early data is not decoded." :
-            "Application data arrived before the handshake finished.");
+        fail(State::Unsupported, haveServer_ ? "Application data arrived before the handshake finished." :
+            direction == 0 && earlyDataOffered_ ? "The client offered early data before the ServerHello. "
+            "TLS 1.3 early data is not decoded." :
+            "Application data arrived without a captured ServerHello. The capture may be incomplete.");
     return Result::Done;
 }
 
@@ -553,9 +555,12 @@ bool TlsDecryptor::parseClientHello(Bytes body)
         return true;
     std::copy_n(body.begin() + 2, clientRandom_.size(), clientRandom_.begin());
     haveClient_ = true;
+    earlyDataOffered_ = false;
     return helloExtensions(body, offset, [&](size_t type, size_t length, Bytes data)
     {
-        if (type == TlsExtension::ServerName && length >= 5 && data[2] == 0)
+        if (type == TlsExtension::EarlyData && length == 0)
+            earlyDataOffered_ = true;
+        else if (type == TlsExtension::ServerName && length >= 5 && data[2] == 0)
         {
             const size_t name = be16(data, 3);
             if (5 + name <= data.size())

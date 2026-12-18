@@ -56,18 +56,24 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         return true;
     };
 
+    // Packet Monitor can expose TCP buffers before the NIC fills in the IPv4 total or IPv6 payload length.
+    auto packetLength = [&](uint16_t declared, size_t prefix)
+    {
+        if (!declared && protocol == IpProtocolTcp && (origin == PacketOrigin::PacketMonitor ||
+            (origin == PacketOrigin::PacketMonitorExport && packet.size() - prefix <= UINT16_MAX)))
+        {
+            offloadLength = true;
+            return packet.size();
+        }
+        return prefix + declared;
+    };
+
     const auto family = packet[0] >> 4;
     if (family == 4 && packet.size() >= Ipv4MinimumBytes)
     {
+        protocol = packet[9];
         offset = ipv4HeaderBytes(packet[0]);
-        total = be16(packet, 2);
-
-        // Packet Monitor exposes LSOv2 buffers before the NIC assigns their IP lengths.
-        if (!total && origin == PacketOrigin::PacketMonitor)
-        {
-            total = packet.size();
-            offloadLength = true;
-        }
+        total = packetLength(be16(packet, 2), 0);
         if (offset < Ipv4MinimumBytes || offset > packet.size() || total < offset)
         {
             ++counters.malformed;
@@ -78,7 +84,6 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
             ++counters.fragments;
             return {};
         }
-        protocol = packet[9];
         std::copy_n(packet.begin() + 12, 4, result.source.address.begin());
         std::copy_n(packet.begin() + 16, 4, result.destination.address.begin());
     }
@@ -87,9 +92,9 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         result.source.family = result.destination.family = 6;
         std::copy_n(packet.begin() + 8, 16, result.source.address.begin());
         std::copy_n(packet.begin() + 24, 16, result.destination.address.begin());
-        total = Ipv6HeaderBytes + be16(packet, 4);
-        offset = Ipv6HeaderBytes;
         protocol = packet[6];
+        offset = Ipv6HeaderBytes;
+        total = packetLength(be16(packet, 4), offset);
 
         // Walk bounded IPv6 extension chains, accepting atomic fragments only.
         for (int extension = 0; extension < MaximumIpv6Extensions; ++extension)
@@ -162,7 +167,7 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
     packet = packet.first(std::min(total, packet.size()));
     if (protocol == IpProtocolUdp)
     {
-        if (offloadLength || offset + 8 > packet.size())
+        if (offset + 8 > packet.size())
         {
             ++counters.malformed;
             return {};
@@ -198,7 +203,8 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         ++counters.malformed;
         return {};
     }
-    if (offloadLength && ((packet[offset + 13] & 0x26) || be16(packet, offset + 18)))
+    if (offloadLength && (offset + header == packet.size() || (packet[offset + 13] & 0x26) ||
+        be16(packet, offset + 18)))
     {
         ++counters.malformed;
         return {};
