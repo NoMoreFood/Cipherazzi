@@ -19,13 +19,13 @@ internal sealed class CollectorDialog : Form
         AccessibleName = "Traffic to Capture"
     };
     private readonly NumericUpDown duration = Number(0, CollectorOptions.MaximumDurationSeconds, 0);
-    private readonly CheckBox processes = new() { Text = "Attribute Connections to &Processes", Checked = true };
-    private readonly CheckBox schannel = new() { Text = "Collect Schannel E&vents" };
-    private readonly CheckBox http = new() { Text = "Monitor &HTTP Metadata", Checked = true };
-    private readonly CheckBox endpoint = new() { Text = "&Endpoint Events Only" };
-    private readonly CheckBox classify = new() { Text = "&Classify Unknown Traffic" };
-    private readonly CheckBox spy = new() { Text = "Decode &Web Traffic (HTTP Spy)" };
-    private readonly CheckBox credentials = new() { Text = "Keep Cookies and C&redentials" };
+    private readonly OptionCheckBox processes = new() { Text = "Attribute Connections to &Processes", Checked = true };
+    private readonly OptionCheckBox schannel = new() { Text = "Collect Schannel E&vents" };
+    private readonly OptionCheckBox http = new() { Text = "Monitor &HTTP Metadata", Checked = true };
+    private readonly OptionCheckBox endpoint = new() { Text = "&Endpoint Events Only" };
+    private readonly OptionCheckBox classify = new() { Text = "&Classify Unknown Traffic" };
+    private readonly OptionCheckBox spy = new() { Text = "Decode &Web Traffic (HTTP Spy)" };
+    private readonly OptionCheckBox credentials = new() { Text = "Keep Cookies and C&redentials" };
     private readonly NumericUpDown bodyKilobytes = Number(0, CollectorOptions.MaximumBodyKilobytes,
         CollectorOptions.DefaultBodyKilobytes);
     private readonly NumericUpDown spyDays = Number(0, CollectorOptions.MaximumRetentionDays,
@@ -41,8 +41,9 @@ internal sealed class CollectorDialog : Form
         CollectorOptions.DefaultBufferMegabytes);
     private readonly Label note = new() { AutoSize = true, MaximumSize = new Size(620, 0), UseMnemonic = false };
     private readonly Label message = new() { AutoSize = true, MaximumSize = new Size(620, 0), UseMnemonic = false };
-    private readonly InputTextBox command = new()
+    private readonly TextBox command = new()
     {
+        AutoSize = false,
         Multiline = true,
         ReadOnly = true,
         ScrollBars = ScrollBars.Vertical,
@@ -318,7 +319,8 @@ internal sealed class CollectorDialog : Form
                 "administrators. " : "") + "The collector runs in its own window; press Ctrl+C there to stop it.";
     }
 
-    private void FitCommand() => command.MinimumSize = new Size(0, Font.Height * 3 + 8 * DeviceDpi / UiTheme.DefaultDpi);
+    // Reserve three lines in the table layout, including when the system font matches the dialog font.
+    private void FitCommand() => command.Height = Font.Height * 3 + 8 * DeviceDpi / UiTheme.DefaultDpi;
 
     protected override void OnFontChanged(EventArgs e)
     {

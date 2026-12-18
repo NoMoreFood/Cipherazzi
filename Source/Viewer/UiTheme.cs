@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using CheckBoxState = System.Windows.Forms.VisualStyles.CheckBoxState;
 
 namespace Cipherazzi.Viewer;
 
@@ -29,6 +30,28 @@ internal class CommandButton : Button
         using var surface = new SolidBrush(BackColor);
         e.Graphics.FillRectangle(surface, bounds);
         var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+        if (!ShowKeyboardCues)
+            flags |= TextFormatFlags.HidePrefix;
+        TextRenderer.DrawText(e.Graphics, Text, Font, bounds, UiTheme.Muted, flags);
+    }
+}
+
+internal sealed class OptionCheckBox : CheckBox
+{
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Enabled || SystemInformation.HighContrast)
+        {
+            base.OnPaint(e);
+            return;
+        }
+
+        // Preserve the native disabled glyph and use the theme's readable secondary text color.
+        var state = Checked ? CheckBoxState.CheckedDisabled : CheckBoxState.UncheckedDisabled;
+        var glyph = CheckBoxRenderer.GetGlyphSize(e.Graphics, state);
+        CheckBoxRenderer.DrawCheckBox(e.Graphics, new Point(0, (Height - glyph.Height) / 2), state);
+        var bounds = Rectangle.FromLTRB(glyph.Width + 3 * DeviceDpi / UiTheme.DefaultDpi, 0, Width, Height);
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
         if (!ShowKeyboardCues)
             flags |= TextFormatFlags.HidePrefix;
         TextRenderer.DrawText(e.Graphics, Text, Font, bounds, UiTheme.Muted, flags);
@@ -534,8 +557,8 @@ internal static class UiTheme
                 PadText(edit, EventArgs.Empty);
         }
 
-        // The native check box paints a legible disabled label; the managed one embosses it in the dark theme.
-        if (root is CheckBox or RadioButton)
+        // Keep system rendering for controls without a custom disabled appearance.
+        if (root is CheckBox and not OptionCheckBox or RadioButton)
             ((ButtonBase)root).FlatStyle = FlatStyle.System;
         if (root is SplitContainer split)
         {
