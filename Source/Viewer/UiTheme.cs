@@ -183,28 +183,35 @@ internal sealed class WorkspaceTabs : TabControl
         // Keep native tab navigation and accessibility while painting a consistent workspace surface.
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer, true);
+        Padding = new Point(8, 6);
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
         e.Graphics.Clear(UiTheme.Canvas);
+        var underline = LogicalToDeviceUnits(2);
         for (var index = 0; index < TabCount; ++index)
         {
+            // Separate neighboring tabs and reserve the accent for the selected page.
             var bounds = GetTabRect(index);
+            bounds.Inflate(-1, 0);
             var selected = SelectedIndex == index;
-            using var fill = new SolidBrush(selected ? UiTheme.Surface : UiTheme.Canvas);
+            var foreground = selected && SystemInformation.HighContrast ?
+                SystemColors.HighlightText : UiTheme.Foreground;
+            using var fill = new SolidBrush(selected ? UiTheme.Selection : UiTheme.Surface);
             e.Graphics.FillRectangle(fill, bounds);
+            ControlPaint.DrawBorder(e.Graphics, bounds, UiTheme.Border, ButtonBorderStyle.Solid);
             var text = bounds;
-            text.Inflate(-4, -2);
-            TextRenderer.DrawText(e.Graphics, TabPages[index].Text, Font, text, UiTheme.Foreground,
+            text.Inflate(-3, -underline);
+            TextRenderer.DrawText(e.Graphics, TabPages[index].Text, Font, text, foreground, TextFormatFlags.SingleLine |
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             if (selected)
             {
-                using var accent = new Pen(UiTheme.Accent, 2 * DeviceDpi / UiTheme.DefaultDpiF);
-                e.Graphics.DrawLine(accent, bounds.Left + 3, bounds.Bottom - 2, bounds.Right - 3, bounds.Bottom - 2);
+                using var accent = new SolidBrush(UiTheme.Accent);
+                e.Graphics.FillRectangle(accent, bounds.Left, bounds.Bottom - underline, bounds.Width, underline);
                 if (Focused)
-                    ControlPaint.DrawFocusRectangle(e.Graphics, text, UiTheme.Foreground, UiTheme.Surface);
+                    ControlPaint.DrawFocusRectangle(e.Graphics, text, foreground, fill.Color);
             }
         }
     }

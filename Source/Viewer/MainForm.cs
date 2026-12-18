@@ -106,7 +106,7 @@ internal sealed partial class MainForm : Form
         this.settings = settings;
         live.Checked = this.settings.Live;
         timer.Interval = this.settings.PollMilliseconds;
-        Text = "Cipherazzi — Network Cryptography";
+        Text = $"Cipherazzi v{typeof(MainForm).Assembly.GetName().Version!.ToString(3)} — Network Cryptography";
         Icon = applicationIcon;
         Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
