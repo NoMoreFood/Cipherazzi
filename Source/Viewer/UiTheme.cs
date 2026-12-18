@@ -40,17 +40,17 @@ internal sealed class OptionCheckBox : CheckBox
 {
     protected override void OnPaint(PaintEventArgs e)
     {
+        // Let WinForms draw the glyph using this control's window theme.
+        base.OnPaint(e);
         if (Enabled || SystemInformation.HighContrast)
-        {
-            base.OnPaint(e);
             return;
-        }
 
-        // Preserve the native disabled glyph and use the theme's readable secondary text color.
+        // Replace only the disabled caption with the theme's readable secondary text.
         var state = Checked ? CheckBoxState.CheckedDisabled : CheckBoxState.UncheckedDisabled;
         var glyph = CheckBoxRenderer.GetGlyphSize(e.Graphics, state);
-        CheckBoxRenderer.DrawCheckBox(e.Graphics, new Point(0, (Height - glyph.Height) / 2), state);
         var bounds = Rectangle.FromLTRB(glyph.Width + 3 * DeviceDpi / UiTheme.DefaultDpi, 0, Width, Height);
+        using var background = new SolidBrush(BackColor);
+        e.Graphics.FillRectangle(background, bounds);
         var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
         if (!ShowKeyboardCues)
             flags |= TextFormatFlags.HidePrefix;

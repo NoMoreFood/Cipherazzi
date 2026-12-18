@@ -198,13 +198,18 @@ internal sealed class ConnectionDialog : Form
                 message.Text = "Could not save the protected connection. Check the connection details and file path.";
             }
         };
+
+        // Leave the field labels and Cancel available while opening a database.
+        void SetEditingEnabled(bool enabled)
+        {
+            connect.Enabled = load.Enabled = save.Enabled = enabled;
+            foreach (Control control in fields.Controls)
+                if (fields.GetColumn(control) == 1)
+                    control.Enabled = enabled;
+        }
         connect.Click += async (_, _) =>
         {
-            connect.Enabled = false;
-            load.Enabled = save.Enabled = false;
-            foreach (Control control in fields.Controls)
-                if (fields.GetRow(control) < 9)
-                    control.Enabled = false;
+            SetEditingEnabled(false);
             message.ForeColor = UiTheme.Foreground;
             message.Text = "Connecting…";
             try
@@ -223,12 +228,8 @@ internal sealed class ConnectionDialog : Form
                     return;
                 message.ForeColor = UiTheme.Error;
                 message.Text = error.Message;
-                foreach (Control control in fields.Controls)
-                    if (fields.GetRow(control) < 9)
-                        control.Enabled = true;
+                SetEditingEnabled(true);
                 UpdateFields();
-                connect.Enabled = true;
-                load.Enabled = save.Enabled = true;
             }
         };
         FormClosing += (_, _) =>

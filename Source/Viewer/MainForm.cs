@@ -46,7 +46,6 @@ internal sealed partial class MainForm : Form
     private readonly System.Windows.Forms.Timer collectorTimer = new() { Interval = CollectorPollMilliseconds };
     private CancellationTokenSource? exportCancellation;
     private bool exportingHar;
-    private readonly TableLayoutPanel filters;
     private readonly TableLayoutPanel navigation;
     private readonly CommandButton previous = CommandButton.NewerPage();
     private readonly CommandButton next = CommandButton.OlderPage();
@@ -190,7 +189,7 @@ internal sealed partial class MainForm : Form
         configurationNotice.Controls.Add(dismiss, 1, 0);
         root.Controls.Add(configurationNotice, 0, 1);
 
-        filters = new TableLayoutPanel
+        var filters = new TableLayoutPanel
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
@@ -310,7 +309,7 @@ internal sealed partial class MainForm : Form
         navigation.Visible = false;
         status.Text = "Connect to a capture journal or server database.";
         details.Clear("Connect to a database to view observations.");
-        refresh.Enabled = live.Enabled = health.Enabled = filters.Enabled = false;
+        SetDatabaseControlsEnabled(false);
         Controls.Add(root);
         Controls.Add(status);
 
@@ -980,6 +979,13 @@ internal sealed partial class MainForm : Form
         UpdateFilterHint();
     }
 
+    // Keep field captions readable while the filters are unavailable.
+    private void SetDatabaseControlsEnabled(bool enabled)
+    {
+        refresh.Enabled = live.Enabled = health.Enabled = enabled;
+        search.Enabled = protocol.Enabled = incomplete.Enabled = filterDialog.Enabled = enabled;
+    }
+
     private void SetSource(DatabaseSource selected)
     {
         exportCancellation?.Cancel();
@@ -989,7 +995,7 @@ internal sealed partial class MainForm : Form
         healthRefreshed = default;
         refresh.Visible = live.Visible = health.Visible = true;
         navigation.Visible = tabs.SelectedIndex == 0;
-        refresh.Enabled = live.Enabled = health.Enabled = filters.Enabled = true;
+        SetDatabaseControlsEnabled(true);
         UpdateReportAction();
         foreach (var view in views)
             view.SetSource(selected);

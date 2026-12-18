@@ -185,10 +185,21 @@ internal static class LayoutAudit
                         await Task.Delay(80);
                         Capture(connection, $"{theme.ToLowerInvariant()}-connection-{font}-sql-login", output, frames);
                         provider.SelectedIndex = 0;
-                        Descendants(connection).OfType<Button>().Single(control => control.Text == "&Connect")
-                            .PerformClick();
+                        var connect = Descendants(connection).OfType<Button>()
+                            .Single(control => control.Text == "&Connect");
+                        var file = Descendants(connection).OfType<TextBox>()
+                            .Single(control => control.AccessibleName == "SQLite Database Path");
+                        connect.PerformClick();
                         await Task.Delay(80);
+                        Require(file.Enabled && provider.Enabled, "A failed connection left the fields disabled.");
                         Capture(connection, $"{theme.ToLowerInvariant()}-connection-{font}-error", output, frames);
+
+                        // Capture the busy state before the connection completes on the UI thread.
+                        file.Text = args[0];
+                        connect.PerformClick();
+                        Require(!file.Enabled && !provider.Enabled, "Fields are editable while connecting.");
+                        Capture(connection, $"{theme.ToLowerInvariant()}-connection-{font}-busy", output, frames);
+                        await Until(() => connection.Source is not null || connect.Enabled);
                         connection.Close();
 
                         // The collector launcher in live capture, replay with HTTP Spy, and a blocked start.
@@ -213,6 +224,10 @@ internal static class LayoutAudit
                             control.AccessibleName == "Collector Mode").SelectedIndex = 1;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay", output, frames);
+
+                        // Exercise a disabled checked option as well as the empty boxes in live mode.
+                        launcherControls.OfType<CheckBox>().Single(control =>
+                            control.Text == "Keep Cookies and C&redentials").Checked = true;
                         decode.Checked = false;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay-only", output, frames);
@@ -232,9 +247,39 @@ internal static class LayoutAudit
                         Capture(filters, $"{theme.ToLowerInvariant()}-filters-{font}", output, frames);
                         filters.Close();
                     }
+
+                    // Check all tabs before a database is connected.
+                    using var disconnected = new MainForm(null, settings)
+                    {
+                        ShowInTaskbar = false,
+                        StartPosition = FormStartPosition.Manual,
+                        Location = new Point(-20000, -20000)
+                    };
+                    disconnected.ShowOwned(window);
+                    disconnected.ClientSize = new Size(1000, 650);
+                    await Task.Delay(80);
+                    var disconnectedControls = Descendants(disconnected).ToList();
+                    var searchBox = disconnectedControls.OfType<TextBox>()
+                        .Single(control => control.AccessibleName == search.AccessibleName);
+                    Require(!searchBox.Enabled && !disconnectedControls.OfType<ComboBox>()
+                        .Single(control => control.AccessibleName == "Observed Protocol").Enabled &&
+                        !disconnectedControls.OfType<Button>().Single(control => control.Text == "&Refresh").Enabled &&
+                        !disconnectedControls.OfType<CheckBox>().Single(control => control.Text == "&Live").Enabled,
+                        "Disconnected startup offers database actions.");
+                    var inspector = disconnectedControls.OfType<PropertyInspector>().First();
+                    inspector.Grid.ContextMenuStrip!.Show(inspector.Grid, new Point(5, 5));
+                    Require(!inspector.Grid.ContextMenuStrip.Visible, "An empty inspector offers clipboard actions.");
+                    var workspace = disconnectedControls.OfType<TabControl>().Single(control =>
+                        control.AccessibleName == "Workspace Views");
+                    for (var index = 0; index < workspace.TabCount; ++index)
+                    {
+                        workspace.SelectedIndex = index;
+                        Capture(disconnected, $"{theme.ToLowerInvariant()}-disconnected-tab-{index}", output, frames);
+                    }
+                    disconnected.Close();
                 }
 
-                // Capture empty search results and disconnected startup so status and help remain understandable.
+                // Check the empty state after a search returns no results.
                 tabs.SelectedIndex = 0;
                 window.Font = new Font("Segoe UI", 9);
                 window.ClientSize = new Size(1000, 650);
@@ -242,29 +287,6 @@ internal static class LayoutAudit
                 await Until(() => grid.RowCount == 0 && refresh.Enabled);
                 await Task.Delay(400);
                 Capture(window, "empty-filter", output, frames);
-                using var disconnected = new MainForm(null, settings)
-                {
-                    ShowInTaskbar = false,
-                    StartPosition = FormStartPosition.Manual,
-                    Location = new Point(-20000, -20000)
-                };
-                disconnected.ShowOwned(window);
-                disconnected.ClientSize = new Size(1000, 650);
-                await Task.Delay(80);
-                var disconnectedControls = Descendants(disconnected).ToList();
-                Require(!disconnectedControls.OfType<Button>().Single(control => control.Text == "&Refresh").Enabled &&
-                    !disconnectedControls.OfType<CheckBox>().Single(control => control.Text == "&Live").Enabled,
-                    "Disconnected startup offers database actions.");
-                var inspector = disconnectedControls.OfType<PropertyInspector>().First();
-                inspector.Grid.ContextMenuStrip!.Show(inspector.Grid, new Point(5, 5));
-                Require(!inspector.Grid.ContextMenuStrip.Visible, "An empty inspector offers clipboard actions.");
-                for (var index = 0; index < 7; ++index)
-                {
-                    Descendants(disconnected).OfType<TabControl>().Single(tabControl =>
-                        tabControl.AccessibleName == "Workspace Views").SelectedIndex = index;
-                    Capture(disconnected, $"disconnected-tab-{index}", output, frames);
-                }
-                disconnected.Close();
                 if (frames.Any(frame => frame.Issues.Count > 0))
                     exit = 1;
             }
@@ -416,23 +438,52 @@ internal static class LayoutAudit
         form.DrawToBitmap(bitmap, new Rectangle(0, 0, bitmap.Width, bitmap.Height));
         bitmap.Save(Path.Combine(output, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
 
-        // Check labels must stay legible against the page, including disabled ones in the dark theme.
-        foreach (var box in controls.OfType<ButtonBase>().Where(control => control is CheckBox or RadioButton &&
-            control.Text.Length > 0))
+        // Disabled and selected controls can ignore ForeColor. Measure their rendered text separately
+        // from borders, focus rectangles and check marks.
+        var minimum = UiTheme.Dark ? 6 : 4.5;
+        foreach (var control in controls.Where(control =>
+            UiTheme.Dark && control is CheckedListBox { SelectedIndex: >= 0 } ||
+            control is Label or CheckBox or RadioButton or CommandButton { Enabled: false } &&
+            !string.IsNullOrWhiteSpace(control.Text)))
         {
-            var area = box.RectangleToScreen(box.ClientRectangle);
-            area.Offset(-form.Left, -form.Top);
-            area.X += 20 * box.DeviceDpi / 96;
-            area.Width -= 20 * box.DeviceDpi / 96;
-            area.Intersect(new Rectangle(0, 0, bitmap.Width, bitmap.Height));
-            var pixels = Enumerable.Range(area.Top, Math.Max(0, area.Height)).SelectMany(y =>
-                Enumerable.Range(area.Left, Math.Max(0, area.Width)).Select(x => bitmap.GetPixel(x, y))).ToArray();
-            if (pixels.Length == 0)
+            var area = control.ClientRectangle;
+            if (control is CheckedListBox list)
+            {
+                area.Intersect(list.GetItemRectangle(list.SelectedIndex));
+                area.Inflate(-3, -3);
+            }
+            if (control is CheckBox or RadioButton or CheckedListBox)
+                area = Rectangle.FromLTRB(20 * control.DeviceDpi / UiTheme.DefaultDpi,
+                    area.Top, area.Right, area.Bottom);
+            else if (control is Button)
+                area.Inflate(-3, -3);
+            if (area.Width <= 0 || area.Height <= 0)
                 continue;
-            var background = pixels.GroupBy(pixel => pixel.ToArgb()).MaxBy(group => group.Count())!.First();
-            var ratio = pixels.Max(pixel => Contrast(pixel, background));
-            if (ratio < (UiTheme.Dark ? 6 : 4.5))
-                issues.Add($"Low-contrast {(box.Enabled ? "" : "disabled ")}label ({ratio:0.0}:1): {box.Text}");
+
+            using var image = new Bitmap(control.Width, control.Height);
+            control.DrawToBitmap(image, control.ClientRectangle);
+            if (control is OptionCheckBox { Enabled: false } &&
+                image.GetPixel(control.Width / 2, 0).ToArgb() != control.BackColor.ToArgb())
+                issues.Add($"Disabled option did not paint its background: {control.Text}");
+            if (UiTheme.Dark && control is CheckBox { Enabled: false })
+            {
+                // Sample the upper-left interior of the box, clear of the border and check mark.
+                var inset = 3 * control.DeviceDpi / UiTheme.DefaultDpi;
+                if (image.GetPixel(inset, control.Height / 2 - inset).GetBrightness() > 0.5f)
+                    issues.Add($"Light disabled checkbox in dark mode: {control.Text}");
+            }
+
+            var background = image.GetPixel(area.Left, area.Top);
+            var ratio = 1d;
+            for (var y = area.Top; y < area.Bottom && ratio < minimum; ++y)
+                for (var x = area.Left; x < area.Right && ratio < minimum; ++x)
+                {
+                    var pixel = image.GetPixel(x, y);
+                    if (pixel != background)
+                        ratio = Math.Max(ratio, Contrast(pixel, background));
+                }
+            if (ratio < minimum)
+                issues.Add($"Low-contrast label ({ratio:0.0}:1): {control.Text}");
         }
     }
 
