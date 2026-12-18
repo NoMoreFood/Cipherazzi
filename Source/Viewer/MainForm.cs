@@ -477,6 +477,9 @@ internal sealed partial class MainForm : Form
             if (closing)
                 return;
             closing = true;
+
+            // Prevent input and visible repaints while cancellation runs.
+            Hide();
             ++generation;
             timer.Stop();
             collectorTimer.Stop();
@@ -488,8 +491,6 @@ internal sealed partial class MainForm : Form
             exportCancellation?.Cancel();
             healthCancellation?.Cancel();
             PauseViews();
-            Enabled = false;
-            status.Text = "Closing…";
 
             // Keep the UI context alive until cancelled queries have finished their continuations.
             while (operations.Count != 0)

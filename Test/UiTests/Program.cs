@@ -523,12 +523,17 @@ internal static class Program
                     Location = new Point(-20000, -20000)
                 };
                 var closed = false;
+                var disabledWhileVisible = false;
                 closingWindow.FormClosed += (_, _) => closed = true;
+                closingWindow.EnabledChanged += (_, _) =>
+                    disabledWhileVisible |= closingWindow.Visible && !closingWindow.Enabled;
                 closingWindow.ShowOwned(window);
                 Descendants(closingWindow).OfType<TabControl>().Single(tabControl =>
                     tabControl.AccessibleName == "Workspace Views").SelectedIndex = 2;
                 await Task.Delay(25);
                 closingWindow.Close();
+                Require(!closingWindow.Visible && !disabledWhileVisible,
+                    "Closing left a disabled workspace on screen while queries stopped.");
                 await Until(() => closed);
                 File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(new
                 {
