@@ -155,7 +155,7 @@ internal static class HttpSpyUi
                 // Find-next searches the selected pane, advances, and wraps without changing the global filter.
                 var find = Descendants(view).OfType<TextBox>().Single(control =>
                     control.AccessibleName == "Find in Message");
-                request.Focus();
+                request.Select();
                 bool Key(Keys key) => (bool)typeof(HttpSpyView).GetMethod("ProcessCmdKey",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                     .Invoke(view, [Message.Create(IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero), key])!;
@@ -164,7 +164,7 @@ internal static class HttpSpyUi
                 Require(Key(Keys.F3) && request.SelectedText.Equals("redacted", StringComparison.OrdinalIgnoreCase),
                     "Find-next did not select matching request text.");
                 Require(Key(Keys.Escape) && !find.Visible, "Escape did not close message finding.");
-                response.Focus();
+                response.Select();
                 Require(Key(Keys.Control | Keys.F), "Ctrl+F did not switch to the response pane.");
                 find.Text = "set-cookie";
                 Require(Key(Keys.F3) && response.SelectedText.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase),

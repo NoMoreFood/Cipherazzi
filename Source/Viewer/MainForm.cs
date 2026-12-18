@@ -531,7 +531,7 @@ internal sealed partial class MainForm : Form
     {
         if (keyData == (Keys.Control | Keys.F) && search.Enabled && search.Visible)
         {
-            search.Focus();
+            search.Select();
             search.SelectAll();
             return true;
         }

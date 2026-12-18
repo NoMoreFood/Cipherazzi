@@ -257,7 +257,7 @@ internal static class CollectorUi
         // A second click at the same screen position must toggle decoding back without intermediate sizes.
         void ToggleDecode(bool enabled)
         {
-            spy.Focus();
+            spy.Select();
             var location = spy.PointToScreen(Point.Empty);
             var resizes = 0;
             var moves = 0;

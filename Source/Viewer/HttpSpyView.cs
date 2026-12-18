@@ -85,7 +85,7 @@ internal sealed class HttpSpyView : InvestigationView
             find, findNext, closeFind]);
         root.Controls.Add(findBar, 0, 1);
         findNext.Click += (_, _) => FindNext();
-        closeFind.Click += (_, _) => { findBar.Visible = false; findTarget?.Focus(); };
+        closeFind.Click += (_, _) => { findBar.Visible = false; findTarget?.Select(); };
         find.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -410,7 +410,7 @@ internal sealed class HttpSpyView : InvestigationView
             if (findTarget.SelectionLength > 0)
                 find.Text = findTarget.SelectedText;
             findBar.Visible = true;
-            find.Focus();
+            find.Select();
             find.SelectAll();
             return true;
         }
@@ -424,7 +424,7 @@ internal sealed class HttpSpyView : InvestigationView
         if (keyData == Keys.Escape && findBar.Visible)
         {
             findBar.Visible = false;
-            findTarget?.Focus();
+            findTarget?.Select();
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -444,7 +444,7 @@ internal sealed class HttpSpyView : InvestigationView
         {
             pane.Select(position, find.Text.Length);
             pane.ScrollToCaret();
-            pane.Focus();
+            pane.Select();
         }
         UpdateStatus();
     }
