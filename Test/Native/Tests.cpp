@@ -1125,13 +1125,13 @@ void endpointShutdownAttribution()
 void mixedCaptureQueue()
 {
     // Concurrent capture sources wrap the same bounded queue without truncating full-size IPv6 packets.
-    PacketQueue queue(64, 512 * 1024, LoopbackCaptureLimit);
+    PacketQueue queue(64, 512 * 1024, DivertCaptureLimit);
     constexpr int64_t count = 1500;
     std::atomic<bool> cancel{};
     auto produce = [&](PacketOrigin origin)
     {
         const auto loopback = origin == PacketOrigin::Loopback;
-        Buffer bytes(loopback ? LoopbackCaptureLimit : PacketMonitorCaptureLimit);
+        Buffer bytes(loopback ? DivertCaptureLimit : PacketMonitorCaptureLimit);
         for (int64_t index = 0; index < count && !cancel; ++index)
         {
             std::ranges::fill(bytes, static_cast<uint8_t>(index));
@@ -1166,7 +1166,7 @@ void mixedCaptureQueue()
             require(packet.has_value(), "Mixed capture producers stopped delivering packets");
             const auto local = packet->origin == PacketOrigin::Loopback;
             require(packet->timestamp == received[local]++ &&
-                packet->bytes.size() == (local ? LoopbackCaptureLimit : PacketMonitorCaptureLimit),
+                packet->bytes.size() == (local ? DivertCaptureLimit : PacketMonitorCaptureLimit),
                 "Mixed capture queue lost origin, ordering, or complete packet length");
             Bytes payload = packet->bytes;
             if (local)
@@ -1193,7 +1193,7 @@ void mixedCaptureQueue()
     }
 
     // Sources that collide wait for each other; neither discards a packet while the queue has room.
-    PacketQueue roomy(8192, 16 * 1024 * 1024, LoopbackCaptureLimit);
+    PacketQueue roomy(8192, 16 * 1024 * 1024, DivertCaptureLimit);
     constexpr int burst = 4000;
     std::atomic<int> refused{};
     {
@@ -1221,53 +1221,66 @@ void mixedCaptureQueue()
 
 void captureLifecycle()
 {
-    // Exercise live stream shutdown and partial startup with an explicitly throttled timer policy.
     require(FileSecurity::administrator(), "Capture lifecycle verification requires elevation");
-    if (!Capture::networkAvailable())
-    {
-        std::cout << "Windows Packet Monitor streaming is unavailable on this Windows version; skipping.\n";
-        return;
-    }
-    auto readPower = []
-    {
-        PROCESS_POWER_THROTTLING_STATE power{PROCESS_POWER_THROTTLING_CURRENT_VERSION};
-        require(GetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &power, sizeof(power)),
-            "Could not query process timer policy");
-        return power;
-    };
-    auto original = readPower();
+
+    // Only the Packet Monitor stream changes timer policy. Earlier Windows drivers can still capture via WinDivert.
+    const auto process = GetCurrentProcess();
+    PROCESS_POWER_THROTTLING_STATE original{PROCESS_POWER_THROTTLING_CURRENT_VERSION};
     auto initial = original;
-    initial.ControlMask |= PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-    initial.StateMask |= PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-    require(SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &initial, sizeof(initial)),
-        "Could not configure the timer policy control");
+    bool checkTimer = Capture::packetMonitorAvailable();
+    if (checkTimer)
+    {
+        checkTimer = GetProcessInformation(process, ProcessPowerThrottling, &original, sizeof(original)) != FALSE;
+        if (checkTimer)
+        {
+            initial = original;
+            initial.ControlMask |= PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+            initial.StateMask |= PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+            checkTimer = SetProcessInformation(process, ProcessPowerThrottling, &initial, sizeof(initial)) != FALSE;
+        }
+        if (!checkTimer)
+        {
+            const auto error = GetLastError();
+            require(error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_FUNCTION,
+                "Could not configure the process timer policy control");
+        }
+    }
+    auto verifyTimer = [&](bool running)
+    {
+        if (!checkTimer)
+            return;
+        PROCESS_POWER_THROTTLING_STATE current{PROCESS_POWER_THROTTLING_CURRENT_VERSION};
+        const auto expected = running ? initial.StateMask & ~PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION :
+            initial.StateMask;
+        require(GetProcessInformation(process, ProcessPowerThrottling, &current, sizeof(current)) &&
+            current.ControlMask == initial.ControlMask && current.StateMask == expected,
+            "Unexpected process timer policy during capture lifecycle");
+    };
+
+    // Exercise restart, source refresh, repeated shutdown and failed startup on either capture provider.
     Counters counters;
     Engine engine(counters, [](Observation) {});
-    for (int attempt = 0; attempt < 2; ++attempt)
+    for (const auto mode : {CaptureMode::Combined, CaptureMode::Network})
     {
         {
-            Capture capture(engine, counters, {});
+            Capture capture(engine, counters, {}, mode);
             capture.check();
-            const auto active = readPower();
-            require(active.ControlMask == initial.ControlMask &&
-                active.StateMask == (initial.StateMask & ~PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION),
-                "Live capture did not honor timer requests or changed unrelated power policies");
+            capture.refreshSources();
+            verifyTimer(true);
             capture.stop();
             capture.stop();
+            capture.check();
         }
-        const auto stopped = readPower();
-        require(stopped.ControlMask == initial.ControlMask && stopped.StateMask == initial.StateMask,
-            "Capture shutdown did not restore timer policy");
+        verifyTimer(false);
         bool failed = false;
-        try { Capture capture(engine, counters, {MAXDWORD}); }
+        try { Capture capture(engine, counters, {MAXDWORD}, mode); }
         catch (const std::runtime_error&) { failed = true; }
-        const auto afterFailure = readPower();
-        require(
-            failed && afterFailure.ControlMask == initial.ControlMask && afterFailure.StateMask == initial.StateMask,
-            "Failed capture startup did not restore timer policy");
+        require(failed, "An unavailable network component silently selected all interfaces");
+        verifyTimer(false);
     }
-    require(SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &original, sizeof(original)),
-        "Could not restore timer policy");
+    if (checkTimer)
+        require(SetProcessInformation(process, ProcessPowerThrottling, &original, sizeof(original)),
+            "Could not restore timer policy");
     std::cout << "Capture lifecycle checks passed.\n";
 }
 

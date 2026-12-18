@@ -6,7 +6,7 @@
 
 namespace Cipherazzi
 {
-inline constexpr size_t LoopbackCaptureLimit = 65575;
+inline constexpr size_t DivertCaptureLimit = 65575;
 
 struct LoopbackFile
 {
@@ -38,14 +38,16 @@ private:
     std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> module_{nullptr, FreeLibrary};
 };
 
-class LoopbackCapture
+enum class CaptureMode;
+
+class DivertCapture
 {
 public:
-    using Sink = std::function<void(Bytes, int64_t)>;
-    LoopbackCapture(Sink sink, Counters& counters);
-    ~LoopbackCapture();
-    LoopbackCapture(const LoopbackCapture&) = delete;
-    LoopbackCapture& operator=(const LoopbackCapture&) = delete;
+    using Sink = std::function<void(Bytes, int64_t, bool)>;
+    DivertCapture(Sink sink, Counters& counters, CaptureMode mode);
+    ~DivertCapture();
+    DivertCapture(const DivertCapture&) = delete;
+    DivertCapture& operator=(const DivertCapture&) = delete;
     void check();
     void stop();
 

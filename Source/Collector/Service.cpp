@@ -388,13 +388,13 @@ void installService(const std::vector<std::wstring>& arguments)
     const auto source = collectorPath(), destination = installedExecutable();
     const auto packageSource = source.parent_path() / L"CipherazziLoopback";
     const auto packageDestination = destination.parent_path() / L"CipherazziLoopback";
-    const bool loopback = std::ranges::contains(arguments, L"--config") ||
+    const bool needsDriver = std::ranges::contains(arguments, L"--config") ||
         (!std::ranges::contains(arguments, L"--endpoint-only") &&
-            !std::ranges::contains(arguments, L"--no-loopback"));
+            (!std::ranges::contains(arguments, L"--no-loopback") || !Capture::packetMonitorAvailable()));
     std::array<std::vector<uint8_t>, std::size(LoopbackFiles)> package;
 
     // Validate the capture package before changing the installed service or its files.
-    if (loopback)
+    if (needsDriver)
     {
         const auto sourceAttributes = GetFileAttributesW(packageSource.c_str());
         if (sourceAttributes == INVALID_FILE_ATTRIBUTES || !(sourceAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
@@ -437,7 +437,7 @@ void installService(const std::vector<std::wstring>& arguments)
     try
     {
         // Reuse only protected, verified files and roll back newly published files on failure.
-        if (loopback)
+        if (needsDriver)
         {
             PSECURITY_DESCRIPTOR raw = nullptr;
             require(ConvertStringSecurityDescriptorToSecurityDescriptorW(

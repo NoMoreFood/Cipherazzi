@@ -21,8 +21,8 @@ public:
     void stop();
     static void listSources();
 
-    // Whether this Windows version provides Packet Monitor's streaming functions; older versions do not.
-    static bool networkAvailable();
+    // Probe the driver as well as the user-mode API before selecting a capture provider.
+    static bool packetMonitorAvailable();
 
 private:
     struct Impl;

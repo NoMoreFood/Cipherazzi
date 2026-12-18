@@ -73,8 +73,9 @@ void printHelp()
         "Use sc.exe start Cipherazzi / sc.exe stop Cipherazzi to control the service.\n"
         "Uninstall preserves journals and logs. A running installer image is retired until reboot.\n"
         "Restart the service to apply changes to --config. Uninstall before replacing its binary or CLI options.\n\n"
-        "Live capture requires an elevated console; network capture also requires Packet Monitor streaming APIs.\n"
-        "Default sources are network interfaces; use --list-sources for other capture layers.\n"
+        "Live capture requires an elevated console. When Packet Monitor streaming is unavailable, the signed\n"
+        "WinDivert driver captures network TCP/UDP on all interfaces, including in network-only mode.\n"
+        "Use --list-sources for available capture layers.\n"
         "Observes SSL 3.0 and TLS 1.0-1.3 over TCP, including STARTTLS on any port.\n"
         "Observes QUIC v1/v2 Initial hello messages over UDP, including Retry.\n"
         "Observes initial SSH 2.0 identification, algorithm negotiation, and NEWKEYS messages.\n"
@@ -149,19 +150,16 @@ void collect(const Options& options)
     serviceProgress(ServicePhase::Starting);
     std::cout << "Opening database: " << utf8(std::filesystem::absolute(options.database).wstring()) << std::endl;
 
-    // Windows versions before Server 2022 have no Packet Monitor streaming. Same-host capture, process
-    // attribution, and endpoint sources still work there, so the default selection continues with those.
-    auto mode = options.captureMode;
-    if (mode == CaptureMode::Combined && options.replay.empty() && !options.endpointOnly && options.sources.empty() &&
-        !Capture::networkAvailable())
-    {
-        mode = CaptureMode::Loopback;
-        std::cout << "Packet Monitor streaming is unavailable on this Windows version; "
-            "capturing same-host traffic only." << std::endl;
-    }
-    const auto captureSource = mode != options.captureMode ?
-        "Loopback / WinDivert / TCP+UDP; network capture is unavailable on this Windows version" :
-        mode == CaptureMode::Loopback ? "Loopback / WinDivert / TCP+UDP" :
+    // Report the provider that will supply network traffic in both the console and the journal.
+    const auto mode = options.captureMode;
+    const bool fallback = mode != CaptureMode::Loopback && options.replay.empty() && !options.endpointOnly &&
+        !Capture::packetMonitorAvailable();
+    if (fallback && options.sources.empty())
+        std::cout << "Packet Monitor streaming is unavailable. Using WinDivert for network TCP/UDP on all "
+            "interfaces." << std::endl;
+    const auto captureSource = mode == CaptureMode::Loopback ? "Loopback / WinDivert / TCP+UDP" :
+        fallback ? (mode == CaptureMode::Network ? "WinDivert network / TCP+UDP" :
+            "WinDivert network + loopback / TCP+UDP") :
         mode == CaptureMode::Network ? "Packet Monitor / TCP+UDP+IPsec" :
         "Packet Monitor + WinDivert loopback / TCP+UDP+IPsec";
     IpsecAssociations associations;

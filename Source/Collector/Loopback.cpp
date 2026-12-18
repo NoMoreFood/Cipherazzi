@@ -1,4 +1,5 @@
 #include "Loopback.h"
+#include "Capture.h"
 #include "Crypto.h"
 
 #include <winsock2.h>
@@ -10,7 +11,7 @@
 
 namespace Cipherazzi
 {
-static_assert(LoopbackCaptureLimit == WINDIVERT_MTU_MAX && sizeof(WINDIVERT_ADDRESS) == 80);
+static_assert(DivertCaptureLimit == WINDIVERT_MTU_MAX && sizeof(WINDIVERT_ADDRESS) == 80);
 
 std::vector<uint8_t> readLoopbackFile(const std::filesystem::path& path, const LoopbackFile& expected,
     FileSecurity::Handle* retained)
@@ -57,11 +58,11 @@ HMODULE LoopbackLibrary::load(const std::filesystem::path& executable)
     module_.reset(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
     if (!module_)
         throw std::runtime_error("Loopback capture package is unavailable; restore CipherazziLoopback "
-            "beside the collector or select --no-loopback");
+            "beside the collector");
     return module_.get();
 }
 
-struct LoopbackCapture::Impl
+struct DivertCapture::Impl
 {
     Sink sink;
     Counters& counters;
@@ -79,7 +80,7 @@ struct LoopbackCapture::Impl
     Impl(Sink output, Counters& stats) : sink(std::move(output)), counters(stats) {}
     ~Impl() { stop(); }
 
-    void start()
+    void start(CaptureMode mode)
     {
         // Load only the packaged capture library and its system dependencies.
         const auto module = library.load(collectorPath());
@@ -95,30 +96,34 @@ struct LoopbackCapture::Impl
         load(close, "WinDivertClose");
         load(parameter, "WinDivertSetParam");
 
-        // Sniff only same-host TCP/UDP copies, including traffic addressed to local network interfaces.
-        const auto opened = open("loopback and (tcp or udp)", WINDIVERT_LAYER_NETWORK, 0,
-            WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
+        // Use a single read-only handle when Packet Monitor cannot supply network traffic.
+        const char* filter = mode == CaptureMode::Loopback ? "loopback and (tcp or udp)" :
+            mode == CaptureMode::Network ? "not loopback and (tcp or udp)" : "tcp or udp";
+        const auto opened = open(filter, WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
         if (opened == INVALID_HANDLE_VALUE)
-            throw std::runtime_error("Loopback capture driver could not start (" + std::to_string(GetLastError()) +
-                "); use an elevated console and allow the signed driver, or select --no-loopback");
+        {
+            const auto error = GetLastError();
+            throw std::runtime_error("WinDivert capture could not start (" + std::to_string(error) +
+                "). Use an elevated console and allow the signed driver.");
+        }
         handle = opened;
         constexpr uint64_t WinDivertQueueLength = 16384;
         constexpr uint64_t WinDivertQueueTimeMs = 1000;
         if (!parameter(handle, WINDIVERT_PARAM_QUEUE_LENGTH, WinDivertQueueLength) ||
             !parameter(handle, WINDIVERT_PARAM_QUEUE_SIZE, WINDIVERT_PARAM_QUEUE_SIZE_MAX) ||
             !parameter(handle, WINDIVERT_PARAM_QUEUE_TIME, WinDivertQueueTimeMs))
-            throw std::runtime_error("Could not configure loopback capture buffering");
+            throw std::runtime_error("Could not configure WinDivert capture buffering");
 
         // Preserve the driver's capture time when converting its monotonic timestamps to Unix microseconds.
         LARGE_INTEGER frequency{};
         if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
-            throw std::runtime_error("Could not read the loopback capture clock");
-        reader = std::thread([this, frequency]
+            throw std::runtime_error("Could not read the WinDivert capture clock");
+        reader = std::thread([this, frequency, mode]
         {
             constexpr size_t AddressBatchSize = 64;
 
             // Fit a maximum-size packet without pinning a large mostly empty buffer on every receive.
-            std::vector<uint8_t> packets(LoopbackCaptureLimit);
+            std::vector<uint8_t> packets(DivertCaptureLimit);
             std::array<WINDIVERT_ADDRESS, AddressBatchSize> addresses;
             LARGE_INTEGER clock{};
             QueryPerformanceCounter(&clock);
@@ -166,7 +171,7 @@ struct LoopbackCapture::Impl
                         be16(remaining, 2) :
                         Ipv6HeaderBytes + be16(remaining, 4);
                     if (!size || (count > 1 && size < header) || size > remaining.size() ||
-                        size > LoopbackCaptureLimit)
+                        size > DivertCaptureLimit)
                     {
                         fatal = ERROR_INVALID_DATA;
                         break;
@@ -174,7 +179,8 @@ struct LoopbackCapture::Impl
                     offset += size;
                     const auto& address = addresses[index];
                     if (address.Layer != WINDIVERT_LAYER_NETWORK || address.Event != WINDIVERT_EVENT_NETWORK_PACKET ||
-                        !address.Loopback || !address.Sniffed || !address.Outbound)
+                        !address.Sniffed || (address.Loopback && (!address.Outbound || mode == CaptureMode::Network)) ||
+                        (!address.Loopback && mode == CaptureMode::Loopback))
                     {
                         ++counters.unsupported;
                         continue;
@@ -182,7 +188,7 @@ struct LoopbackCapture::Impl
                     const auto elapsed = address.Timestamp - clock.QuadPart;
                     const auto timestamp = epoch + elapsed / frequency.QuadPart * MicrosecondsPerSecond +
                         elapsed % frequency.QuadPart * MicrosecondsPerSecond / frequency.QuadPart;
-                    sink(remaining.first(size), timestamp);
+                    sink(remaining.first(size), timestamp, address.Loopback != 0);
                 }
                 if (fatal || offset != length)
                 {
@@ -218,17 +224,17 @@ struct LoopbackCapture::Impl
     }
 };
 
-LoopbackCapture::LoopbackCapture(Sink sink, Counters& counters) :
+DivertCapture::DivertCapture(Sink sink, Counters& counters, CaptureMode mode) :
     impl_(std::make_unique<Impl>(std::move(sink), counters))
 {
-    impl_->start();
+    impl_->start(mode);
 }
 
-LoopbackCapture::~LoopbackCapture() = default;
-void LoopbackCapture::stop() { impl_->stop(); }
-void LoopbackCapture::check()
+DivertCapture::~DivertCapture() = default;
+void DivertCapture::stop() { impl_->stop(); }
+void DivertCapture::check()
 {
     if (const auto error = impl_->fatal.load())
-        throw std::runtime_error("Loopback capture stopped (" + std::to_string(error) + ")");
+        throw std::runtime_error("WinDivert capture stopped (" + std::to_string(error) + ")");
 }
 }

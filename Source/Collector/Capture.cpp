@@ -154,7 +154,7 @@ public:
             FreeLibrary(module);
     }
 
-    // The streaming functions arrived with Windows Server 2022; earlier versions lack the library or its exports.
+    // The API library and the running driver can support different sets of operations.
     bool load()
     {
         module = LoadLibraryExW(L"PktMonApi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -180,11 +180,21 @@ public:
         return complete;
     }
 
-    void open()
+    static bool unsupported(HRESULT result)
+    {
+        return result == HRESULT_FROM_WIN32(ERROR_INVALID_FUNCTION) || result == E_NOTIMPL ||
+            result == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) || result == HRESULT_FROM_WIN32(ERROR_REVISION_MISMATCH);
+    }
+
+    bool open()
     {
         if (!load())
-            throw std::runtime_error("Windows Packet Monitor streaming is unavailable on this Windows version");
-        require(initialize(0x00010000, nullptr, &handle), "Packet Monitor initialization");
+            return false;
+        const auto result = initialize(0x00010000, nullptr, &handle);
+        if (unsupported(result))
+            return false;
+        require(result, "Packet Monitor initialization");
+        return true;
     }
 
     std::vector<Source> sources(int kind) const
@@ -237,9 +247,9 @@ struct Capture::Impl
     Engine& engine;
     Counters& counters;
     std::vector<uint32_t> requested;
-    bool network;
-    bool sameHost;
-    std::unique_ptr<LoopbackCapture> loopback;
+    CaptureMode mode;
+    bool monitor;
+    std::unique_ptr<DivertCapture> driver;
     std::unordered_set<uint32_t> attached;
     PacketQueue queue;
     std::atomic<bool> active{};
@@ -252,11 +262,11 @@ struct Capture::Impl
     std::mutex errorMutex;
     std::exception_ptr error;
 
-    Impl(Engine& target, Counters& stats, const std::vector<uint32_t>& sources, CaptureMode mode) :
-        engine(target), counters(stats), requested(sources), network(mode != CaptureMode::Loopback),
-        sameHost(mode != CaptureMode::Network),
+    Impl(Engine& target, Counters& stats, const std::vector<uint32_t>& sources, CaptureMode traffic) :
+        engine(target), counters(stats), requested(sources), mode(traffic),
+        monitor(mode != CaptureMode::Loopback && packetMonitorAvailable()),
         queue(PacketQueue::DefaultPackets, PacketQueue::DefaultBytes,
-            sameHost ? LoopbackCaptureLimit : PacketMonitorCaptureLimit) {}
+            monitor && mode == CaptureMode::Network ? PacketMonitorCaptureLimit : DivertCaptureLimit) {}
     ~Impl()
     {
         stop();
@@ -328,7 +338,7 @@ struct Capture::Impl
 
     void refresh()
     {
-        if (!network)
+        if (!monitor)
             return;
         const auto sources = api.sources(requested.empty() ? 1 : 0);
         for (const auto& source : sources)
@@ -350,9 +360,13 @@ struct Capture::Impl
 
     void start()
     {
-        if (network)
+        if (!monitor && !requested.empty())
+            throw std::runtime_error("Selecting a network component requires Packet Monitor streaming. "
+                "Remove --source to capture all network interfaces.");
+        if (monitor)
         {
-            api.open();
+            if (!api.open())
+                throw std::runtime_error("Packet Monitor streaming is no longer available");
 
             // The stream reader polls with Sleep(1); coarse or suppressed timers let its bounded buffer overflow.
             timerModule = LoadLibraryExW(L"winmm.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -403,12 +417,12 @@ struct Capture::Impl
             PacketMonitor::require(api.createStream(api.handle, &configuration, &stream), "Packet Monitor stream");
             PacketMonitor::require(api.attach(session, stream), "Packet Monitor output attachment");
         }
-        if (sameHost)
-            loopback = std::make_unique<LoopbackCapture>([this](Bytes bytes, int64_t timestamp)
+        if (!monitor || mode == CaptureMode::Combined)
+            driver = std::make_unique<DivertCapture>([this](Bytes bytes, int64_t timestamp, bool local)
             {
-                if (!queue.push(bytes, PacketKind::Ip, timestamp, PacketOrigin::Loopback))
+                if (!queue.push(bytes, PacketKind::Ip, timestamp, local ? PacketOrigin::Loopback : PacketOrigin::Wire))
                     ++counters.queueLost;
-            }, counters);
+            }, counters, monitor ? CaptureMode::Loopback : mode);
         worker = std::thread([this]
         {
             try
@@ -435,7 +449,7 @@ struct Capture::Impl
                 error = std::current_exception();
             }
         });
-        if (network)
+        if (monitor)
         {
             active.store(true);
             PacketMonitor::require(api.setActive(session, TRUE), "Packet Monitor activation");
@@ -452,8 +466,8 @@ struct Capture::Impl
             api.closeStream(stream);
             stream = nullptr;
         }
-        if (loopback)
-            loopback->stop();
+        if (driver)
+            driver->stop();
         if (readerThread)
         {
             SetThreadPriority(readerThread, previousReaderPriority);
@@ -497,25 +511,53 @@ void Capture::check()
 {
     if (const auto fatal = impl_->fatal.load())
         throw std::runtime_error("Packet Monitor streaming stopped (" + std::to_string(fatal) + ")");
-    if (impl_->loopback)
-        impl_->loopback->check();
+    if (impl_->driver)
+        impl_->driver->check();
     std::lock_guard lock(impl_->errorMutex);
     if (impl_->error)
         std::rethrow_exception(impl_->error);
 }
 
-bool Capture::networkAvailable()
+bool Capture::packetMonitorAvailable()
 {
-    return PacketMonitor::Api().load();
+    // Some drivers accept initialization but reject source discovery or private sessions. Only unsupported
+    // operations select the alternate provider. Access errors and other failures must remain visible.
+    static const bool available = []
+    {
+        PacketMonitor::Api api;
+        if (!api.open())
+            return false;
+        SIZE_T needed{};
+        const auto sources = api.enumerate(api.handle, 0, FALSE, 0, &needed, nullptr);
+        if (api.unsupported(sources))
+            return false;
+        if (!needed)
+            PacketMonitor::require(sources, "Packet Monitor source enumeration");
+
+        HANDLE session{};
+        const auto name = L"Cipherazzi-Probe-" + std::to_wstring(GetCurrentProcessId());
+        const auto result = api.createSession(api.handle, name.c_str(), &session);
+        if (api.unsupported(result))
+            return false;
+        PacketMonitor::require(result, "Packet Monitor session");
+        api.closeSession(session);
+        return true;
+    }();
+    return available;
 }
 
 void Capture::listSources()
 {
     std::cout << "loopback\tSame-Host TCP/UDP (Default)\tUse --loopback-only or --no-loopback\n";
-    if (!networkAvailable())
+    if (!packetMonitorAvailable())
+    {
+        std::cout << "network\tNetwork TCP/UDP (Default)\tWinDivert, all interfaces. "
+            "Packet Monitor components are unavailable.\n";
         return;
+    }
     PacketMonitor::Api api;
-    api.open();
+    if (!api.open())
+        throw std::runtime_error("Packet Monitor streaming is no longer available");
     for (const auto& source : api.sources(0))
         std::cout << source.id << "\t"
             << utf8(std::wstring_view(source.name, wcsnlen_s(source.name, std::size(source.name)))) << "\t"
