@@ -243,7 +243,7 @@ internal sealed class ColumnViews
         void Edit(string? name)
         {
             using var dialog = new SettingsDialog(settings, grid, this, name);
-            dialog.ShowDialog(grid.FindForm());
+            UiLayout.ShowDialog(dialog, grid);
         }
         items.Add(new ToolStripSeparator());
         if (!Connections)

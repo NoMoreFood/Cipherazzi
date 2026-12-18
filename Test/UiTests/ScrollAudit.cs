@@ -392,9 +392,7 @@ internal static class ScrollAudit
                 runner.Close();
             }
         };
-        runner.Shown += (_, _) => window.Show(runner);
-        Application.Run(runner);
-        return exit;
+        return RunOwnedWindow(runner, window) ? exit : 1;
     }
 
     private static bool SamePixels(Bitmap first, Bitmap second)

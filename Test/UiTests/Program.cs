@@ -22,6 +22,8 @@ internal static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         SQLitePCL.Batteries_V2.Init();
+        if (!SystemInformation.UserInteractive)
+            UiLayout.ShowDialog = ShowTestDialog;
         if (args.FirstOrDefault() == "--refresh-ui")
             return RefreshUi.Run(args[1..]);
         if (args.FirstOrDefault() == "--configuration-ui")
@@ -484,7 +486,7 @@ internal static class Program
                     Location = new Point(-20000, -20000)
                 };
                 UiTheme.Apply(dialog, settings.Theme);
-                dialog.Show(window);
+                dialog.ShowOwned(window);
                 var provider = Descendants(dialog).OfType<ComboBox>().Single();
                 for (var index = 0; index < 3; ++index)
                 {
@@ -504,7 +506,7 @@ internal static class Program
                     StartPosition = FormStartPosition.Manual,
                     Location = new Point(-20000, -20000)
                 };
-                connectionDialog.Show(window);
+                connectionDialog.ShowOwned(window);
                 var connect = Descendants(connectionDialog).OfType<Button>().Single(c => c.Text == "&Connect");
                 connect.PerformClick();
                 Require(!connect.Enabled, "Connecting did not show a busy state.");
@@ -522,7 +524,7 @@ internal static class Program
                 };
                 var closed = false;
                 closingWindow.FormClosed += (_, _) => closed = true;
-                closingWindow.Show(window);
+                closingWindow.ShowOwned(window);
                 Descendants(closingWindow).OfType<TabControl>().Single(tabControl =>
                     tabControl.AccessibleName == "Workspace Views").SelectedIndex = 2;
                 await Task.Delay(25);
@@ -679,6 +681,49 @@ internal static class Program
         Require(restored.Columns["ClientServiceName"]!.DisplayIndex == 0 && restored.Columns["Cipher"]!.Visible &&
             Math.Abs(restored.Columns["ClientServiceName"]!.Width - 420) <= 1,
             "The restarted viewer did not restore the selected custom view.");
+    }
+
+    private static DialogResult ShowTestDialog(Form dialog, Control owner)
+    {
+        // Service desktops cannot enter WinForms' modal loop. Drive the same controls until the test dismisses them.
+        dialog.ShowOwned(owner.FindForm() ?? throw new InvalidOperationException("Missing dialog owner."));
+        var timer = Stopwatch.StartNew();
+        while (dialog.Visible && dialog.DialogResult == DialogResult.None)
+        {
+            if (timer.Elapsed > TimeSpan.FromSeconds(15))
+                throw new TimeoutException($"The test did not close {dialog.Text}.");
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+        return dialog.DialogResult;
+    }
+
+    internal static void ShowOwned(this Form window, Form owner)
+    {
+        // Assign ownership separately so modeless test windows also work on noninteractive desktops.
+        window.Owner = owner;
+        window.Visible = true;
+    }
+
+    internal static bool RunOwnedWindow(Form runner, Form window)
+    {
+        // A startup error must end the message loop even if the window never raises Shown.
+        var started = false;
+        runner.Shown += (_, _) =>
+        {
+            try
+            {
+                window.ShowOwned(runner);
+                started = true;
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                runner.Close();
+            }
+        };
+        Application.Run(runner);
+        return started;
     }
 
     internal static IEnumerable<Control> Descendants(Control control)

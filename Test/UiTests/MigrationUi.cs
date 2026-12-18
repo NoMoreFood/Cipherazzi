@@ -284,9 +284,7 @@ internal static class MigrationUi
                 runner.Close();
             }
         };
-        runner.Shown += (_, _) => window.Show(runner);
-        Application.Run(runner);
-        return exit;
+        return RunOwnedWindow(runner, window) ? exit : 1;
     }
 
 }

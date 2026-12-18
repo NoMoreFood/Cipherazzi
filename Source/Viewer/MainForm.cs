@@ -347,7 +347,7 @@ internal sealed partial class MainForm : Form
         {
             this.settings.Live = live.Checked;
             using var dialog = new SettingsDialog(this.settings, grid);
-            if (dialog.ShowDialog(this) != DialogResult.OK)
+            if (UiLayout.ShowDialog(dialog, this) != DialogResult.OK)
                 return;
             timer.Interval = this.settings.PollMilliseconds;
             connectionViews.Apply();

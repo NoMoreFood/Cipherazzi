@@ -219,6 +219,9 @@ internal sealed class WorkspaceTabs : TabControl
 
 internal static class UiLayout
 {
+    internal static Func<Form, Control, DialogResult> ShowDialog { get; set; } =
+        (dialog, owner) => dialog.ShowDialog(owner);
+
     // Divide the remaining width equally after the other columns have measured their controls.
     public static void StretchColumns(this TableLayoutPanel panel, params ReadOnlySpan<int> columns)
     {

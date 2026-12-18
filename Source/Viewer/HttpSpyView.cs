@@ -297,7 +297,7 @@ internal sealed class HttpSpyView : InvestigationView
                     FormatSize(file.Bytes.Length) + (file.Partial ? " · Partial" : "");
                 using var dialog = new ImagePreviewDialog(image, caption, Font);
                 UiTheme.Apply(dialog);
-                dialog.ShowDialog(this);
+                UiLayout.ShowDialog(dialog, this);
                 return;
             }
             catch (Exception error) when (error is ArgumentException or OutOfMemoryException or ExternalException) { }

@@ -125,7 +125,7 @@ internal static class LayoutAudit
                             StartPosition = FormStartPosition.Manual,
                             Location = new Point(-20000, -20000)
                         };
-                        options.Show(window);
+                        options.ShowOwned(window);
                         options.Size = options.MinimumSize;
                         await Task.Delay(80);
                         var optionControls = Descendants(options).ToList();
@@ -155,7 +155,7 @@ internal static class LayoutAudit
                             StartPosition = FormStartPosition.Manual,
                             Location = new Point(-20000, -20000)
                         };
-                        editor.Show(window);
+                        editor.ShowOwned(window);
                         editor.Size = editor.MinimumSize;
                         await Task.Delay(80);
                         Capture(editor, $"{theme.ToLowerInvariant()}-view-{font}", output, frames);
@@ -169,7 +169,7 @@ internal static class LayoutAudit
                             Location = new Point(-20000, -20000)
                         };
                         UiTheme.Apply(connection, theme);
-                        connection.Show(window);
+                        connection.ShowOwned(window);
                         var provider = Descendants(connection).OfType<ComboBox>().Single();
                         for (var index = 0; index < provider.Items.Count; ++index)
                         {
@@ -200,7 +200,7 @@ internal static class LayoutAudit
                             Location = new Point(-20000, -20000)
                         };
                         UiTheme.Apply(launcher, theme);
-                        launcher.Show(window);
+                        launcher.ShowOwned(window);
                         await Task.Delay(80);
                         var launcherControls = Descendants(launcher).ToList();
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-live", output, frames);
@@ -227,7 +227,7 @@ internal static class LayoutAudit
                             Location = new Point(-20000, -20000)
                         };
                         UiTheme.Apply(filters, theme);
-                        filters.Show(window);
+                        filters.ShowOwned(window);
                         await Task.Delay(80);
                         Capture(filters, $"{theme.ToLowerInvariant()}-filters-{font}", output, frames);
                         filters.Close();
@@ -248,7 +248,7 @@ internal static class LayoutAudit
                     StartPosition = FormStartPosition.Manual,
                     Location = new Point(-20000, -20000)
                 };
-                disconnected.Show(window);
+                disconnected.ShowOwned(window);
                 disconnected.ClientSize = new Size(1000, 650);
                 await Task.Delay(80);
                 var disconnectedControls = Descendants(disconnected).ToList();
@@ -305,6 +305,8 @@ internal static class LayoutAudit
         };
         automation.Start();
         Descendants(window).OfType<Button>().Single(control => control.Text == "&Options…").PerformClick();
+        Require(UiTheme.Dark == (theme == "Dark" && !SystemInformation.HighContrast),
+            "The options dialog did not apply the requested theme.");
     }
 
     private static void Capture(Form form, string name, string output, List<Frame> frames)

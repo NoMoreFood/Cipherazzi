@@ -138,7 +138,7 @@ internal static class Adversarial
         using var window = Window(source);
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         window.FormClosed += (_, _) => closed.TrySetResult();
-        window.Show(runner);
+        window.ShowOwned(runner);
         Descendants(window).OfType<TabControl>().Single(tabControl =>
             tabControl.AccessibleName == "Workspace Views").SelectedIndex = tab;
         await Task.Delay(150);
@@ -163,7 +163,7 @@ internal static class Adversarial
     private static async Task<object> RapidNavigationAsync(Form runner, DatabaseSource source)
     {
         using var window = Window(source);
-        window.Show(runner);
+        window.ShowOwned(runner);
         var controls = Descendants(window).ToList();
         var tabs = controls.OfType<TabControl>().Single(tabControl => tabControl.AccessibleName == "Workspace Views");
         var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
@@ -243,7 +243,7 @@ internal static class Adversarial
                 try
                 {
                     // A missing parent must reach the normal database error state during startup and reconnect.
-                    window.Show(runner);
+                    window.ShowOwned(runner);
                     if (!initial)
                     {
                         await Until(() => grid.RowCount > 0);
@@ -350,7 +350,7 @@ internal static class Adversarial
             var pages = typeof(MainForm).GetField("pages", flags)!;
             int Page() => ((PageNavigator<PageCursor>)pages.GetValue(window)!).Page;
             var loading = typeof(MainForm).GetField("loading", flags)!;
-            window.Show(runner);
+            window.ShowOwned(runner);
             try
             {
                 var grid = Descendants(window).OfType<DataGridView>()
@@ -410,7 +410,7 @@ internal static class Adversarial
             command.ExecuteNonQuery();
         }
         using var window = Window(source);
-        window.Show(runner);
+        window.ShowOwned(runner);
         var grid = Descendants(window).OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
         var refresh = Descendants(window).OfType<Button>().Single(control => control.Text == "&Refresh");
         await Until(() => grid.RowCount > 0 && refresh.Enabled);

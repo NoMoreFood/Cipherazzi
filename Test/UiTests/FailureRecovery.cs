@@ -39,7 +39,7 @@ internal static class FailureRecovery
                 await Task.Delay(20);
             }
         }
-        window.Show(runner);
+        window.ShowOwned(runner);
         try
         {
             // Refreshing capture health must not hide a rejected configuration or its fallback settings.
@@ -613,7 +613,7 @@ internal static class FailureRecovery
             Location = new Point(-20000, -20000),
             ClientSize = new Size(1440, 900)
         };
-        host.Show(runner);
+        host.ShowOwned(runner);
         return host;
     }
 
