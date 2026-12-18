@@ -74,7 +74,7 @@ internal static class Program
                     source_service_name='Fixture Client Δ',destination_service_name='Fixture Server Ω',
                     destination_process='svchost.exe',destination_path='C:\Windows\System32\svchost.exe',
                     group_name='X25519MLKEM768',key_exchange='X25519MLKEM768',tls_name='TLS 1.3',tls_version=772,
-                    cipher_name='TLS_AES_256_GCM_SHA384'
+                    cipher_name='TLS_AES_256_GCM_SHA384',selected_alpn=''
                 WHERE id=(SELECT id FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 10);
                 UPDATE connections SET source_pid=412,source_process='',source_path='',
                     source_account='SYSTEM',source_account_domain='NT AUTHORITY',source_account_sid='S-1-5-18',
@@ -205,6 +205,22 @@ internal static class Program
                     grid.CurrentRow.Cells["GroupComponents"].Value?.ToString() == "X25519, ML-KEM-768" &&
                     grid.CurrentRow.Cells["NegotiationStages"].Value?.ToString() == "4",
                     "PQC classification and stage columns were not populated.");
+
+                // Distinguish incomplete, unrecognized, absent, encrypted and irrelevant evidence in both views.
+                foreach (var (column, expected) in new[]
+                {
+                    ("Ticket", "Not Observed"), ("AlertLevel", "Unknown"), ("EmsOffered", "Not Present"),
+                    ("SelectedAlpn", "Hidden (Encrypted)"), ("Ems", "Not Applicable")
+                })
+                {
+                    var field = ColumnDefinitions.All.Single(item => item.Name == column);
+                    var property = identityProperties[(field.Category, field.Caption)];
+                    Require(grid.CurrentRow.Cells[column].Value?.ToString() == expected &&
+                        property.GetValue(details.Grid.SelectedObject)?.ToString() == expected,
+                        $"The grid and inspector did not both show {expected} for {column}.");
+                }
+                Require(grid.CurrentRow.Cells["SshVisibility"].Value?.ToString() == "Not Applicable",
+                    "An SSH-only field was shown as missing on a QUIC connection.");
                 Require(grid.CurrentRow.Cells["Transport"].Value?.ToString() == "QUIC" &&
                     grid.CurrentRow.Cells["Confirmation"].Value?.ToString() == "Endpoint confirmed completion" &&
                     identityProperties[("Endpoint Evidence 1", "Peer Handshake Signature")]
@@ -212,6 +228,9 @@ internal static class Program
                     identityProperties[("Endpoint Evidence 1", "Local Handshake Signature")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "mldsa65",
                     "QUIC transport or endpoint authentication evidence was not displayed.");
+                Require(identityProperties[("Negotiation 01 · ClientHello", "Certificate Signature IDs")]
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == "Not Present",
+                    "A captured empty list was treated as missing evidence.");
                 Require(identityProperties[("Negotiation 01 · ClientHello", "Key Shares")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "0x001D (32 bytes)" &&
                     identityProperties[("Negotiation 03 · ClientHello", "Key Shares")]
@@ -523,6 +542,7 @@ internal static class Program
     private const string PqcFixture = """
         {
           "transport":"QUIC","quic_version":1798521807,"quic_original_dcid":"1234567812345678",
+          "ems_offered":0,"session_ticket_offered":null,"alert_level":99,
           "handshake_confirmation":"Endpoint confirmed completion",
           "endpoint_confirmations":[{"event_id":"ui-endpoint","provider":"UI endpoint adapter",
             "timestamp_us":1790956000040000,"pid":1234,"process_started_us":1790955000000000,

@@ -155,7 +155,7 @@ public static class Insights
             while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
-                result.Add(new(reader.GetString(0), Convert.ToInt64(reader[1]),
+                result.Add(new(EvidenceLabels.Format(reader.GetString(0)), Convert.ToInt64(reader[1]),
                     HelloLatencyMs(reader, 2), HelloLatencyMs(reader, 3)));
             }
             return result;

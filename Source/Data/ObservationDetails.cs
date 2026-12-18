@@ -5,6 +5,28 @@ namespace Cipherazzi.Data;
 
 public sealed record ObservationProperty(string Category, string Name, string Value, string Evidence = "");
 
+public static class EvidenceLabels
+{
+    public const string NotObserved = "Not Observed";
+    public const string Unknown = "Unknown";
+    public const string NotPresent = "Not Present";
+    public const string Hidden = "Hidden (Encrypted)";
+    public const string NotApplicable = "Not Applicable";
+
+    // Translate recorded evidence states at the presentation boundary without changing the journal.
+    public static string Format(string? value) => value switch
+    {
+        null or "" or "Not observed" or "Not recorded" or "Not reported" => NotObserved,
+        "Not present" => NotPresent,
+        "Not applicable" => NotApplicable,
+        "Encrypted; unknown" => Hidden,
+        _ => value
+    };
+
+    public static bool CanSearch(string label) =>
+        label is not ("" or NotObserved or NotPresent or NotApplicable or Hidden);
+}
+
 public sealed record FindingPolicy(int MinimumTls = CryptoPolicy.Tls12Version, int MinimumDhBits = 2048,
     bool WarnMissingEms = true);
 
@@ -90,7 +112,7 @@ public static class ObservationDetails
                 {
                     ["Computer"] = text("computer_name"), ["Time"] = row.Time, ["Process"] = row.Process,
                     ["Source"] = row.Source, ["Destination"] = row.Destination, ["State"] = row.State,
-                    ["Peer"] = row.Sni is "" or "—" ? row.Destination : row.Sni, ["Sni"] = row.Sni,
+                    ["Peer"] = row.Sni.Length == 0 ? row.Destination : row.Sni, ["Sni"] = row.Sni,
                     ["Tls"] = row.Tls, ["Cipher"] = row.Cipher, ["Evidence"] = Unavailable,
                     ["Findings"] = Unavailable, ["Run"] = text("run_id"), ["Flow"] = text("flow_id")
                 },
@@ -128,7 +150,7 @@ public static class ObservationDetails
             ["Time"] = row.Time,
             ["Source"] = row.Source,
             ["Destination"] = row.Destination,
-            ["Peer"] = row.Sni is "" or "—" ?
+            ["Peer"] = row.Sni.Length == 0 ?
                 protocol == "HTTP" && Json("http_host").Length > 0 ? Json("http_host") : row.Destination : row.Sni,
             ["Tls"] = row.Tls,
             ["Cipher"] = row.Cipher,
@@ -143,19 +165,23 @@ public static class ObservationDetails
             ["Hash"] = text("hash_name"),
             ["Authentication"] = text("authentication"),
             ["Psk"] = text("psk_mode"),
-            ["Ems"] = tls13 ? "Not applicable" : Flag(Json("ems_selected")),
+            ["Ems"] = tls13 ? EvidenceLabels.NotApplicable : Flag(Json("ems_selected")),
             ["Compression"] = Json("compression_method") == "0" ? "None" : Json("compression_method"),
             ["Certificate"] = text("certificate_sha256"),
             ["OfferedCiphers"] = text("offered_ciphers"),
             ["OfferedVersions"] = text("offered_versions"),
             ["OfferedAlpn"] = text("offered_alpn"),
-            ["SelectedAlpn"] = tls13 ? "Encrypted" : text("selected_alpn"),
-            ["Ech"] = text("ech_offered") == "1" ? "Outer hello; ECH offered / possibly GREASE" : "Not observed",
+            ["SelectedAlpn"] = text("selected_alpn"),
+            ["Ech"] = text("ech_offered") == "1" ? "Outer hello; ECH offered / possibly GREASE" :
+                EvidenceLabels.NotObserved,
             ["Confirmation"] = Json("handshake_confirmation"),
             ["DhBits"] = Json("dh_parameter_bits"),
-            ["Retry"] = text("retry_seen") == "1" ? "Observed" : "Not observed",
+            ["Retry"] = text("retry_seen") == "1" ? "Observed" : EvidenceLabels.NotObserved,
             ["Alert"] = text("alert"),
-            ["AlertLevel"] = Json("alert_level") switch { "1" => "Warning", "2" => "Fatal", _ => "" },
+            ["AlertLevel"] = Json("alert_level") switch
+            {
+                "1" => "Warning", "2" => "Fatal", "" => "", _ => EvidenceLabels.Unknown
+            },
             ["Ended"] = At(text("ended_us")),
             ["Termination"] = text("close_reason"),
             ["SourcePid"] = text("source_pid"),
@@ -317,9 +343,9 @@ public static class ObservationDetails
             ["QuicVisibility"] = Json("quic_visibility"),
             ["QuicPathEvidence"] = Json("quic_path_evidence"),
             ["QuicPathsDropped"] = Json("quic_paths_dropped"),
-            ["DtlsCookie"] = Json("dtls_cookie_exchange") == "True" ? "Observed" : "Not observed",
+            ["DtlsCookie"] = Json("dtls_cookie_exchange") == "True" ? "Observed" : EvidenceLabels.NotObserved,
             ["DtlsVisibility"] = Json("dtls_visibility"),
-            ["QuicRetry"] = Json("quic_retry") == "True" ? "Observed" : "Not observed",
+            ["QuicRetry"] = Json("quic_retry") == "True" ? "Observed" : EvidenceLabels.NotObserved,
             ["EndpointProvider"] = EndpointValues("provider"),
             ["EndpointSignature"] = EndpointValues("handshake_signature"),
             ["EndpointRawAlgorithm"] = EndpointValues("algorithm"),
@@ -334,7 +360,7 @@ public static class ObservationDetails
                 {
                     "1" => "Reported verified",
                     "0" => "Reported unverified",
-                    _ => "Not reported"
+                    _ => EvidenceLabels.NotObserved
                 }).Distinct()),
             ["GroupStatus"] = Json("group_standardization"),
             ["GroupComponents"] = Json("group_components"),
@@ -347,21 +373,21 @@ public static class ObservationDetails
             {
                 "True" => "Yes",
                 "False" => "No",
-                _ => "Not recorded"
+                _ => EvidenceLabels.NotObserved
             },
             ["Mode"] = Json("encryption_mode"),
             ["RecordMac"] = Json("record_mac"),
             ["PrfHash"] = Json("prf_hash"),
             ["HkdfHash"] = Json("hkdf_hash"),
-            ["Signature"] = tls13 ? "Encrypted" : Json("handshake_signature"),
-            ["ClientSignature"] = tls13 ? "Encrypted" : Json("client_handshake_signature"),
+            ["Signature"] = Json("handshake_signature"),
+            ["ClientSignature"] = Json("client_handshake_signature"),
             ["PskIndex"] = Json("selected_psk_index"),
             ["PskOffers"] = Json("psk_offers"),
             ["PskModes"] = Json("offered_psk_modes"),
             ["EarlyData"] = Flag(Json("early_data_offered")),
             ["EarlyAccepted"] = Json("early_data_accepted"),
             ["EmsOffered"] = Flag(Json("ems_offered")),
-            ["Renegotiation"] = tls13 ? "Not applicable" :
+            ["Renegotiation"] = tls13 ? EvidenceLabels.NotApplicable :
                 Flag(Json("secure_renegotiation")),
             ["Ticket"] = Flag(Json("session_ticket_offered")),
             ["Downgrade"] = Json("downgrade_marker"),
@@ -389,7 +415,7 @@ public static class ObservationDetails
         value.ValueKind == JsonValueKind.Array ? value.EnumerateArray().ToArray() : [];
 
     private static string Flag(string value) =>
-        value switch { "1" => "Observed", "0" => "Not present", _ => "Not observed" };
+        value switch { "1" => "Observed", "0" => EvidenceLabels.NotPresent, _ => EvidenceLabels.NotObserved };
 
     private static string Value(JsonElement element, string name) =>
         Value(element.TryGetProperty(name, out var value) ? value : default);
@@ -403,7 +429,7 @@ public static class ObservationDetails
     }
 
     private static string At(string value) => !long.TryParse(value, out var timestamp) || timestamp == 0 ?
-        "Not observed" : timestamp is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ?
+        EvidenceLabels.NotObserved : timestamp is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ?
         "Invalid timestamp" : DatabaseSource.FromUnixMicroseconds(timestamp).ToLocalTime()
             .ToString("yyyy-MM-dd HH:mm:ss.fff zzz");
 
@@ -422,28 +448,11 @@ public static class ObservationDetails
                 properties.Add(new(category, Insights.Label(field.Name), field.Value.ToString(), evidence));
         }
 
+        var protocol = values.GetValueOrDefault("Protocol", "TLS");
         foreach (var definition in ColumnDefinitions.All)
         {
-            var protocol = values.GetValueOrDefault("Protocol", "TLS");
-            if (protocol is not "TLS" and not "DTLS" && definition.Category is "QUIC" or "PQC Evidence" or
-                "Client Offers" or "Session Behavior" or "Extensions" or "Certificates" or "Endpoint Authentication")
+            if (!definition.AppliesTo(values))
                 continue;
-            if (protocol is not "TLS" and not "DTLS" && definition.Name is "ClientHello" or "ServerHello" or
-                "HelloLatency" or "Retry" or "RetryTime" or "RetryGroup" or "Alert" or "AlertLevel" or "AlertSide" or
-                "AlertTime" or "Signature" or
-                "ClientSignature" or "ClientAuth" or "Compression" or "Visibility" or "PrfHash" or "HkdfHash" or
-                "Ech" or "SelectedAlpn" or "Hash")
-                continue;
-            if (protocol != "Unknown" && definition.Category == "Raw Classification" ||
-                protocol != "DTLS" && definition.Category == "DTLS" ||
-                values.GetValueOrDefault("Transport") != "QUIC" && definition.Category == "QUIC" ||
-                protocol != "SSH" && definition.Category == "SSH" ||
-                protocol != "Unknown" && definition.Category == "Raw Endpoint")
-                continue;
-            if (protocol == "HTTP" && (definition.Name == "Sni" || definition.Category == "Authentication" ||
-                definition.Category == "Server Selection" && definition.Name != "Encryption"))
-                continue;
-            var value = values.GetValueOrDefault(definition.Name, "");
             var category = protocol == "HTTP" && definition.Name == "Encryption" ? "HTTP" :
                 protocol == "SSH" && definition.Category == "Server Selection" ?
                 "SSH Negotiation" : definition.Category;
@@ -454,7 +463,7 @@ public static class ObservationDetails
                     "Authentication" => "Host-Key Algorithm",
                     _ => definition.Caption
                 } : definition.Caption;
-            properties.Add(new(category, caption, value.Length == 0 ? "Not observed" : value,
+            properties.Add(new(category, caption, definition.Display(values),
                 protocol == "SSH" && definition.Name == "KeyExchange" ? Value(crypto, "ssh_selection_evidence") :
                     definition.Description));
         }
@@ -498,7 +507,7 @@ public static class ObservationDetails
             if (crypto.TryGetProperty("ssh_selection", out var selection))
                 foreach (var field in selection.EnumerateObject())
                     properties.Add(new("SSH Negotiation", Insights.Label(field.Name),
-                        field.Value.ToString() is { Length: > 0 } selected ? selected : "Not observed",
+                        EvidenceLabels.Format(field.Value.ToString()),
                         Value(crypto, "ssh_selection_evidence")));
             foreach (var field in new[] { "ssh_host_key_type", "ssh_host_key_sha256", "ssh_host_key_bits",
                 "ssh_exchange_signature", "ssh_host_key_trust" })
@@ -513,7 +522,7 @@ public static class ObservationDetails
                     var value = field.Value.ToString();
                     if (field.Value.ValueKind == JsonValueKind.Array)
                         value = field.Value.GetArrayLength() == 0 ?
-                            field.Name == "principals" ? "Any principal" : "None" :
+                            field.Name == "principals" ? "Any principal" : EvidenceLabels.NotPresent :
                             string.Join(", ", field.Value.EnumerateArray().Select(item => item.ToString()));
                     if (field.Name is "valid_after" or "valid_before" &&
                         field.Value.ValueKind == JsonValueKind.Number &&
@@ -767,7 +776,9 @@ public static class ObservationDetails
             {
                 if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array)
                     return "";
-                return value.GetArrayLength() == 0 ? "None" : string.Join(", ", value.EnumerateArray()
+                if (value.GetArrayLength() == 0)
+                    return EvidenceLabels.NotPresent;
+                return string.Join(", ", value.EnumerateArray()
                     .Select(item => item.GetUInt32() is var id && id > 0xffff ? $"0x{id:X6}" : $"0x{id:X4}"));
             }
             foreach (var stage in stages.EnumerateArray())
@@ -776,7 +787,7 @@ public static class ObservationDetails
                 var ordinal = Value(stage, "ordinal").PadLeft(2, '0');
                 var category = $"Negotiation {ordinal} · {type}";
                 void Add(string name, string value, string evidence = "") => properties.Add(new(category, name,
-                    value.Length == 0 ? "Not observed" : value, evidence));
+                    EvidenceLabels.Format(value), evidence));
                 Add("Observed", At(Value(stage, "timestamp_us")), "Time the complete handshake message was observed.");
                 Add("Handshake Bytes", Value(stage, "handshake_bytes"),
                     values.GetValueOrDefault("Protocol") == "DTLS" ?
@@ -788,8 +799,10 @@ public static class ObservationDetails
                 {
                     Add("SNI", Value(stage, "sni"));
                     Add("ECH Indication", Value(stage, "ech_offered") is "True" or "1" ?
-                        "Outer hello; ECH offered / possibly GREASE" : "Not observed");
-                    Add("ALPN Offers", Value(stage, "alpn"));
+                        "Outer hello; ECH offered / possibly GREASE" : EvidenceLabels.NotObserved);
+                    Add("ALPN Offers", stage.TryGetProperty("alpn", out var alpn) &&
+                        alpn.ValueKind == JsonValueKind.Array && alpn.GetArrayLength() == 0 ?
+                        EvidenceLabels.NotPresent : Value(stage, "alpn"));
                     Add("Supported Version IDs", Ids(stage, "offered_version_ids"));
                     Add("Cipher Suite IDs", Ids(stage, "cipher_ids"));
                     Add("Supported Group IDs", Ids(stage, "group_ids"));
@@ -804,7 +817,7 @@ public static class ObservationDetails
                         Id(stage, "selected_group_id"));
                 }
                 if (stage.TryGetProperty("key_shares", out var shares) && shares.ValueKind == JsonValueKind.Array)
-                    Add("Key Shares", shares.GetArrayLength() == 0 ? "None" :
+                    Add("Key Shares", shares.GetArrayLength() == 0 ? EvidenceLabels.NotPresent :
                         string.Join(", ", shares.EnumerateArray().Select(share =>
                         $"{Id(share, "group_id")} ({Value(share, "bytes")} bytes)")),
                         "Group IDs and encoded key-exchange lengths in wire order; key material is not retained.");
@@ -846,7 +859,7 @@ public static class ObservationDetails
             {
                 "1" => "Endpoint reported verified",
                 "0" => "Endpoint reported unverified",
-                _ => "Not reported"
+                _ => EvidenceLabels.NotObserved
             }, "Collector does not independently validate the endpoint's trust policy."));
         }
         return properties;
@@ -868,7 +881,7 @@ public static class ObservationDetails
         if (int.TryParse(values.GetValueOrDefault("DhBits"), out var bits) && bits < policy.MinimumDhBits)
             yield return "DH parameter size below configured minimum";
         if (tls == CryptoPolicy.Tls12Version && policy.WarnMissingEms &&
-            values.GetValueOrDefault("Ems") == "Not present")
+            values.GetValueOrDefault("Ems") == EvidenceLabels.NotPresent)
             yield return "Extended master secret not selected";
         if (values.GetValueOrDefault("Compression") is { Length: > 0 } compression && compression != "None")
             yield return "TLS compression selected";
@@ -917,7 +930,58 @@ public static class ObservationDetails
 }
 
 public sealed record ColumnDefinition(string Name, string Caption, string Category, int Width,
-    bool Visible = false, string Description = "");
+    bool Visible = false, string Description = "")
+{
+    // The inspector omits unrelated properties. A fixed grid column still needs an explicit state.
+    internal bool AppliesTo(Dictionary<string, string> values)
+    {
+        var protocol = values.GetValueOrDefault("Protocol", "TLS");
+        if (protocol is not ("TLS" or "DTLS") &&
+            (Category is "QUIC" or "PQC Evidence" or "Client Offers" or "Session Behavior" or "Extensions" or
+                "Certificates" or "Endpoint Authentication" ||
+             Name is "ClientHello" or "ServerHello" or "HelloLatency" or "Retry" or "RetryTime" or "RetryGroup" or
+                "Alert" or "AlertLevel" or "AlertSide" or "AlertTime" or "Signature" or "ClientSignature" or
+                "ClientAuth" or "Compression" or "Visibility" or "PrfHash" or "HkdfHash" or "Ech" or
+                "SelectedAlpn" or "Hash"))
+            return false;
+        if (protocol == "HTTP" && (Name == "Sni" || Category == "Authentication" ||
+            Category == "Server Selection" && Name != "Encryption"))
+            return false;
+        if (Name is "ClientServiceName" or "ServerServiceName")
+        {
+            var process = Name == "ClientServiceName" ? "ClientProcess" : "ServerProcess";
+            return values.GetValueOrDefault(Name, "").Length > 0 ||
+                string.Equals(values.GetValueOrDefault(process), "svchost.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        return Category switch
+        {
+            "Raw Classification" or "Raw Endpoint" => protocol == "Unknown",
+            "DTLS" => protocol == "DTLS",
+            "QUIC" => values.GetValueOrDefault("Transport") == "QUIC",
+            "SSH" => protocol == "SSH",
+            _ => true
+        };
+    }
+
+    internal string Display(Dictionary<string, string> values)
+    {
+        var value = values.GetValueOrDefault(Name, "");
+        if (Name == "Findings" && value.Length == 0)
+            return EvidenceLabels.NotPresent;
+        if (Name == "Process" && value == "Unattributed")
+            return EvidenceLabels.NotObserved;
+        if (Name == "ServerProcess" && value.Length == 0 && values.GetValueOrDefault("DestinationPid", "").Length > 0)
+            return EvidenceLabels.Unknown;
+        if (values.GetValueOrDefault("Tls") is "TLS 1.3" or "DTLS 1.3")
+        {
+            if (Name == "CertificateVisibility" && value is "Encrypted in TLS 1.3" or "Encrypted in DTLS 1.3")
+                return EvidenceLabels.Hidden;
+            if (value.Length == 0 && Name is "SelectedAlpn" or "Signature" or "ClientSignature" or "Certificate")
+                return EvidenceLabels.Hidden;
+        }
+        return EvidenceLabels.Format(value);
+    }
+}
 
 public static class ColumnDefinitions
 {
@@ -1063,4 +1127,6 @@ public static class ColumnDefinitions
         new("Run", "Capture Session", "Evidence", 260),
         new("Flow", "Flow ID", "Evidence", 100)
     ];
+
+    internal static readonly Dictionary<string, ColumnDefinition> ByName = All.ToDictionary(column => column.Name);
 }

@@ -236,7 +236,7 @@ internal sealed partial class MainForm : Form
             if (e.RowIndex < 0 || e.RowIndex >= rows.Count)
                 return;
             var row = rows[e.RowIndex];
-            e.Value = row.Value(grid.Columns[e.ColumnIndex].Name);
+            e.Value = row.Display(grid.Columns[e.ColumnIndex].Name);
         };
         grid.BackgroundColor = Color.White;
         grid.GridColor = Color.FromArgb(230, 234, 240);

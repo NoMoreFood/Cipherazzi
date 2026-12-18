@@ -108,7 +108,7 @@ internal static class AdversarialData
                 0, dimension, 20, CancellationToken.None);
             if (snapshot.Total != 2 || snapshot.Breakdown.Count != 2 ||
                 !snapshot.Breakdown.Any(row => row.Name == observed && row.Count == 1) ||
-                !snapshot.Breakdown.Any(row => row.Name == "Not observed" && row.Count == 1))
+                !snapshot.Breakdown.Any(row => row.Name == "Not Observed" && row.Count == 1))
                 throw new InvalidOperationException("Damaged metadata changed the analytics denominator or evidence.");
         }
         var page = Database.Read(source, new Query("", "", false, PageCursor.Newest), default);

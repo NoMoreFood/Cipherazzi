@@ -24,6 +24,14 @@ public sealed record ConnectionRow(
     public (string Run, string Flow) Identity => (Value("Run"), Value("Flow"));
     public string Value(string name) => ExpandedValues is { IsValueCreated: false } &&
         summary.TryGetValue(name, out var common) ? common : Values.GetValueOrDefault(name, "");
+
+    // Keep optional columns lazy during live grid refreshes.
+    public string Display(string name)
+    {
+        var column = ColumnDefinitions.ByName[name];
+        var values = ExpandedValues is { IsValueCreated: false } && summary.ContainsKey(name) ? summary : Values;
+        return column.AppliesTo(values) ? column.Display(values) : EvidenceLabels.NotApplicable;
+    }
 }
 
 public sealed record PageCursor(long Time, long Id)
@@ -272,7 +280,7 @@ public static class Database
                 };
                 var row = new ConnectionRow(id, firstUs, time.ToString("HH:mm:ss.fff"),
                     Address("source"), Address("destination"), Display(tls), Display(Text("cipher_name")),
-                    sni.Length == 0 ? "—" : sni + (ech ? " [ECH]" : ""),
+                    sni.Length == 0 ? "" : sni + (ech ? " [ECH]" : ""),
                     process.Length == 0 ? "Unattributed" : process, state);
                 rows.Add(ObservationDetails.Enrich(row, Text, findings, fields));
             }
@@ -361,5 +369,5 @@ public static class Database
         return new(health, diagnostics);
     }
 
-    private static string Display(string value) => value.Length == 0 ? "Not observed" : value;
+    private static string Display(string value) => value.Length == 0 ? EvidenceLabels.NotObserved : value;
 }

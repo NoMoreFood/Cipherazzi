@@ -48,7 +48,7 @@ internal sealed class PropertyInspector : UserControl
         public override Type PropertyType => typeof(string);
         public override bool IsReadOnly => true;
         public override bool CanResetValue(object component) => false;
-        public override object GetValue(object? component) => item.Value;
+        public override object GetValue(object? component) => EvidenceLabels.Format(item.Value);
         public override void ResetValue(object component) { }
         public override void SetValue(object? component, object? value) { }
         public override bool ShouldSerializeValue(object component) => false;
@@ -181,19 +181,21 @@ internal sealed class PropertyInspector : UserControl
         // Summarize the current observation, which may refresh while certificate metadata loads.
         var protocol = row.Value("Protocol");
         var http = protocol == "HTTP";
-        var title = row.Value("Peer") + " · " + (http ? "HTTP — Unencrypted" : row.Tls);
-        var findings = row.Value("Findings");
-        var authentication = row.Value("EndpointSignature");
-        if (authentication is "" or "Not observed")
-            authentication = row.Value(protocol == "SSH" ? "Authentication" : "Signature");
-        if (authentication is "" or "Encrypted")
-            authentication = "Not observed";
-        string Evidence(string name) => row.Value(name) is { Length: > 0 } value ? value : "Not observed";
-        var cipher = row.Value("Cipher") is "" or "Not observed" or "—" ? Evidence("Encryption") : row.Value("Cipher");
-        var summary = "Protocol / Algorithm Findings: " + (findings.Length == 0 ? "None" : findings) +
-            (http ? $"\nHTTP Protection: {Evidence("Encryption")}\n{Evidence("Confirmation")}" :
-                $"\nCipher: {cipher} · Keys: {Evidence("Group")} ({Evidence("GroupClass")})" +
-                $"\nHandshake Auth: {authentication} · Endpoint: {Evidence("Confirmation")}");
+        var title = row.Display("Peer") + " · " + (http ? "HTTP — Unencrypted" : row.Display("Tls"));
+        var authentication = row.Display("EndpointSignature");
+        if (authentication is EvidenceLabels.NotObserved or EvidenceLabels.NotApplicable)
+            authentication = row.Display(protocol == "SSH" ? "Authentication" : "Signature");
+        var cipher = row.Display("Cipher");
+        if (cipher == EvidenceLabels.NotObserved)
+            cipher = row.Display("Encryption");
+        var keys = row.Display("Group");
+        var classification = row.Display("GroupClass");
+        if (keys != classification)
+            keys += $" ({classification})";
+        var summary = "Protocol / Algorithm Findings: " + row.Display("Findings") +
+            (http ? $"\nHTTP Protection: {row.Display("Encryption")}\n{row.Display("Confirmation")}" :
+                $"\nCipher: {cipher} · Keys: {keys}" +
+                $"\nHandshake Auth: {authentication} · Endpoint: {row.Display("Confirmation")}");
         if (protocol == "Unknown")
             title += " · " + row.State;
         Show(row.Id.ToString(), title, [.. row.Properties, .. certificateProperties], certificates, summary);

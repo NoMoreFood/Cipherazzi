@@ -61,6 +61,14 @@ internal sealed class ResultGrid : DataGridView
         if (!sizeToFont)
             return;
 
+        // Format gaps without replacing the values used for sorting and selection.
+        grid.DefaultCellStyle.NullValue = EvidenceLabels.NotObserved;
+        grid.CellFormatting += (_, e) =>
+        {
+            if (e.Value is "")
+                e.Value = EvidenceLabels.NotObserved;
+        };
+
         // Keep compact rows readable when Windows text size or monitor DPI changes.
         void SizeHeader(DataGridViewColumn column, float spacing) =>
             column.MinimumWidth = TextRenderer.MeasureText(column.HeaderText, grid.Font).Width +

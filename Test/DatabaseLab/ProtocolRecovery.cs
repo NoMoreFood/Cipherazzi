@@ -271,8 +271,8 @@ internal static class ProtocolRecovery
                 .Single(row => row.Sni == "timestamp-damaged.test");
             timestampPassed = row.Value("ClientHello") == "Invalid timestamp" &&
                 row.Value("ServerHello") == "Invalid timestamp" && row.Value("Ended") == "Invalid timestamp" &&
-                row.Value("RetryTime") is not ("Invalid timestamp" or "Not observed") &&
-                row.Value("AlertTime") == "Not observed" &&
+                row.Value("RetryTime") is not ("Invalid timestamp" or "Not Observed") &&
+                row.Value("AlertTime") == "Not Observed" &&
                 row.Properties.Any(property => property.Category == "QUIC Path 01" &&
                     property.Name == "First Observed" && property.Value == "Invalid timestamp") &&
                 row.Properties.Any(property => property.Category == "Negotiation 01 · ClientHello" &&

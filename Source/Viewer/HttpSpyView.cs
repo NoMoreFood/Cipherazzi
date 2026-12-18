@@ -560,13 +560,16 @@ internal sealed class HttpSpyView : InvestigationView
         rows = snapshot.Rows;
         grid.Rows.Clear();
         foreach (var row in rows)
+        {
+            var missing = row.State == "encrypted" ? EvidenceLabels.Hidden : EvidenceLabels.NotObserved;
             grid.Rows.Add(JournalTime(row.StartedUs), row.Process,
                 row.State == "encrypted" ? "TLS" : row.Method,
-                row.Status?.ToString(CultureInfo.CurrentCulture) ?? "",
+                row.Status?.ToString(CultureInfo.CurrentCulture) ?? missing,
                 row.Host.Length > 0 ? row.Host : row.Server,
-                row.State == "encrypted" ? "Not decoded: " + row.Note : row.Target, row.ContentType,
-                row.Status is null ? "" : FormatSize(row.ResponseBytes),
-                row.State is "pending" or "encrypted" ? "" :
+                row.State == "encrypted" ? "Not decoded: " + row.Note : row.Target,
+                row.ContentType.Length > 0 ? row.ContentType : missing,
+                row.Status is null ? missing : FormatSize(row.ResponseBytes),
+                row.State is "pending" or "encrypted" ? missing :
                     row.DurationMs.ToString("N1", CultureInfo.CurrentCulture),
                 row.Version.Length > 0 ? row.Version + " · " + row.Transport : row.Transport,
                 row.State switch
@@ -574,9 +577,10 @@ internal sealed class HttpSpyView : InvestigationView
                     "complete" => "Complete",
                     "pending" => "No response",
                     "partial" => "Partial",
-                    "encrypted" => "Encrypted",
+                    "encrypted" => EvidenceLabels.Hidden,
                     _ => row.State
                 });
+        }
         grid.RestorePosition(position);
         pages.UpdateButtons(previous, next, snapshot.HasMore);
         var summary = snapshot.Summary;

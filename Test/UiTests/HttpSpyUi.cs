@@ -173,7 +173,10 @@ internal static class HttpSpyUi
                 checks.Add("Message finding selects matching text without changing search filters");
 
                 // A connection that could not be decoded says why.
-                var encrypted = Find(row => Cell(row, "State") == "Encrypted");
+                var encrypted = Find(row => Cell(row, "State") == "Hidden (Encrypted)");
+                Require(Cell(encrypted, "Status") == "Hidden (Encrypted)" &&
+                    Cell(encrypted, "Type") == "Hidden (Encrypted)",
+                    "Encrypted response fields lost their visibility.");
                 grid.CurrentCell = encrypted.Cells["Method"];
                 await Until(() => request.Text.Contains("was not decoded"));
                 Require(request.Text.Contains("No TLS secrets"),
@@ -237,7 +240,8 @@ internal static class HttpSpyUi
 
                 // Search narrows the list and HAR export follows it; clearing the search restores every message.
                 var all = grid.RowCount;
-                var undecoded = grid.Rows.Cast<DataGridViewRow>().Count(row => Cell(row, "State") == "Encrypted");
+                var undecoded = grid.Rows.Cast<DataGridViewRow>()
+                    .Count(row => Cell(row, "State") == "Hidden (Encrypted)");
                 var exportButton = controls.OfType<Button>().Single(control => control.Text == "&Export HAR…");
                 Require(exportButton.Visible, "HAR export is not offered beside the HTTP Spy messages.");
                 var har = Path.Combine(output, "messages.har");

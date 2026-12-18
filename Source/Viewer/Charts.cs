@@ -36,12 +36,13 @@ internal sealed class MetricChart : Control
                 return;
             hovered = hit.Detail ?? "";
             tooltip.SetToolTip(this, hovered);
-            Cursor = !TimeSeries && hit.Name is { Length: > 0 } ? Cursors.Hand : Cursors.Default;
+            Cursor = !TimeSeries && hit.Name is { } label && EvidenceLabels.CanSearch(label) ?
+                Cursors.Hand : Cursors.Default;
         };
         MouseClick += (_, e) =>
         {
             var hit = hits.FirstOrDefault(item => item.Bounds.Contains(e.Location));
-            if (!TimeSeries && hit.Name is { Length: > 0 } && hit.Name != "Not observed")
+            if (!TimeSeries && hit.Name is { } label && EvidenceLabels.CanSearch(label))
             {
                 Focus();
                 selectedBar = hits.FindIndex(item => item.Name == hit.Name);
@@ -68,7 +69,7 @@ internal sealed class MetricChart : Control
             case Keys.Home: selectedBar = 0; break;
             case Keys.End: selectedBar = hits.Count - 1; break;
             case Keys.Enter:
-                if (hits[selectedBar].Name is { Length: > 0 } name && name != "Not observed")
+                if (hits[selectedBar].Name is { } name && EvidenceLabels.CanSearch(name))
                     ValueSelected?.Invoke(name);
                 break;
             default: return;

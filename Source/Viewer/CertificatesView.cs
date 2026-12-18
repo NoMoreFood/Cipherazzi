@@ -84,7 +84,7 @@ internal sealed class CertificatesView : JournalView
             Column("Last", "Last Observed", 185)
         })
             uses.Columns.Add(column);
-        uses.Columns["Position"]!.DefaultCellStyle.NullValue = "Not reported";
+        uses.Columns["Position"]!.DefaultCellStyle.NullValue = EvidenceLabels.NotObserved;
         ConfigureColumns(grid);
         ConfigureColumns(uses);
         var split = UiLayout.Split(Orientation.Horizontal, new(1200, 600), 330);

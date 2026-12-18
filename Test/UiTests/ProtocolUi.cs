@@ -268,7 +268,7 @@ internal static class ProtocolUi
                                 Value("SSH Host Certificate", "Key ID") == "cipherazzi-test-host" &&
                                 Value("SSH Host Certificate", "Principals") ==
                                     "service.example.test, alias.example.test" &&
-                                Value("SSH Host Certificate", "Critical Options") == "None" &&
+                                Value("SSH Host Certificate", "Critical Options") == "Not Present" &&
                                 Value("SSH Host Certificate", "Valid Before") == "2030-01-01 00:00:00 UTC" &&
                                 Value("SSH Host Certificate", "Trust") == "Not verified",
                                 "SSH certificate identity, validity, or trust boundaries were not displayed.");
@@ -321,17 +321,17 @@ internal static class ProtocolUi
                             Require(Value("Raw Classification", "Classification") == "Possible encryption" &&
                                 int.Parse(Value("Raw Classification", "Sample Bytes")) is >= 4096 and <= 8192,
                                 "Raw classification lost its uncertainty or sample bounds.");
-                            Require(Value("Server Selection", "Cipher Suite") == "Not observed",
+                            Require(Value("Server Selection", "Cipher Suite") == "Not Observed",
                                 "The viewer presented a cipher guessed from ciphertext.");
                             if (args.Contains("--require-endpoint"))
-                                Require(Value("Raw Endpoint", "Reported Encryption Algorithm") != "Not observed",
+                                Require(Value("Raw Endpoint", "Reported Encryption Algorithm") != "Not Observed",
                                     "A matched public algorithm report was missing from the viewer.");
                         }
                         else
                         {
                             Require(Value("VPN Evidence", "VPN Authentication") == "Unverified",
                                 "The viewer omitted the VPN authentication limit.");
-                            Require(Value("Server Selection", "Cipher Suite") == "Not observed",
+                            Require(Value("Server Selection", "Cipher Suite") == "Not Observed",
                                 "The viewer assigned a TLS cipher to a VPN protocol.");
                             if (protocol == "OpenVPN")
                                 Require(properties.Any(property => property.Category == "OpenVPN Control TLS" &&

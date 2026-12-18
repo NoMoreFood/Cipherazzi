@@ -73,7 +73,8 @@ internal sealed class EndpointView : JournalView
         grid.Rows.Clear();
         foreach (var row in rows)
             grid.Rows.Add(JournalTime(row.TimestampUs), row.Provider, row.Kind, row.Result,
-                row.Pid == "0" ? "Not supplied" : row.Pid, row.Peer, row.Protocol, row.Cipher, row.CertificateId);
+                row.Pid == "0" ? EvidenceLabels.NotObserved : row.Pid, row.Peer, row.Protocol, row.Cipher,
+                row.CertificateId);
         grid.RestorePosition(position);
         pages.UpdateButtons(previous, next, page.HasMore);
         Status.Text = $"{rows.Count:N0} events · page {pages.PageNumber} · " +

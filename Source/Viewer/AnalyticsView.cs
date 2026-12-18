@@ -104,7 +104,8 @@ internal sealed class AnalyticsView : JournalView
             }
             grid.CellDoubleClick += (_, e) =>
             {
-                if (e.RowIndex >= 0 && grid.Rows[e.RowIndex].Cells[0].Value is string value && value != "Not observed")
+                if (e.RowIndex >= 0 && grid.Rows[e.RowIndex].Cells[0].Value is string value &&
+                    EvidenceLabels.CanSearch(value))
                     Filter(value);
             };
             content.Controls.Add(grid);
@@ -187,7 +188,7 @@ internal sealed class AnalyticsView : JournalView
         snapshot = result;
         summary.Text = $"Observations: {result.Total:N0}  ·  TLS Selections: {result.Selected:N0}  ·  " +
             $"Plaintext Alerts: {result.Alerts:N0}  ·  Mean Hello Interval: " +
-            (result.MeanHelloMs is { } mean ? $"{mean:N2} ms" : "Not observed");
+            (result.MeanHelloMs is { } mean ? $"{mean:N2} ms" : EvidenceLabels.NotObserved);
         Status.Text = $"{(read.Range ? "Explicit Dates" : read.Window)} · " +
             $"Top {Settings.TopGroups} values · Refreshed {DateTime.Now:T}";
         timeline.Timeline = result.Timeline;

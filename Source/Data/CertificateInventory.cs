@@ -200,7 +200,7 @@ public static class CertificateInventory
                 COALESCE(NULLIF(c.destination_path,''),NULLIF({ObservationSql.DestinationProcess},''),
                     CASE WHEN {role}='Server' THEN {application} ELSE '' END),
                 {application},COALESCE(NULLIF({Field("assessment.server_name")},''),e.peer,''),
-                'Endpoint','Not reported',-1
+                'Endpoint','{EvidenceLabels.NotObserved}',-1
             FROM {source.Prefix}endpoint_certificates l
                 JOIN (SELECT e.*,{Time("first_us")} AS reported_first_us,
                     {Time("last_us")} AS reported_last_us FROM {source.Prefix}endpoint_events e) e ON e.id=l.event_id
@@ -344,7 +344,7 @@ public static class CertificateInventory
         return value[..length] + "…";
     }
 
-    public static string At(long? time) => time is null ? "Not observed" :
+    public static string At(long? time) => time is null ? EvidenceLabels.NotObserved :
         time is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ? "Invalid timestamp" :
         DatabaseSource.FromUnixMicroseconds(time.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
 }
