@@ -192,6 +192,23 @@ void Engine::quicPath(QuicFlow& flow, const TransportPacket& packet, bool client
     quicBytes_ = quicBytes_ - before + flow.memory();
 }
 
+void Engine::updateHttp3(QuicFlow& flow, size_t previousBytes)
+{
+    quicBytes_ = quicBytes_ - previousBytes + flow.memory();
+    indexQuic(flow);
+
+    // Authenticated EncryptedExtensions can become available after a delayed key log flush.
+    auto& crypto = flow.observation.crypto;
+    if (crypto.earlyDataOffered == 1 && !crypto.earlyDataAccepted.has_value())
+    {
+        if (const auto accepted = flow.http->earlyDataAccepted())
+        {
+            crypto.earlyDataAccepted = accepted;
+            emit(flow.observation);
+        }
+    }
+}
+
 bool Engine::observeQuic(const TransportPacket& packet, int64_t timestampUs)
 {
     const auto bytes = packet.payload;
@@ -264,8 +281,7 @@ bool Engine::observeQuic(const TransportPacket& packet, int64_t timestampUs)
         const auto used = memory() - flow->http->memory();
         flow->http->feed(bytes, client, cidLength, timestampUs,
             limits_.bytes - std::min(used, limits_.bytes));
-        quicBytes_ = quicBytes_ - before + flow->memory();
-        indexQuic(*flow);
+        updateHttp3(*flow, before);
     }
     quicPath(*flow, packet, client, timestampUs);
     return true;

@@ -76,7 +76,12 @@ void http3Coverage()
                 exchanges[{exchange.flowId, exchange.sequence}] = std::move(exchange);
             });
             Counters counters;
-            Engine engine(counters, [](Observation) {});
+            std::optional<bool> earlyAcceptance;
+            Engine engine(counters, [&](Observation row)
+            {
+                if (!row.lifecycleOnly)
+                    earlyAcceptance = row.crypto.earlyDataAccepted;
+            });
             engine.httpSpy(&spy);
             int64_t timestamp = 1700000000000000;
             std::vector<size_t> order(packets.size());
@@ -109,7 +114,8 @@ void http3Coverage()
             }
             if (scenario == 1)
             {
-                require(exchanges.empty(), "HTTP/3 decrypted before the application exported secrets");
+                require(exchanges.empty() && !earlyAcceptance.has_value(),
+                    "HTTP/3 exposed protected evidence before the application exported secrets");
                 import();
                 engine.expire(timestamp + 1000000);
             }
@@ -118,6 +124,7 @@ void http3Coverage()
             {
                 // A late key-log flush must resolve 0-RTT before processing the queued connection close.
                 const bool accepted = fixture["accepted"].get<bool>();
+                require(earlyAcceptance == accepted, "Connections lost the authenticated QUIC 0-RTT decision");
                 require(exchanges.size() == 4 && spy.failed == 0 && std::ranges::any_of(exchanges,
                     [accepted](const auto& item)
                     {

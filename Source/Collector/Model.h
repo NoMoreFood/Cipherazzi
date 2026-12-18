@@ -281,6 +281,7 @@ struct Observation
         uint32_t stagesDropped{};
         int groupId{-1}, dhBits{-1}, selectedPsk{-1}, pskOffers{-1}, compression{-1};
         int emsOffered{-1}, emsSelected{-1}, earlyDataOffered{-1}, certificateRequested{-1};
+        std::optional<bool> earlyDataAccepted;
         int clientCertificatePresented{-1}, secureRenegotiation{-1}, ticketOffered{-1};
         int alertLevel{-1}, alertCode{-1}, ssl2ErrorCode{-1}, retryGroupId{-1};
         std::string alertSide, ssl2ErrorSide;

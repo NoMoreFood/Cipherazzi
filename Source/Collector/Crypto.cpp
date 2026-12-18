@@ -510,7 +510,10 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     data.value("psk_offers", numeric(c.pskOffers));
     data.value("selected_psk_index", numeric(c.selectedPsk));
     data.value("early_data_offered", numeric(c.earlyDataOffered));
-    data.text("early_data_accepted", tls13 ? "Encrypted; unknown" : "Not applicable");
+    data.text("early_data_accepted", c.earlyDataOffered == 0 ? "Not applicable" :
+        c.earlyDataAccepted.has_value() ? (*c.earlyDataAccepted ? "Accepted" : "Rejected") :
+        tls13 ? "Encrypted; unknown" : !observation.serverHello && c.earlyDataOffered == 1 ?
+        "Not observed" : "Not applicable");
     data.value("ems_offered", numeric(c.emsOffered));
     data.value("ems_selected", numeric(c.emsSelected));
     data.value("secure_renegotiation", numeric(c.secureRenegotiation));

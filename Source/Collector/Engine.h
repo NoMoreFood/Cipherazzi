@@ -129,6 +129,7 @@ private:
         size_t operator()(std::string_view value) const { return std::hash<std::string_view>{}(value); }
     };
     void indexQuic(QuicFlow& flow, bool remove = false);
+    void updateHttp3(QuicFlow& flow, size_t previousBytes);
     QuicFlow* findQuic(Bytes cid, bool& client) const;
     [[nodiscard]] bool observeQuic(const TransportPacket& packet, int64_t timestampUs);
     void quicPath(QuicFlow& flow, const TransportPacket& packet, bool client, int64_t timestampUs);

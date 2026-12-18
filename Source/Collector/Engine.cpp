@@ -1114,8 +1114,7 @@ void Engine::expire(int64_t timestampUs, bool all)
                 flow.http->tick(timestampUs);
                 if (memory() - retained + flow.memory() > limits_.bytes)
                     flow.http->finish(timestampUs, "The HTTP/3 inspection memory budget was reached.");
-                quicBytes_ = quicBytes_ - retained + flow.memory();
-                indexQuic(flow);
+                updateHttp3(flow, retained);
             }
             if (all || timestampUs - flow.lastUs > limits_.idleUs)
             {

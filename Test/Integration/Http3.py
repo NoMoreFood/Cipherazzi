@@ -324,6 +324,10 @@ def main():
         packets = [(started + i * 1000, udp_packet(base64.b64decode(data), client, 52100 + index))
                    for i, (client, data) in enumerate(case['packets'])]
         decoded, stats = replay(args.collector, args.output, f'resumed-{index}', packets, case['secrets'])
+        with sqlite3.connect(args.output / f'resumed-{index}.db') as db:
+            decisions = [json.loads(row[0])['early_data_accepted']
+                         for row in db.execute('SELECT crypto_json FROM connections')]
+            assert decisions == ['Accepted' if case['accepted'] else 'Rejected'], decisions
         paths = {row['target']: row for row in decoded}
         assert len(paths) == len(decoded) and stats['failed'] == 0, [(r['target'], r['note']) for r in decoded]
         assert paths['/parent']['status'] == 204 and paths['/parent']['state'] == 'complete', paths

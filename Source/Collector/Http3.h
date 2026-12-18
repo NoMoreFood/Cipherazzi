@@ -20,6 +20,7 @@ public:
     size_t memory() const;
     bool active() const { return !done_; }
     bool waiting() const { return !queue_.empty(); }
+    std::optional<bool> earlyDataAccepted() const { return earlyAccepted_; }
     const auto& ids() const { return ids_; }
 
 private:
