@@ -26,6 +26,7 @@ public:
     void validate(Owner& owner, int64_t firstUs, int64_t lastUs);
     void remember(uint32_t pid, int64_t atUs);
     std::vector<OwnerChange> changes();
+    void flush();
     void stop();
     const std::string& status() const { return status_; }
     static Owner describe(uint32_t pid, int64_t atUs, std::string evidence, int64_t startedUs = 0);

@@ -295,6 +295,8 @@ void collect(const Options& options)
             while (!Stopped.load() && (!options.duration || GetTickCount64() - started < options.duration * 1000))
             {
                 std::this_thread::sleep_for(MainLoopPollInterval);
+                if (processes && capture)
+                    processes->flush();
                 if (plus && !options.keylog.empty())
                     keys.tail(options.keylog);
                 if (capture)

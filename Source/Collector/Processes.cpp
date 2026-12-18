@@ -397,6 +397,14 @@ Processes::Processes(Counters& counters) : counters_(counters)
 
 Processes::~Processes() { stop(); }
 
+void Processes::flush()
+{
+    // Deliver process starts while their tokens can still be queried. The session timer remains a fallback.
+    if (session_)
+        ControlTraceW(session_, name_.c_str(), reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data()),
+            EVENT_TRACE_CONTROL_FLUSH);
+}
+
 void Processes::stop()
 {
     if (session_)
