@@ -306,6 +306,7 @@ def main():
     missing = rows[9007]
     assert len(missing) == 1 and missing[0]['state'] == 'encrypted' and 'No TLS secrets' in missing[0]['note'], missing
     assert missing[0]['host'] == 'httpspy.test' and missing[0]['transport'] == 'TLS 1.3', missing
+    assert missing[0]['started_us'] == missing[0]['flow_started_us'] + 3000, missing
     lost = rows[9008][-1]
     assert lost['state'] == 'partial' and lost['target'] == '/lost', rows[9008]
     damaged = rows[9009]

@@ -224,6 +224,16 @@ void retryAndIncomplete()
     require(incomplete.lastUs == 2000015 && incomplete.ownershipUntilUs == 2000018 &&
         output.back().endedUs == 2000015 && !counters.bufferedBytes,
         "An ACK lost its ownership interval or prevented the handshake budget from being released");
+
+    // A fatal alert ends TLS before either socket finishes its TCP teardown.
+    engine.tcp(packet(client, 100), 3000000);
+    const auto fatal = record(Buffer{2, 40}, TlsRecordAlert);
+    engine.tcp(packet(fatal, 200, false), 3000010);
+    const auto published = output.size();
+    engine.tcp(packet({}, 200 + static_cast<uint32_t>(fatal.size()), false, TcpFlagRst), 3000040);
+    require(output.size() == published + 1 && output.back().lifecycleOnly && output.back().endedUs == 3000040 &&
+        output[published - 1].crypto.alertCode == 40 && output[published - 1].lastUs == 3000010,
+        "TCP teardown extended a failed TLS handshake beyond the socket's ownership interval");
 }
 
 Buffer pqHello(bool client, std::span<const uint16_t> groups,

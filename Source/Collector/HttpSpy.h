@@ -134,7 +134,7 @@ private:
     std::unique_ptr<TlsDecryptor> tls_;
     std::unique_ptr<HttpParser> http_;
     std::vector<uint8_t> sniffed_, plainSniffed_, early_;
-    int64_t lastUs_{};
+    int64_t lastUs_{}, tlsStartedUs_{};
     int client_{-1};
     Phase phase_{Phase::Sniff};
 };

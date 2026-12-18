@@ -893,6 +893,7 @@ bool HttpSpyFlow::sniff(int direction, Bytes bytes, int64_t timestampUs)
         if (sniffed_[5] != 1)
             return abandon();
         phase_ = Phase::Tls;
+        tlsStartedUs_ = std::max(context_->startedUs, timestampUs);
         tls_ = std::make_unique<TlsDecryptor>(owner_.keys(), owner_.options().queueBytes);
         context_->tls = tls_.get();
         ++owner_.tlsFlows;
@@ -1005,7 +1006,8 @@ void HttpSpyFlow::conclude(int64_t timestampUs, std::string note, bool graceful)
         note = tls_->reason();
     if (note.empty())
         note = "The connection closed before an HTTP request was decoded.";
-    auto exchange = context_->create(context_->startedUs);
+    // Attribute an encrypted exchange through its ClientHello. The opening SYN can precede the socket event.
+    auto exchange = context_->create(tlsStartedUs_);
     exchange.state = "encrypted";
     exchange.note = std::move(note);
     exchange.endedUs = timestampUs;

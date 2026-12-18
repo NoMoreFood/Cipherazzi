@@ -309,10 +309,12 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
             return Result::Unrecognized;
         return Result::Limited;
     }
+
+    // End a failed handshake at its fatal alert, before TCP teardown can outlive the socket owner.
     if ((observation.application &&
         (observation.application->fields.value("smb_encrypted_transform_observed", false) ||
             observation.application->fields.contains("rdp_failure_code"))) ||
-        framing.finished() ||
+        framing.finished() || observation.crypto.alertLevel == 2 ||
         (observation.clientHello && observation.serverHello && observation.version >= Tls13Version) ||
         ((observation.ssh && observation.ssh->observed) ?
             ssh[0].finished() && ssh[1].finished() :
