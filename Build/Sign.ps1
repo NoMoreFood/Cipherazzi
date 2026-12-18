@@ -17,15 +17,17 @@ if (!$cipherSignTool) { throw 'The Windows SDK signing tool is unavailable.' }
 # Prefer an eligible signer in the user store and fall back to the machine store.
 $cipherNow = Get-Date
 $cipherStores = if ($MachineStore) { @('LocalMachine') } else { @('CurrentUser', 'LocalMachine') }
-$cipherStore = $cipherStores | Where-Object {
-    Get-ChildItem -LiteralPath "Cert:\$_\My" -CodeSigningCert | Where-Object {
-        $_.HasPrivateKey -and $_.NotBefore -le $cipherNow -and $_.NotAfter -gt $cipherNow
-    } | Select-Object -First 1
-} | Select-Object -First 1
-if (!$cipherStore) { throw 'No valid code-signing certificate with a private key was found in the Personal stores.' }
+foreach ($cipherStore in $cipherStores)
+{
+    $cipherSigner = Get-ChildItem -LiteralPath "Cert:\$cipherStore\My" -CodeSigningCert | Where-Object {
+        $_.HasPrivateKey -and $_.NotBefore -le $cipherNow -and $_.NotAfter -gt $cipherNow -and $_.Verify()
+    } | Sort-Object NotAfter -Descending | Select-Object -First 1
+    if ($cipherSigner) { break }
+}
+if (!$cipherSigner) { throw 'No trusted code-signing certificate with a private key was found in the Personal stores.' }
 
 # Sign only first-party deliverables; retain the vendor signature on the loopback driver.
-$cipherArguments = @('sign', '/a', '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
+$cipherArguments = @('sign', '/sha1', $cipherSigner.Thumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl, '/td', 'SHA256')
 if ($cipherStore -eq 'LocalMachine') { $cipherArguments += '/sm' }
 foreach ($cipherFile in $Path)
 {
