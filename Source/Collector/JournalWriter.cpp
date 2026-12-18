@@ -196,10 +196,11 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             source_pid INTEGER, source_process TEXT NOT NULL, source_path TEXT NOT NULL,
             source_process_started_us INTEGER, source_evidence TEXT NOT NULL,
             source_account TEXT NOT NULL, source_account_domain TEXT NOT NULL, source_account_sid TEXT NOT NULL,
+            source_service_name TEXT NOT NULL DEFAULT '',
             destination_pid INTEGER, destination_process TEXT NOT NULL, destination_path TEXT NOT NULL,
             destination_process_started_us INTEGER, destination_evidence TEXT NOT NULL,
             destination_account TEXT NOT NULL, destination_account_domain TEXT NOT NULL,
-            destination_account_sid TEXT NOT NULL,
+            destination_account_sid TEXT NOT NULL, destination_service_name TEXT NOT NULL DEFAULT '',
             crypto_json TEXT NOT NULL DEFAULT '{}', crypto_profile TEXT, transport TEXT, group_class TEXT,
             handshake_confirmation TEXT, http_host TEXT, http_hosts INTEGER NOT NULL DEFAULT 0,
             ownership_until_us INTEGER, loopback INTEGER NOT NULL DEFAULT 0, group_name TEXT NOT NULL DEFAULT '',
@@ -252,6 +253,11 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         CREATE INDEX IF NOT EXISTS endpoint_events_time_id ON endpoint_events(timestamp_us DESC,id DESC);
         CREATE INDEX IF NOT EXISTS endpoint_events_run ON endpoint_events(run_id);
     )SQL");
+    if (applicationId && !Sqlite::scalar(database,
+        "SELECT count(*) FROM pragma_table_info('connections') WHERE name='source_service_name'"))
+        Sqlite::execute(database,
+            "ALTER TABLE connections ADD COLUMN source_service_name TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE connections ADD COLUMN destination_service_name TEXT NOT NULL DEFAULT '';");
     Sqlite::execute(database, ("INSERT OR IGNORE INTO metadata(id,database_id,schema_version,revision) "
         "VALUES(1,lower(hex(randomblob(16)))," + std::to_string(CollectorSchemaVersion) + ",0);"
         "PRAGMA application_id=" + std::to_string(CollectorApplicationId) + ";"
@@ -281,14 +287,14 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             ip_version,tls_version,tls_name,cipher_id,cipher_name,sni,offered_versions,offered_ciphers,
             offered_alpn,selected_alpn,state,detail,ech_offered,retry_seen,
             source_pid,source_process,source_path,source_process_started_us,source_evidence,
-            source_account,source_account_domain,source_account_sid,
+            source_account,source_account_domain,source_account_sid,source_service_name,
             destination_pid,destination_process,destination_path,destination_process_started_us,destination_evidence,
-            destination_account,destination_account_domain,destination_account_sid,
+            destination_account,destination_account_domain,destination_account_sid,destination_service_name,
             crypto_json,crypto_profile,transport,group_class,handshake_confirmation,http_host,http_hosts,
             ownership_until_us,loopback,group_name,key_exchange,encryption,key_bits,hash_name,authentication,psk_mode,
             certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
-            ?,?,?,?,?,?,?,?,?,?,?,?,?,?,
+            ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,
             (SELECT revision FROM metadata))
         ON CONFLICT(run_id,flow_id) DO UPDATE SET
             last_us=excluded.last_us,tls_version=excluded.tls_version,tls_name=excluded.tls_name,
@@ -335,30 +341,32 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         "change_revision=(SELECT revision FROM metadata) WHERE run_id=? AND flow_id=?");
     owners_ = Sqlite::prepare(database, R"SQL(
         UPDATE connections SET
-            source_pid=CASE WHEN ?20 THEN ?1 ELSE source_pid END,
-            source_process=CASE WHEN ?20 THEN ?2 ELSE source_process END,
-            source_path=CASE WHEN ?20 THEN ?3 ELSE source_path END,
-            source_process_started_us=CASE WHEN ?20 THEN ?4 ELSE source_process_started_us END,
-            source_evidence=CASE WHEN ?20 THEN ?5 ELSE source_evidence END,
-            source_account=CASE WHEN ?20 THEN ?6 ELSE source_account END,
-            source_account_domain=CASE WHEN ?20 THEN ?7 ELSE source_account_domain END,
-            source_account_sid=CASE WHEN ?20 THEN ?8 ELSE source_account_sid END,
-            destination_pid=CASE WHEN ?21 THEN ?9 ELSE destination_pid END,
-            destination_process=CASE WHEN ?21 THEN ?10 ELSE destination_process END,
-            destination_path=CASE WHEN ?21 THEN ?11 ELSE destination_path END,
-            destination_process_started_us=CASE WHEN ?21 THEN ?12 ELSE destination_process_started_us END,
-            destination_evidence=CASE WHEN ?21 THEN ?13 ELSE destination_evidence END,
-            destination_account=CASE WHEN ?21 THEN ?14 ELSE destination_account END,
-            destination_account_domain=CASE WHEN ?21 THEN ?15 ELSE destination_account_domain END,
-            destination_account_sid=CASE WHEN ?21 THEN ?16 ELSE destination_account_sid END,
+            source_pid=CASE WHEN ?22 THEN ?1 ELSE source_pid END,
+            source_process=CASE WHEN ?22 THEN ?2 ELSE source_process END,
+            source_path=CASE WHEN ?22 THEN ?3 ELSE source_path END,
+            source_process_started_us=CASE WHEN ?22 THEN ?4 ELSE source_process_started_us END,
+            source_evidence=CASE WHEN ?22 THEN ?5 ELSE source_evidence END,
+            source_account=CASE WHEN ?22 THEN ?6 ELSE source_account END,
+            source_account_domain=CASE WHEN ?22 THEN ?7 ELSE source_account_domain END,
+            source_account_sid=CASE WHEN ?22 THEN ?8 ELSE source_account_sid END,
+            source_service_name=CASE WHEN ?22 THEN ?9 ELSE source_service_name END,
+            destination_pid=CASE WHEN ?23 THEN ?10 ELSE destination_pid END,
+            destination_process=CASE WHEN ?23 THEN ?11 ELSE destination_process END,
+            destination_path=CASE WHEN ?23 THEN ?12 ELSE destination_path END,
+            destination_process_started_us=CASE WHEN ?23 THEN ?13 ELSE destination_process_started_us END,
+            destination_evidence=CASE WHEN ?23 THEN ?14 ELSE destination_evidence END,
+            destination_account=CASE WHEN ?23 THEN ?15 ELSE destination_account END,
+            destination_account_domain=CASE WHEN ?23 THEN ?16 ELSE destination_account_domain END,
+            destination_account_sid=CASE WHEN ?23 THEN ?17 ELSE destination_account_sid END,
+            destination_service_name=CASE WHEN ?23 THEN ?18 ELSE destination_service_name END,
             change_revision=(SELECT revision FROM metadata)
-        WHERE run_id=?17 AND flow_id=?18 AND last_us<=?19 AND COALESCE(ownership_until_us,0)<=?22 AND (
-            (?20 AND (source_pid,source_process,source_path,source_process_started_us,
-                source_evidence,source_account,source_account_domain,source_account_sid)
-                IS NOT (?1,?2,?3,?4,?5,?6,?7,?8)) OR
-            (?21 AND (destination_pid,destination_process,destination_path,destination_process_started_us,
-                destination_evidence,destination_account,destination_account_domain,destination_account_sid)
-                IS NOT (?9,?10,?11,?12,?13,?14,?15,?16)))
+        WHERE run_id=?19 AND flow_id=?20 AND last_us<=?21 AND COALESCE(ownership_until_us,0)<=?24 AND (
+            (?22 AND (source_pid,source_process,source_path,source_process_started_us,
+                source_evidence,source_account,source_account_domain,source_account_sid,source_service_name)
+                IS NOT (?1,?2,?3,?4,?5,?6,?7,?8,?9)) OR
+            (?23 AND (destination_pid,destination_process,destination_path,destination_process_started_us,
+                destination_evidence,destination_account,destination_account_domain,destination_account_sid,
+                destination_service_name) IS NOT (?10,?11,?12,?13,?14,?15,?16,?17,?18)))
     )SQL");
 
     // Page affected identities through indexes without holding the process evidence mutex or a write transaction.
@@ -381,11 +389,12 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
     }
     clearOwners_ = Sqlite::prepare(database, R"SQL(
         UPDATE connections SET source_pid=NULL,source_process='',source_path='',source_process_started_us=NULL,
-            source_evidence='',source_account='',source_account_domain='',source_account_sid='',
+            source_evidence='',source_account='',source_account_domain='',source_account_sid='',source_service_name='',
             destination_pid=NULL,destination_process='',destination_path='',destination_process_started_us=NULL,
             destination_evidence='',destination_account='',destination_account_domain='',destination_account_sid='',
-            change_revision=(SELECT revision FROM metadata)
+            destination_service_name='',change_revision=(SELECT revision FROM metadata)
         WHERE run_id=? AND tls_name<>'IPsec' AND (
+            source_service_name<>'' OR destination_service_name<>'' OR
             (source_pid,source_process,source_path,source_process_started_us,source_evidence,
                 source_account,source_account_domain,source_account_sid) IS NOT (NULL,'','',NULL,'','','','') OR
             (destination_pid,destination_process,destination_path,destination_process_started_us,destination_evidence,
@@ -442,7 +451,7 @@ void JournalWriter::write(const Observation& o)
     for (const auto* owner : {&o.sourceOwner, &o.destinationOwner})
         index = Sqlite::bindAt(statement, index, Sqlite::when(owner->pid != 0, owner->pid), Text{owner->name},
             Text{owner->path}, Sqlite::when(owner->startedUs != 0, owner->startedUs), Text{owner->evidence},
-            Text{owner->account}, Text{owner->accountDomain}, Text{owner->accountSid});
+            Text{owner->account}, Text{owner->accountDomain}, Text{owner->accountSid}, Text{owner->serviceName});
     const auto& indexed = crypto.indexed;
     Sqlite::bindAt(statement, index, Text{crypto.json}, Text{indexed.profile}, indexed.transport,
         indexed.groupClass, indexed.confirmation, indexed.httpHost, indexed.httpHosts, o.ownershipUntilUs,
@@ -491,7 +500,7 @@ void JournalWriter::writeOwners(const Observation& observation)
         const auto& owner = proposed->ambiguous ? empty : *proposed;
         index = Sqlite::bindAt(statement, index, Sqlite::when(owner.pid != 0, owner.pid), owner.name.c_str(),
             owner.path.c_str(), Sqlite::when(owner.startedUs != 0, owner.startedUs), owner.evidence.c_str(),
-            owner.account.c_str(), owner.accountDomain.c_str(), owner.accountSid.c_str());
+            owner.account.c_str(), owner.accountDomain.c_str(), owner.accountSid.c_str(), owner.serviceName.c_str());
     }
     Sqlite::bindAt(statement, index, runId_, observation.flowId, observation.lastUs, source, destination,
         observation.ownershipUntilUs);

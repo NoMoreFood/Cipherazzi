@@ -150,11 +150,14 @@ public static class Database
         using var command = connection.ReadCommand(filtered && source.Provider != DatabaseProvider.Sqlite ?
             DatabaseSource.RemoteQueryTimeoutSeconds : source.QuickTimeoutSeconds);
         var where = ObservationSql.Where(source, query, command);
+        var services = DatabaseSource.HasServiceNames(connection) ? "" :
+            ",'' AS source_service_name,'' AS destination_service_name";
         var cursor = source.Provider == DatabaseProvider.SqlServer ?
             "c.first_us<=@time AND (c.first_us<@time OR c.id<@id)" : "(c.first_us,c.id)<(@time,@id)";
         command.CommandText = $"""
             SELECT {source.SelectTop(query.PageSize + 1)}
-                c.*,s.computer_name
+                c.*,s.computer_name{services},{ObservationSql.SourceProcess} AS source_process_name,
+                {ObservationSql.DestinationProcess} AS destination_process_name
             FROM {source.Prefix}connections c JOIN {source.Prefix}capture_sessions s ON s.id=c.run_id
             WHERE {cursor} AND {where}
             ORDER BY c.first_us DESC,c.id DESC
@@ -201,7 +204,7 @@ public static class Database
                     var pid = Text(side + "_pid");
                     if (pid.Length == 0)
                         return "";
-                    var name = Text(side + "_process");
+                    var name = Text(side + "_process_name");
                     return (name.Length == 0 ? "Unknown process" : name) + " (" + pid + ")";
                 }
                 var sourceOwner = Owner("source");

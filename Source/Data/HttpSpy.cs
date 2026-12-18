@@ -14,6 +14,8 @@ public sealed record HttpExchangeRow(long Id, long StartedUs, long EndedUs, stri
     public long? RequestEndUs { get; init; }
     public long? ResponseStartUs { get; init; }
     public string ClientPath { get; init; } = "";
+    public string ClientServiceName { get; init; } = "";
+    public string ServerServiceName { get; init; } = "";
     public string RunId { get; init; } = "";
     public long FlowId { get; init; }
     public long Sequence { get; init; }
@@ -60,6 +62,7 @@ public static class HttpSpyStore
     public const long ApplicationId = 0x48545050;
     private const int MinimumFlowMetadataVersion = 2;
     private const int JournalIdentityVersion = 3;
+    private const int ServiceNameVersion = 4;
     private const int SqliteCantOpen = 14;
     private const int MaximumSearchTerms = 8;
     private const int MinimumPageSize = 10;
@@ -119,9 +122,9 @@ public static class HttpSpyStore
         using var check = store.CreateCommand();
         check.CommandText = "PRAGMA user_version";
         var version = Convert.ToInt32(check.ExecuteScalar());
-        if (version is < 1 or > JournalIdentityVersion)
+        if (version is < 1 or > ServiceNameVersion)
             throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
-        if (version == JournalIdentityVersion)
+        if (version >= JournalIdentityVersion)
         {
             check.CommandText = "SELECT journal_id FROM store WHERE id=1";
             var identity = Database.ReadStamp(source, journal, null, cancellation).Identity;
@@ -164,13 +167,16 @@ public static class HttpSpyStore
         return (reader.GetString(0), reader.GetInt64(1));
     }
 
-    private const string RowColumns = "id,started_us,ended_us,client_address,client_port,server_address,server_port," +
-        "client_pid,client_process,client_account,transport,scheme,version,method,host,target,status,content_type," +
+    private static readonly string ClientProcess = ObservationSql.ProcessName("client");
+    private static readonly string RowColumns =
+        "id,started_us,ended_us,client_address,client_port,server_address,server_port," +
+        $"client_pid,{ClientProcess},client_account,transport,scheme,version,method,host,target,status,content_type," +
         "request_bytes,response_bytes,state,note,request_end_us,response_start_us,client_path,flow_id,sequence";
 
     private static string Columns(int version, bool detail = false) =>
         RowColumns + (version >= MinimumFlowMetadataVersion ?
             ",flow_started_us,connection_client_port" : ",started_us,client_port") + ",run_id" +
+            (version >= ServiceNameVersion ? ",client_service_name,server_service_name" : ",'',''") +
             (detail ? ",reason,request_headers,response_headers,request_body,response_body" : "");
 
     private static HttpExchangeRow ReadRow(SqliteDataReader reader)
@@ -202,16 +208,17 @@ public static class HttpSpyStore
             ClientPort = (int)clientPort, ServerPort = (int)serverPort,
             FlowStartedUs = reader.GetInt64(27) is > 0 and var start ? start : started,
             ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : clientPort),
-            RunId = reader.GetString(29)
+            RunId = reader.GetString(29), ClientServiceName = Text(30), ServerServiceName = Text(31)
         };
     }
 
     // Every word must appear in at least one searchable field; LIKE folds ASCII case.
-    private static string SearchConditions(SqliteCommand command, string search)
+    private static string SearchConditions(SqliteCommand command, string search, int version)
     {
         var terms = search.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Take(MaximumSearchTerms).ToArray();
         var conditions = new StringBuilder();
+        string[] services = version >= ServiceNameVersion ? ["client_service_name", "server_service_name"] : [];
         for (var index = 0; index < terms.Length; ++index)
         {
             var term = terms[index];
@@ -233,8 +240,9 @@ public static class HttpSpyStore
                 "header" => headers,
                 "body" => bodies,
                 "status" => ["CAST(status AS TEXT)"],
-                _ => ["host", "target", "method", "client_process", "client_path", "client_account", "content_type",
-                    "note", "state", "CAST(status AS TEXT)", "server_address", "client_address", .. headers, .. bodies]
+                _ => ["host", "target", "method", ClientProcess, "client_path", "client_account", "content_type",
+                    "note", "state", "CAST(status AS TEXT)", "server_address", "client_address",
+                    .. services, .. headers, .. bodies]
             };
             conditions.Append(" AND (").Append(string.Join(" OR ", columns.Select(column =>
                 $"{column} LIKE @t{index} ESCAPE '\\'"))).Append(')');
@@ -258,7 +266,7 @@ public static class HttpSpyStore
         command.Transaction = transaction;
         command.CommandText = $"""
             SELECT {Columns(version)} FROM exchanges
-            WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search)}
+            WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search, version)}
             ORDER BY started_us DESC,id DESC LIMIT {pageSize + 1}
             """;
         DatabaseSource.AddParameter(command, "@time", before.Time);
@@ -286,8 +294,8 @@ public static class HttpSpyStore
     private static HttpExchangeDetail ReadDetail(SqliteDataReader reader)
     {
         byte[] Blob(int index) => reader.IsDBNull(index) ? [] : (byte[])reader[index];
-        return new(ReadRow(reader), reader.GetString(30), reader.GetString(31), reader.GetString(32), Blob(33),
-            Blob(34));
+        return new(ReadRow(reader), reader.GetString(32), reader.GetString(33), reader.GetString(34), Blob(35),
+            Blob(36));
     }
 
     public static HttpExchangeDetail ReadDetail(DatabaseSource source, HttpExchangeRow row,
@@ -316,7 +324,7 @@ public static class HttpSpyStore
         using var command = connection.CreateCommand();
         command.CommandText = $"""
             SELECT {Columns(version, true)} FROM exchanges
-            WHERE state<>'encrypted' {SearchConditions(command, search)} ORDER BY started_us,id
+            WHERE state<>'encrypted' {SearchConditions(command, search, version)} ORDER BY started_us,id
             """;
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions
         {
@@ -445,6 +453,10 @@ public static class HttpSpyStore
         writer.WriteString("serverIPAddress", row.ServerAddress);
         writer.WriteString("connection", row.Client[(row.Client.LastIndexOf(':') + 1)..]);
         writer.WriteString("_process", row.Process);
+        if (row.ClientServiceName.Length > 0)
+            writer.WriteString("_clientServiceName", row.ClientServiceName);
+        if (row.ServerServiceName.Length > 0)
+            writer.WriteString("_serverServiceName", row.ServerServiceName);
         writer.WriteString("_client", row.Client);
         if (row.Note.Length > 0)
             writer.WriteString("comment", row.Note);

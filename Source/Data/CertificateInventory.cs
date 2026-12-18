@@ -183,8 +183,8 @@ public static class CertificateInventory
         const string last = "COALESCE(e.reported_last_us,e.timestamp_us)";
         return $"""
             SELECT l.sha256,c.run_id,c.flow_id,'' AS event_id,c.first_us,c.last_us,s.computer_name,
-                COALESCE(NULLIF(c.source_path,''),c.source_process,'') AS client_application,
-                COALESCE(NULLIF(c.destination_path,''),c.destination_process,'') AS server_application,
+                COALESCE(NULLIF(c.source_path,''),{ObservationSql.SourceProcess},'') AS client_application,
+                COALESCE(NULLIF(c.destination_path,''),{ObservationSql.DestinationProcess},'') AS server_application,
                 '' AS endpoint_application,COALESCE(NULLIF(c.sni,''),c.destination_address,'') AS peer,
                 'Packet' AS evidence,l.role,l.chain_index
             FROM {source.Prefix}connection_certificates l
@@ -195,9 +195,9 @@ public static class CertificateInventory
                 CASE WHEN c.flow_id IS NULL THEN e.id ELSE '' END,
                 COALESCE(c.first_us,CASE WHEN {first}<={last} THEN {first} ELSE e.timestamp_us END),
                 COALESCE(c.last_us,CASE WHEN {first}<={last} THEN {last} ELSE e.timestamp_us END),s.computer_name,
-                COALESCE(NULLIF(c.source_path,''),NULLIF(c.source_process,''),
+                COALESCE(NULLIF(c.source_path,''),NULLIF({ObservationSql.SourceProcess},''),
                     CASE WHEN {role}='Client' THEN {application} ELSE '' END),
-                COALESCE(NULLIF(c.destination_path,''),NULLIF(c.destination_process,''),
+                COALESCE(NULLIF(c.destination_path,''),NULLIF({ObservationSql.DestinationProcess},''),
                     CASE WHEN {role}='Server' THEN {application} ELSE '' END),
                 {application},COALESCE(NULLIF({Field("assessment.server_name")},''),e.peer,''),
                 'Endpoint','Not reported',-1

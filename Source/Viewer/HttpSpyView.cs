@@ -488,8 +488,9 @@ internal sealed class HttpSpyView : InvestigationView
         detail = loaded;
         bodies = decoded;
         metadata.Text = $"Client: {row.Client}" + (row.Process.Length > 0 ? $" ({row.Process})" : "") +
-            $" → Server: {row.Server} · " +
-            $"Flow #{row.FlowId} (Seq {row.Sequence}) · Send: {row.SendMs:N1} ms | " +
+            (row.ClientServiceName.Length > 0 ? $" [{row.ClientServiceName}]" : "") +
+            $" → Server: {row.Server}" + (row.ServerServiceName.Length > 0 ? $" [{row.ServerServiceName}]" : "") +
+            $" · Flow #{row.FlowId} (Seq {row.Sequence}) · Send: {row.SendMs:N1} ms | " +
             $"Wait (TTFB): {row.WaitMs:N1} ms | Receive: {row.ReceiveMs:N1} ms";
         hints.SetToolTip(metadata, metadata.Text + (row.ClientPath.Length > 0 ? "\r\n" + row.ClientPath : "") +
             (row.Account.Length > 0 ? "\r\nAccount: " + row.Account : ""));

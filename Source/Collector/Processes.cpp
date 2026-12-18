@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <tlhelp32.h>
 #include <tdh.h>
 #include <sddl.h>
 #include <ntsecapi.h>
@@ -23,6 +24,76 @@ constexpr USHORT ConnectV4 = 12, DisconnectV4 = 13, AcceptV4 = 15, ConnectV6 = 2
 constexpr USHORT ProcessStarted = 1, ProcessStopped = 2;
 constexpr int64_t SnapshotIntervalUs = 500 * MicrosecondsPerMillisecond;
 constexpr int64_t SnapshotMaxAgeUs = 5 * MicrosecondsPerSecond;
+
+// The kernel's System process lasts for the boot and may deny even limited image queries.
+uint32_t systemProcessId()
+{
+    const auto raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (raw == INVALID_HANDLE_VALUE)
+        return 0;
+    ProcessHandle snapshot(raw, CloseHandle);
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (auto more = Process32FirstW(snapshot.get(), &entry); more; more = Process32NextW(snapshot.get(), &entry))
+        if (!entry.th32ParentProcessID && std::wstring_view(entry.szExeFile) == L"System")
+            return entry.th32ProcessID;
+    return 0;
+}
+
+// Service membership can change within a process lifetime. Share a short-lived local snapshot across lookups.
+void resolveService(Owner& owner)
+{
+    if (_stricmp(owner.name.c_str(), "svchost.exe") != 0)
+        return;
+    static std::mutex mutex;
+    static std::unordered_map<DWORD, std::string> services;
+    static int64_t sampledUs{};
+    std::lock_guard lock(mutex);
+    const auto now = nowUs();
+    if (now < sampledUs || owner.startedUs > sampledUs || now - sampledUs >= MicrosecondsPerSecond)
+    {
+        sampledUs = now;
+        services.clear();
+        using Manager = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>, decltype(&CloseServiceHandle)>;
+        Manager manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE), CloseServiceHandle);
+        if (manager)
+        {
+            std::vector<uint8_t> buffer(256 * 1024);
+            DWORD resume = 0, needed{}, count{};
+            for (;;)
+            {
+                const auto complete = EnumServicesStatusExW(manager.get(), SC_ENUM_PROCESS_INFO,
+                    SERVICE_WIN32, SERVICE_ACTIVE, buffer.data(), static_cast<DWORD>(buffer.size()),
+                    &needed, &count, &resume, nullptr);
+                if (!complete && (GetLastError() != ERROR_MORE_DATA || !count))
+                {
+                    services.clear();
+                    break;
+                }
+
+                // A PID shared by multiple services cannot identify which one owns a connection.
+                const auto* entries = reinterpret_cast<const ENUM_SERVICE_STATUS_PROCESSW*>(buffer.data());
+                for (DWORD index = 0; index < count; ++index)
+                {
+                    const auto& status = entries[index].ServiceStatusProcess;
+                    if (!status.dwProcessId)
+                        continue;
+                    auto [entry, inserted] = services.try_emplace(status.dwProcessId);
+                    if (inserted && status.dwCurrentState == SERVICE_RUNNING)
+                        entry->second = utf8(entries[index].lpDisplayName);
+                    else
+                        entry->second.clear();
+                }
+                if (complete)
+                    break;
+            }
+        }
+    }
+
+    // Never apply a snapshot taken before the current instance acquired this PID.
+    const auto found = services.find(owner.pid);
+    owner.serviceName = owner.startedUs <= sampledUs && found != services.end() ? found->second : "";
+}
 
 // Reads an IP Helper ownership table, growing the buffer until it fits; a failed read returns nothing.
 template <class Query>
@@ -124,6 +195,11 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
     if (startedUs && startedUs <= atUs)
         if (auto described = cached(startedUs))
             return std::move(*described);
+
+    // Resolve the kernel process independently of the account used by ordinary services.
+    static const auto systemPid = systemProcessId();
+    if (pid && pid == systemPid && atUs > 0)
+        result.name = "System";
     ProcessHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid), CloseHandle);
     if (!process)
         return result;
@@ -139,7 +215,11 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
             // A process instance keeps its image and primary-token user, so one complete description serves
             // every later snapshot; the creation time distinguishes a reused PID.
             if (auto described = cached(result.startedUs))
+            {
+                if (!endedUs)
+                    resolveService(*described);
                 return std::move(*described);
+            }
             std::wstring path(1024, L'\0');
             DWORD size = static_cast<DWORD>(path.size());
             auto queried = QueryFullProcessImageNameW(process.get(), 0, path.data(), &size);
@@ -153,7 +233,10 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
             {
                 path.resize(size);
                 result.path = utf8(path);
-                result.name = utf8(std::filesystem::path(path).filename().wstring());
+                if (result.name.empty())
+                    result.name = utf8(std::filesystem::path(path).filename().wstring());
+                if (!endedUs)
+                    resolveService(result);
             }
 
             // Read the primary token user, independently of the collector's account or thread impersonation.
@@ -213,7 +296,10 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
             }
         }
         else
+        {
             result.startedUs = 0;
+            result.name.clear();
+        }
     }
     return result;
 }
@@ -508,6 +594,10 @@ void Processes::remember(Owner owner, int64_t endedUs, int64_t verifiedUs)
         if (owner.accountSid.empty()) owner.accountSid = lifetime.owner.accountSid;
         if (owner.account.empty()) owner.account = lifetime.owner.account;
         if (owner.accountDomain.empty()) owner.accountDomain = lifetime.owner.accountDomain;
+
+        // Delayed lifecycle events do not supersede a live service membership check.
+        if (endedUs || (!verifiedUs && lifetime.verifiedUs))
+            owner.serviceName = lifetime.owner.serviceName;
         const auto bytes = Lifetime::bytesFor(owner);
         const auto previous = Lifetime::bytesFor(lifetime.owner);
         if (lifetimeBytes_ - previous + bytes > MaximumLifetimeBytes)
@@ -774,6 +864,7 @@ void Processes::processEvent(EVENT_RECORD& event)
             owner.account = std::move(described.account);
             owner.accountDomain = std::move(described.accountDomain);
             owner.accountSid = std::move(described.accountSid);
+            owner.serviceName = std::move(described.serviceName);
         }
     }
     remember(std::move(owner), id == ProcessStopped ? timestamp : 0);

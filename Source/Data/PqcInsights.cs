@@ -302,6 +302,15 @@ public sealed record PqcSnapshot(string DatabaseId, long Revision, string ScopeK
 
 internal static class ObservationSql
 {
+    // Windows journals can retain the System PID without an accessible image. Preserve recorded identities.
+    internal static string ProcessName(string owner) =>
+        $"CASE WHEN {owner}_pid=4 AND {owner}_process='' AND {owner}_path='' THEN 'System' ELSE {owner}_process END";
+
+    internal static readonly string SourceProcess = ProcessName("c.source");
+    internal static readonly string DestinationProcess = ProcessName("c.destination");
+    internal static readonly string ProcessColumns = $"{SourceProcess} AS source_process,c.source_path," +
+        $"{DestinationProcess} AS destination_process,c.destination_path";
+
     internal static string Where(DatabaseSource source, Query query,
         DbCommand command, long since = 0, long until = long.MaxValue)
     {
@@ -312,16 +321,18 @@ internal static class ObservationSql
                 "'ike_sa_offers','openvpn_control','openvpn_tls_client_hello')");
         if (query.Search.Length > 0)
         {
-            var columns = new[]
-            {
-                "c.sni", "c.source_address", "c.destination_address", "c.source_process", "c.destination_process",
+            List<string> columns =
+            [
+                "c.sni", "c.source_address", "c.destination_address", SourceProcess, DestinationProcess,
                 "s.computer_name", "c.source_account", "c.source_account_domain", "c.source_account_sid",
                 "c.destination_account", "c.destination_account_domain", "c.destination_account_sid",
                 "CONCAT(c.source_account_domain,'\\',c.source_account)",
                 "CONCAT(c.destination_account_domain,'\\',c.destination_account)",
                 "c.group_name", "c.cipher_name", "c.tls_name", "c.key_exchange",
                 "c.authentication", "c.psk_mode", "c.encryption", "c.alert", "c.certificate_sha256", "c.state"
-            };
+            ];
+            if (DatabaseSource.HasServiceNames(command.Connection))
+                columns.AddRange(["c.source_service_name", "c.destination_service_name"]);
             var jsonFields = new[] { "transport", "handshake_confirmation", "group_class", "http_host" };
             string Matches(string field) => source.TextMatch(command, field, "@pattern", query.Search);
             const string raw = "c.crypto_json";
@@ -724,8 +735,8 @@ public static class PqcInsights
             else
                 certificateFacts = CertificateFacts(source, lookup, out chains);
             var from = ConnectionsWithSessions(source) + chainJoin + cryptoJoin;
-            const string observationColumns = "s.computer_name,c.source_process,c.source_path,c.destination_process," +
-                "c.destination_path,c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
+            var observationColumns = $"s.computer_name,{ObservationSql.ProcessColumns}," +
+                "c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
                 "c.key_exchange,c.authentication";
             var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered";
             var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
@@ -892,7 +903,7 @@ public static class PqcInsights
             command.CommandText = $"""
                 SELECT c.id AS policy_observation_id,c.run_id,c.flow_id,c.first_us,c.last_us,
                 s.computer_name AS computer,
-                    c.source_process,c.source_path,c.destination_process,c.destination_path,c.sni,
+                    {ObservationSql.ProcessColumns},c.sni,
                     c.destination_address,c.destination_port,c.tls_version,c.group_name,c.key_exchange,c.authentication,
                     c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
                     '' AS policy_certificate_facts,c.crypto_json AS metadata_json

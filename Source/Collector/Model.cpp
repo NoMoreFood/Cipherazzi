@@ -12,7 +12,7 @@ namespace Cipherazzi
 size_t Owner::memory() const
 {
     return sizeof(*this) + name.capacity() + path.capacity() + evidence.capacity() +
-        account.capacity() + accountDomain.capacity() + accountSid.capacity();
+        account.capacity() + accountDomain.capacity() + accountSid.capacity() + serviceName.capacity();
 }
 
 size_t EndpointEvent::memory() const

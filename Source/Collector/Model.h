@@ -50,7 +50,7 @@ inline constexpr size_t MaximumDnsNameLength = 253;
 inline constexpr int64_t CollectorApplicationId = 0x435A5A49;
 inline constexpr int CollectorSchemaVersion = 5;
 inline constexpr int64_t HttpSpyApplicationId = 0x48545050;
-inline constexpr int HttpSpySchemaVersion = 3;
+inline constexpr int HttpSpySchemaVersion = 4;
 inline constexpr int SqliteBusyTimeoutMs = 2000;
 
 // Shared link, network, transport, and TLS/QUIC wire constants.
@@ -164,6 +164,7 @@ struct Owner
     std::string account;
     std::string accountDomain;
     std::string accountSid;
+    std::string serviceName;
 
     // Uncertain lifetime evidence explicitly revokes an earlier attribution.
     bool ambiguous{};

@@ -121,6 +121,12 @@ public sealed record DatabaseSource
     public int QuickTimeoutSeconds => Provider == DatabaseProvider.Sqlite ?
         SqliteTimeoutSeconds : RemoteShortTimeoutSeconds;
     public string Prefix => Provider == DatabaseProvider.Sqlite ? "" : "cipherazzi.";
+
+    // A read-only capture can lack optional service metadata until a collector writes to it.
+    internal static bool HasServiceNames(DbConnection? connection) => connection is not SqliteConnection sqlite ||
+        SQLitePCL.raw.sqlite3_table_column_metadata(sqlite.Handle, "main", "connections", "source_service_name",
+            out _, out _, out _, out _, out _) == SQLitePCL.raw.SQLITE_OK;
+
     public string FilePath { get; } = "";
     public string DisplayName { get; }
 

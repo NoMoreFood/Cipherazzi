@@ -369,7 +369,9 @@ void httpStoreRecoveryCoverage()
     rejectReplacement();
     {
         auto reader = openDb(path);
-        Sqlite::execute(reader.get(), "ALTER TABLE store DROP COLUMN journal_id; PRAGMA user_version=2");
+        Sqlite::execute(reader.get(), "ALTER TABLE exchanges DROP COLUMN client_service_name;"
+            "ALTER TABLE exchanges DROP COLUMN server_service_name;"
+            "ALTER TABLE store DROP COLUMN journal_id; PRAGMA user_version=2");
     }
     rejectReplacement();
     require(scalar(openDb(path).get(), "PRAGMA user_version") == 2,

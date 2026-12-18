@@ -28,8 +28,10 @@ public static class Insights
         ["Key exchange"] = "key_exchange",
         ["Protocol"] = "tls_name",
         ["Server name"] = "sni",
-        ["Client process"] = "source_process",
-        ["Server process"] = "destination_process",
+        ["Client process"] = ObservationSql.SourceProcess,
+        ["Server process"] = ObservationSql.DestinationProcess,
+        ["Client service name"] = "source_service_name",
+        ["Server service name"] = "destination_service_name",
         ["Collector computer"] = "computer_name",
         ["Client owner"] = "CASE WHEN source_account='' THEN '' ELSE " +
             "CONCAT(source_account_domain,'\\',source_account) END",
@@ -66,6 +68,8 @@ public static class Insights
         if (dimension == "Server name")
             field = $"COALESCE(NULLIF(sni,''),{source.Evidence("http_host")},'')";
         using var owned = source.OpenIfNeeded(ref connection, cancellation);
+        if (field is "source_service_name" or "destination_service_name" && !DatabaseSource.HasServiceNames(connection))
+            field = "''";
         using var transaction = source.BeginRead(connection, cancellation);
         var count = source.Provider == DatabaseProvider.SqlServer ? "COUNT_BIG(*)" : "COUNT(*)";
         using var filters = connection.CreateCommand();

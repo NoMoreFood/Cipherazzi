@@ -70,9 +70,16 @@ internal static class Program
             command.ExecuteNonQuery();
             command.CommandText = """
                 UPDATE connections SET crypto_json=json_patch(crypto_json,@pqc),
+                    source_process='svchost.exe',source_path='C:\Windows\System32\svchost.exe',
+                    source_service_name='Fixture Client Δ',destination_service_name='Fixture Server Ω',
+                    destination_process='svchost.exe',destination_path='C:\Windows\System32\svchost.exe',
                     group_name='X25519MLKEM768',key_exchange='X25519MLKEM768',tls_name='TLS 1.3',tls_version=772,
                     cipher_name='TLS_AES_256_GCM_SHA384'
                 WHERE id=(SELECT id FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 10);
+                UPDATE connections SET source_pid=412,source_process='',source_path='',
+                    source_account='SYSTEM',source_account_domain='NT AUTHORITY',source_account_sid='S-1-5-18',
+                    destination_pid=4,destination_process='',destination_path=''
+                WHERE id=(SELECT id FROM connections ORDER BY first_us DESC,id DESC LIMIT 1 OFFSET 11);
                 """ + DatabaseSource.RebuildEvidenceColumns;
             command.Parameters.AddWithValue("@pqc", PqcFixture);
             command.ExecuteNonQuery();
@@ -96,6 +103,26 @@ internal static class Program
             Replication.InitializeAsync(target, CancellationToken.None).GetAwaiter().GetResult();
             Publish().GetAwaiter().GetResult();
         }
+        // Both endpoints can use the same image while hosting different services.
+        var serviceSource = target ?? DatabaseSource.Sqlite(path);
+        var serviceQuery = new Query("Fixture Client Δ", "", false, PageCursor.Newest);
+        var services = Database.Read(serviceSource, serviceQuery, default).Rows;
+        Require(services.Count == 1 && services[0].Value("ClientServiceName") == "Fixture Client Δ" &&
+            services[0].Value("ServerServiceName") == "Fixture Server Ω", "Service search lost endpoint identity.");
+        var grouped = Insights.ReadAnalytics(serviceSource, serviceQuery, 0, "Server service name", 20, default);
+        Require(grouped.Breakdown.Single().Name == "Fixture Server Ω", "Services were not grouped by display name.");
+
+        // A protected kernel process and an unnamed service running as SYSTEM have different identities.
+        var systemQuery = new Query("", "", false, PageCursor.Newest)
+        {
+            Conditions = [new(ObservationField.ServerProcess, FilterComparison.Equals, "System")]
+        };
+        var systemRows = Database.Read(serviceSource, systemQuery, default).Rows;
+        Require(systemRows.Any(row => row.Process == "Unknown process (412) / System (4)" &&
+            row.Value("ServerProcess") == "System"), "The System process was lost or inferred from an account.");
+        var systemGroup = Insights.ReadAnalytics(serviceSource, systemQuery, 0, "Server process", 20, default);
+        Require(systemGroup.Breakdown.Single().Name == "System", "System was missing from process analytics.");
+
         var settings = new ViewerSettings
         {
             Theme = "Light",
@@ -162,6 +189,10 @@ internal static class Program
                     command.Parameters.AddWithValue("@index", grid.CurrentRow.Index);
                     expectedComputer = command.ExecuteScalar()?.ToString() ?? "";
                 }
+                Require(identityProperties[("Processes", "Client Service Name")].GetValue(details.Grid.SelectedObject)?
+                    .ToString() == "Fixture Client Δ" &&
+                    identityProperties[("Processes", "Server Service Name")].GetValue(details.Grid.SelectedObject)?
+                    .ToString() == "Fixture Server Ω", "Service names were not displayed beside the process details.");
                 Require(identityProperties[("Processes", "Client Owner")].GetValue(details.Grid.SelectedObject)?
                     .ToString() == "LAB\\ui-Δuser" && identityProperties[("Connection", "Collector Computer")]
                     .GetValue(details.Grid.SelectedObject)?.ToString() == expectedComputer,

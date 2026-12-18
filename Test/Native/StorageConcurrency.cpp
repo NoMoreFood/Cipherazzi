@@ -121,12 +121,15 @@ void storageConcurrencyAndFailure()
             if (std::chrono::steady_clock::now() - started > std::chrono::milliseconds(500))
             {
                 row.sourceOwner.pid = 1234;
-                row.sourceOwner.name = "late-owner.exe";
+                row.sourceOwner.name = "svchost.exe";
+                row.sourceOwner.serviceName = "Test Client \u0394";
                 row.sourceOwner.evidence = "test";
                 row.sourceOwner.account = "late-\u0394";
                 row.sourceOwner.accountDomain = "LAB";
                 row.sourceOwner.accountSid = "S-1-5-21-1-2-3-1001";
                 row.destinationOwner.pid = 4321;
+                row.destinationOwner.name = "svchost.exe";
+                row.destinationOwner.serviceName = "Test Server";
                 row.destinationOwner.account = "SYSTEM";
                 row.destinationOwner.accountDomain = "NT AUTHORITY";
                 row.destinationOwner.accountSid = "S-1-5-18";
@@ -156,6 +159,9 @@ void storageConcurrencyAndFailure()
             "AND source_account_domain='LAB' AND source_account_sid='S-1-5-21-1-2-3-1001' "
             "AND destination_account='SYSTEM' AND destination_account_domain='NT AUTHORITY' "
             "AND destination_account_sid='S-1-5-18'") == 1, "Late process accounts were not persisted");
+        require(scalar(reader.get(), "SELECT count(*) FROM connections WHERE source_process='svchost.exe' "
+            "AND source_service_name='Test Client \u0394' AND destination_process='svchost.exe' "
+            "AND destination_service_name='Test Server'") == 1, "Late service names were not persisted");
         const auto observationRevision = scalar(reader.get(), "SELECT observation_revision FROM metadata");
         const auto ownerRevision = scalar(reader.get(), "SELECT change_revision FROM connections");
         storage.finish();

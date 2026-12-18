@@ -65,6 +65,7 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
         FileSecurity::assignAdministrativeOwner(absolute);
     constexpr int InitialSchemaVersion = 1;
     constexpr int JournalIdentityVersion = 3;
+    constexpr int ServiceNameVersion = 4;
     constexpr int StorePageSizeBytes = 8192;
     const auto application = Sqlite::scalar(database, "PRAGMA application_id");
     if (application != 0 && application != HttpSpyApplicationId)
@@ -101,6 +102,10 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
         Sqlite::execute(database, "ALTER TABLE store ADD COLUMN journal_id TEXT NOT NULL DEFAULT ''");
         Sqlite::execute(Sqlite::prepare(database, "UPDATE store SET journal_id=? WHERE id=1"), *identity);
     }
+    if (!fresh && version < ServiceNameVersion)
+        Sqlite::execute(database,
+            "ALTER TABLE exchanges ADD COLUMN client_service_name TEXT NOT NULL DEFAULT '';"
+            "ALTER TABLE exchanges ADD COLUMN server_service_name TEXT NOT NULL DEFAULT '';");
     Sqlite::execute(database, R"SQL(
         CREATE TABLE IF NOT EXISTS store (
             id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -121,6 +126,7 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
             server_address TEXT NOT NULL, server_port INTEGER NOT NULL,
             client_pid INTEGER, client_process TEXT NOT NULL, client_path TEXT NOT NULL, client_account TEXT NOT NULL,
             server_pid INTEGER, server_process TEXT NOT NULL,
+            client_service_name TEXT NOT NULL DEFAULT '', server_service_name TEXT NOT NULL DEFAULT '',
             transport TEXT NOT NULL, scheme TEXT NOT NULL, version TEXT NOT NULL, method TEXT NOT NULL,
             host TEXT NOT NULL, target TEXT NOT NULL, status INTEGER, reason TEXT NOT NULL,
             request_headers TEXT NOT NULL, response_headers TEXT NOT NULL, request_body BLOB, response_body BLOB,
@@ -146,10 +152,11 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     upsert_ = Sqlite::prepare(database, R"SQL(
         INSERT INTO exchanges (run_id,flow_id,sequence,started_us,request_end_us,response_start_us,ended_us,
             client_address,client_port,server_address,server_port,client_pid,client_process,client_path,
-            client_account,server_pid,server_process,transport,scheme,version,method,host,target,status,reason,
+            client_account,server_pid,server_process,client_service_name,server_service_name,
+            transport,scheme,version,method,host,target,status,reason,
             request_headers,response_headers,request_body,response_body,request_bytes,response_bytes,content_type,
             state,note,flow_started_us,connection_client_port)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(run_id,flow_id,sequence) DO UPDATE SET
             started_us=excluded.started_us,request_end_us=excluded.request_end_us,
             response_start_us=excluded.response_start_us,ended_us=excluded.ended_us,
@@ -162,6 +169,10 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
             server_pid=CASE WHEN @server_owner THEN excluded.server_pid ELSE exchanges.server_pid END,
             server_process=CASE WHEN @server_owner THEN excluded.server_process
                 ELSE exchanges.server_process END,
+            client_service_name=CASE WHEN @client_owner THEN excluded.client_service_name
+                ELSE exchanges.client_service_name END,
+            server_service_name=CASE WHEN @server_owner THEN excluded.server_service_name
+                ELSE exchanges.server_service_name END,
             transport=excluded.transport,scheme=excluded.scheme,version=excluded.version,method=excluded.method,
             host=excluded.host,target=excluded.target,status=excluded.status,reason=excluded.reason,
             request_headers=excluded.request_headers,response_headers=excluded.response_headers,
@@ -172,12 +183,14 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     )SQL");
     owners_ = Sqlite::prepare(database, R"SQL(
         UPDATE exchanges SET
-            client_pid=CASE WHEN ?10 THEN ?4 ELSE client_pid END,
-            client_process=CASE WHEN ?10 THEN ?5 ELSE client_process END,
-            client_path=CASE WHEN ?10 THEN ?6 ELSE client_path END,
-            client_account=CASE WHEN ?10 THEN ?7 ELSE client_account END,
-            server_pid=CASE WHEN ?11 THEN ?8 ELSE server_pid END,
-            server_process=CASE WHEN ?11 THEN ?9 ELSE server_process END
+            client_pid=CASE WHEN ?12 THEN ?4 ELSE client_pid END,
+            client_process=CASE WHEN ?12 THEN ?5 ELSE client_process END,
+            client_path=CASE WHEN ?12 THEN ?6 ELSE client_path END,
+            client_account=CASE WHEN ?12 THEN ?7 ELSE client_account END,
+            server_pid=CASE WHEN ?13 THEN ?8 ELSE server_pid END,
+            server_process=CASE WHEN ?13 THEN ?9 ELSE server_process END,
+            client_service_name=CASE WHEN ?12 THEN ?10 ELSE client_service_name END,
+            server_service_name=CASE WHEN ?13 THEN ?11 ELSE server_service_name END
         WHERE run_id=?1 AND flow_id=?2 AND sequence=?3
     )SQL");
     session_ = Sqlite::prepare(database, R"SQL(
@@ -223,7 +236,8 @@ void HttpSpyStore::write(const HttpExchange& exchange)
             exchange.server.text(), exchange.server.port);
     index = Sqlite::bindAt(statement, index, Sqlite::when(exchange.clientOwner.pid != 0, exchange.clientOwner.pid),
         exchange.clientOwner.name, exchange.clientOwner.path, account,
-        Sqlite::when(exchange.serverOwner.pid != 0, exchange.serverOwner.pid), exchange.serverOwner.name);
+        Sqlite::when(exchange.serverOwner.pid != 0, exchange.serverOwner.pid), exchange.serverOwner.name,
+        exchange.clientOwner.serviceName, exchange.serverOwner.serviceName);
     if (!exchange.ownersOnly)
         index = Sqlite::bindAt(statement, index, exchange.transport, exchange.scheme, exchange.version, exchange.method,
             exchange.host, exchange.target, Sqlite::when(exchange.status != 0, exchange.status), exchange.reason,

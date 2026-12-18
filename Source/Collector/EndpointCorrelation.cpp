@@ -127,6 +127,12 @@ void EndpointCorrelation::write(EndpointEvent& event)
         // Catalog endpoint certificates once; confirmation does not imply collector-side trust validation.
         Observation certificates;
         const auto& report = *event.report;
+        if (!report.owner.serviceName.empty())
+        {
+            detail["service_name"] = report.owner.serviceName;
+            if (report.raw)
+                event.detail = detail.dump();
+        }
         certificates.version = static_cast<uint16_t>(report.version);
         certificates.cipher = static_cast<uint16_t>(report.cipher);
         certificates.serverHello = report.success && report.cipher > 0;

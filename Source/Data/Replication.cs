@@ -125,9 +125,9 @@ public static class Replication
         "run_id,flow_id,first_us,last_us,source_address,source_port,destination_address,destination_port,ip_version," +
         "tls_version,tls_name,cipher_id,cipher_name,sni,offered_versions,offered_ciphers,offered_alpn,selected_alpn," +
         "state,detail,ech_offered,retry_seen,source_pid,source_process,source_path,source_process_started_us," +
-        "source_evidence,source_account,source_account_domain,source_account_sid,destination_pid," +
+        "source_evidence,source_account,source_account_domain,source_account_sid,source_service_name,destination_pid," +
         "destination_process,destination_path,destination_process_started_us,destination_evidence," +
-        "destination_account,destination_account_domain,destination_account_sid," +
+        "destination_account,destination_account_domain,destination_account_sid,destination_service_name," +
         "crypto_json,group_name,key_exchange,encryption,key_bits,hash_name,authentication," +
         "psk_mode,certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision").Split(',');
     private static readonly string[] CertificateColumns = ["sha256", "metadata_json", "der", "change_revision"];
@@ -146,7 +146,8 @@ public static class Replication
         "authentication", "psk_mode", "certificate_sha256", "alert", "close_reason", "sha256", "metadata_json",
         "provider", "kind", "result", "peer", "protocol", "cipher", "certificate_id", "detail_json", "role",
         "computer_name", "source_account", "source_account_domain", "source_account_sid",
-        "destination_account", "destination_account_domain", "destination_account_sid"
+        "destination_account", "destination_account_domain", "destination_account_sid",
+        "source_service_name", "destination_service_name"
     ];
     private static readonly HashSet<string> NullableColumns = [
         "stopped_us", "tls_version", "tls_name", "cipher_id", "cipher_name", "source_pid", "source_process_started_us",
@@ -225,6 +226,16 @@ public static class Replication
             "ALTER TABLE cipherazzi.metadata ADD COLUMN IF NOT EXISTS " +
             "database_id uuid NOT NULL DEFAULT gen_random_uuid()";
         await command.ExecuteNonQueryAsync(cancellation);
+
+        // Existing observations have no recorded service identity.
+        foreach (var column in new[] { "source_service_name", "destination_service_name" })
+        {
+            command.CommandText = sqlServer ?
+                $"IF COL_LENGTH('cipherazzi.connections','{column}') IS NULL " +
+                $"ALTER TABLE cipherazzi.connections ADD {column} nvarchar(max) NOT NULL DEFAULT N''" :
+                $"ALTER TABLE cipherazzi.connections ADD COLUMN IF NOT EXISTS {column} text NOT NULL DEFAULT ''";
+            await command.ExecuteNonQueryAsync(cancellation);
+        }
 
         // Index journal paging, change tracking, certificate discovery, and collector health.
         foreach (var (table, name, columns) in new[]
@@ -401,6 +412,9 @@ public static class Replication
     {
         // Copy one committed snapshot without decoding and retaining every row in managed memory.
         var names = string.Join(',', columns);
+        if (name == "connections" && !DatabaseSource.HasServiceNames(source))
+            names = string.Join(',', columns.Select(column => column is "source_service_name" or
+                "destination_service_name" ? $"'' AS {column}" : column));
         using var command = source.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = $"CREATE TEMP TABLE relay_{name} AS SELECT {names} FROM main.{name} WHERE 0";

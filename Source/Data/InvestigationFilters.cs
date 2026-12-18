@@ -194,13 +194,14 @@ internal static class InvestigationSql
         string[] Process(string side) => endpoint ?
             [$"CASE WHEN {role}='{side}' THEN {Json("assessment.process")} END",
              $"CASE WHEN {role}='{side}' THEN {Json("assessment.path")} END"] :
-            [$"c.{(side == "client" ? "source" : "destination")}_process",
-             $"c.{(side == "client" ? "source" : "destination")}_path"];
+            side == "client" ? [ObservationSql.SourceProcess, "c.source_path"] :
+            [ObservationSql.DestinationProcess, "c.destination_path"];
         string[] Fields(ObservationField field) => field switch
         {
             ObservationField.Computer => ["s.computer_name"],
             ObservationField.Process => endpoint ? [Json("assessment.process"), Json("assessment.path")] :
-                ["c.source_process", "c.source_path", "c.destination_process", "c.destination_path"],
+                [ObservationSql.SourceProcess, "c.source_path",
+                 ObservationSql.DestinationProcess, "c.destination_path"],
             ObservationField.ClientProcess => Process("client"),
             ObservationField.ServerProcess => Process("server"),
             ObservationField.ServerName => endpoint ? [$"COALESCE({Json("assessment.server_name")},e.peer)"] :
@@ -310,7 +311,8 @@ internal static class InvestigationSql
             string Field(string path) => source.JsonValue(document, "assessment." + path);
             conditions.Add(source.TextMatch(command,
                 ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol", "s.computer_name",
-                    Field("process"), Field("path"), Field("server_name"), Field("group_name"),
+                    Field("process"), Field("path"), source.JsonValue(document, "service_name"),
+                    Field("server_name"), Field("group_name"),
                     Field("crypto.group_class"), Field("crypto.transport"), Field("key_exchange"),
                     Field("authentication")], "@endpointPattern", query.Search));
             DatabaseSource.AddParameter(command, "@endpointPattern", "%" + Escape(query.Search) + "%");

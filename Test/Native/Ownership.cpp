@@ -209,6 +209,9 @@ void proxyOwnershipCoverage()
         exchange.responseBytes = 4;
         exchange.clientOwner = owner;
         exchange.serverOwner = owner;
+        exchange.clientOwner.name = exchange.serverOwner.name = "svchost.exe";
+        exchange.clientOwner.serviceName = "Test Client";
+        exchange.serverOwner.serviceName = "Test Server";
         std::vector<HttpExchange> batch{exchange};
         store.commit(batch, false);
         auto reader = openDb(path, SQLITE_OPEN_READONLY);
@@ -216,7 +219,8 @@ void proxyOwnershipCoverage()
         exchange.clientOwner = {};
         batch.push_back(exchange);
         store.commit(batch, false);
-        require(scalar(database, "SELECT count(*) FROM exchanges WHERE client_process='client.exe'") == 1,
+        require(scalar(database, "SELECT count(*) FROM exchanges WHERE client_process='svchost.exe' "
+            "AND client_service_name='Test Client' AND server_service_name='Test Server'") == 1,
             "An empty decoded ownership lookup erased an established identity");
         exchange.ownersOnly = true;
         exchange.responseBody.clear();
@@ -225,7 +229,8 @@ void proxyOwnershipCoverage()
         exchange.clientOwner = {.pid=owner.pid + 1};
         batch.push_back(exchange);
         store.commit(batch, false);
-        require(scalar(database, "SELECT count(*) FROM exchanges WHERE client_process='' AND client_path=''") == 1,
+        require(scalar(database, "SELECT count(*) FROM exchanges WHERE client_process='' AND client_path='' "
+            "AND client_service_name='' AND server_service_name='Test Server'") == 1,
             "A changed decoded PID retained fields from another process");
         require(scalar(database, "SELECT count(*) FROM exchanges WHERE hex(response_body)='6B657074' "
             "AND response_bytes=4 AND state='complete'") == 1, "An ownership update replaced message content");
@@ -233,7 +238,8 @@ void proxyOwnershipCoverage()
         batch.push_back(exchange);
         store.commit(batch, true);
         require(scalar(database, "SELECT count(*) FROM exchanges WHERE client_pid IS NULL AND server_pid IS NULL "
-            "AND client_process='' AND client_path='' AND client_account='' AND server_process=''") == 1,
+            "AND client_process='' AND client_path='' AND client_account='' AND server_process='' "
+            "AND client_service_name='' AND server_service_name=''") == 1,
             "The decoded store retained explicitly revoked process attribution");
         exchange.sequence = 99;
         batch.push_back(exchange);
@@ -640,9 +646,15 @@ void processLifetimeCoverage()
             "Evicted history was attributed to a surviving process instance");
     }
 
+    // Windows exposes System in the process list even when opening the kernel process is denied.
+    const auto systemOwner = Processes::describe(4, nowUs(), "test");
+    require(systemOwner.name == "System" && systemOwner.serviceName.empty() &&
+        Processes::describe(0, nowUs(), "test").name.empty(), "System and an absent owner were confused");
+
     // A missed process-exit event cannot extend a cached identity over the current process instance.
     ProcessAccess::reset(processes);
     const auto current = Processes::describe(GetCurrentProcessId(), nowUs(), "test");
+    require(current.serviceName.empty(), "A non-service process was assigned a service name");
     auto stale = current;
     stale.startedUs -= 1000000;
     stale.name = "recycled.exe";
@@ -721,7 +733,8 @@ void ownershipCorrectionCoverage()
     row.destinationOwner = {0xfffe0002, 1000000, "server.exe", "C:/server.exe", "test", "server", "LAB", "server-sid"};
     const char* cleared = "SELECT count(*) FROM connections WHERE source_pid IS NULL AND source_process='' "
         "AND source_path='' AND source_process_started_us IS NULL AND source_evidence='' AND source_account='' "
-        "AND source_account_domain='' AND source_account_sid='' AND destination_process='server.exe'";
+        "AND source_account_domain='' AND source_account_sid='' AND source_service_name='' "
+        "AND destination_process='server.exe'";
 
     // Late tuple and PID evidence recovers the saved capture bound without revisiting older precise connections.
     {
@@ -1033,12 +1046,15 @@ void ownershipCorrectionCoverage()
         const bool missingOpen = scenario == "missing-open";
         const bool late = scenario.starts_with("late-");
         auto observed = row;
+        observed.sourceOwner.name = "svchost.exe";
+        observed.sourceOwner.path = "C:/Windows/System32/svchost.exe";
+        observed.sourceOwner.serviceName = "Test Client";
         if (scenario == "late-close-reversed")
             std::swap(observed.source, observed.destination);
         Counters counters;
         Processes processes(counters);
         ProcessAccess::reset(processes);
-        ProcessAccess::remember(processes, row.sourceOwner, 10000000);
+        ProcessAccess::remember(processes, observed.sourceOwner, 10000000);
         ProcessAccess::remember(processes, row.destinationOwner, 10000000);
         ProcessAccess::event(processes, observed, row.sourceOwner.pid, 10, 2000000, false);
         ProcessAccess::event(processes, observed, row.destinationOwner.pid, 20, 2000000, false, true);
@@ -1059,7 +1075,8 @@ void ownershipCorrectionCoverage()
         auto connection = openDb(path);
         auto* reader = connection.get();
         sqlite3_busy_timeout(reader, 2000);
-        require(scalar(reader, "SELECT count(*) FROM connections WHERE source_process='old.exe'") == 1,
+        require(scalar(reader, "SELECT count(*) FROM connections WHERE source_process='svchost.exe' "
+            "AND source_service_name='Test Client'") == 1,
             "The initial owner was not published before correction");
         const auto revision = scalar(reader, "SELECT observation_revision FROM metadata");
         if (scenario == "late-close-reversed")
@@ -1088,7 +1105,8 @@ void ownershipCorrectionCoverage()
         const auto* corrected = scenario == "late-loss" ?
             "SELECT count(*) FROM connections WHERE source_pid IS NULL AND source_process='' AND source_path='' "
             "AND source_process_started_us IS NULL AND source_evidence='' AND source_account='' "
-            "AND source_account_domain='' AND source_account_sid='' AND destination_pid IS NULL "
+            "AND source_account_domain='' AND source_account_sid='' AND source_service_name='' "
+            "AND destination_pid IS NULL "
             "AND destination_process='' AND destination_path='' AND destination_process_started_us IS NULL "
             "AND destination_evidence='' AND destination_account='' AND destination_account_domain='' "
             "AND destination_account_sid=''" : cleared;

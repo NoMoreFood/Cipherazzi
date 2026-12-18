@@ -350,11 +350,13 @@ def main():
         previous = connection.execute('SELECT count(*) FROM exchanges').fetchone()[0]
         connection.execute('ALTER TABLE exchanges DROP COLUMN flow_started_us')
         connection.execute('ALTER TABLE exchanges DROP COLUMN connection_client_port')
+        connection.execute('ALTER TABLE exchanges DROP COLUMN client_service_name')
+        connection.execute('ALTER TABLE exchanges DROP COLUMN server_service_name')
         connection.execute('ALTER TABLE store DROP COLUMN journal_id')
         connection.execute('PRAGMA user_version=1')
     run(args.collector, output, 'upgrade.db', capture, keylog)
     with sqlite3.connect(upgraded) as connection:
-        assert connection.execute('PRAGMA user_version').fetchone()[0] == 3
+        assert connection.execute('PRAGMA user_version').fetchone()[0] == 4
         assert connection.execute('SELECT journal_id FROM store').fetchone()[0] == journal_id
         assert connection.execute('SELECT count(*) FROM exchanges').fetchone()[0] == 2 * previous
         assert connection.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
