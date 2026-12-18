@@ -62,6 +62,7 @@ internal sealed partial class MainForm : Form
     private readonly PropertyInspector details = new();
     private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly ViewerSettings settings;
+    private readonly ColumnViews connectionViews;
     private readonly WorkspaceTabs tabs = new()
     {
         Dock = DockStyle.Fill,
@@ -137,10 +138,11 @@ internal sealed partial class MainForm : Form
         };
         var open = new CommandButton { Text = "&Connect…", AutoSize = true };
         var configure = new CommandButton { Text = "&Options…", AutoSize = true };
+        var viewMenu = new CommandButton { Text = "&Views ▾", AutoSize = true, AccessibleName = "Column Views" };
         var help = new CommandButton { Text = "Help", AutoSize = true };
         live.Anchor = AnchorStyles.Left;
         live.Margin = new Padding(6, 3, 6, 3);
-        commands.Controls.AddRange([open, refresh, live, collect, report, configure, health, help]);
+        commands.Controls.AddRange([open, refresh, live, collect, report, viewMenu, configure, health, help]);
         databaseLabel.Text = "No Database Connected";
         databaseLabel.AutoSize = true;
         databaseLabel.Dock = DockStyle.None;
@@ -228,7 +230,6 @@ internal sealed partial class MainForm : Form
         ResultGrid.Configure(grid, sizeToFont: false);
         grid.Name = "ConnectionsGrid";
         grid.AccessibleName = "Observed Connections";
-        grid.AllowUserToOrderColumns = true;
         grid.AutoGenerateColumns = false;
         grid.VirtualMode = true;
         grid.CellValueNeeded += (_, e) =>
@@ -262,7 +263,7 @@ internal sealed partial class MainForm : Form
                 ToolTipText = column.Description
             });
         }
-        ApplyColumns();
+        connectionViews = new ColumnViews(settings, grid);
         var split = UiLayout.Split(Orientation.Horizontal, new(1300, 600), 370, firstMinimum: 140);
         split.Panel1.Controls.Add(grid);
         details.AccessibleName = "Selected Observation Details";
@@ -332,6 +333,7 @@ internal sealed partial class MainForm : Form
             (live, "Automatically update the current view as new observations arrive. " +
                 "Clear to pause viewer updates; collection continues. Older connection pages stay paused."),
             (configure, "Choose the viewer theme, refresh interval, page size, and displayed connection columns."),
+            (viewMenu, "Switch views, choose columns, or save the current column order and widths for this table."),
             (collect, "Start the collector in its own window with the options you choose. Shown only while no " +
                 "collector is running."),
             (health, "Show collector status, capture losses, inspection limits, and retention."),
@@ -348,7 +350,7 @@ internal sealed partial class MainForm : Form
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
             timer.Interval = this.settings.PollMilliseconds;
-            ApplyColumns();
+            connectionViews.Apply();
             ApplyTheme();
             ResetPages();
             foreach (var view in views)
@@ -356,13 +358,8 @@ internal sealed partial class MainForm : Form
                     view.Reset();
             await RefreshWorkspaceAsync(clear: true);
         };
-        var columnMenu = new ContextMenuStrip();
-        columnMenu.Items.Add("Display &Options…", null, (_, _) => configure.PerformClick());
-        grid.ColumnHeaderMouseClick += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Right)
-                columnMenu.Show(Cursor.Position);
-        };
+        viewMenu.ContextMenuStrip = ColumnViews.CreateMenu(viewMenu, () => ActiveView?.Tables ?? [connectionViews]);
+        viewMenu.Click += (_, _) => viewMenu.ContextMenuStrip.Show(viewMenu, new Point(0, viewMenu.Height));
         refresh.Click += async (_, _) => await RefreshWorkspaceAsync();
         health.Click += (_, _) => ShowText("Capture Health", diagnostics);
         details.CertificateRequested += async hash => await TrackAsync(OpenCertificateAsync(hash));
@@ -390,6 +387,7 @@ internal sealed partial class MainForm : Form
                 refresh.Enabled = true;
             }
             OpenSelectedView();
+            viewMenu.Visible = ActiveView is null || ActiveView.Tables.Count > 0;
             PauseViews(ActiveView);
             navigation.Visible = source is not null && tabs.SelectedIndex == 0;
             protocol.Visible = protocolLabel.Visible = incomplete.Visible =
@@ -563,18 +561,6 @@ internal sealed partial class MainForm : Form
         if (previousDark != UiTheme.Dark && IsHandleCreated)
             RecreateHandle();
         UiTheme.Apply(this);
-    }
-
-    private void ApplyColumns()
-    {
-        grid.CurrentCell = null;
-        foreach (var (column, index) in settings.Columns.Select((column, index) => (column, index)))
-        {
-            var item = grid.Columns[column.Name]!;
-            item.Visible = column.Visible;
-            item.Width = Math.Max(item.MinimumWidth, column.Width * DeviceDpi / UiTheme.DefaultDpi);
-            item.DisplayIndex = index;
-        }
     }
 
     private Query CurrentQuery() => (ActiveView is EndpointView ? endpointScope : connectionScope) with

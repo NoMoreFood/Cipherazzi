@@ -29,6 +29,7 @@ internal sealed class ReadinessView : JournalView
     private readonly Panel workspace = new() { AutoScroll = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
     private readonly TableLayoutPanel root;
     private readonly TableLayoutPanel body;
+    private readonly ColumnViews readinessColumns;
     private readonly ResultGrid grid = new()
     {
         Name = "ReadinessGrid",
@@ -145,8 +146,10 @@ internal sealed class ReadinessView : JournalView
             Column("FirstPercent", "Before %", 105), Column("LastPercent", "After %", 105)
         })
             changes.Columns.Add(column);
-        foreach (var table in new[] { grid, coverage, changes })
-            ConfigureColumns(table);
+        readinessColumns = ConfigureColumns(grid);
+        readinessColumns.Applied += ConfigureGrouping;
+        ConfigureColumns(coverage);
+        ConfigureColumns(changes);
         foreach (DataGridViewColumn column in grid.Columns)
             column.FillWeight = column.Width;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
@@ -330,15 +333,10 @@ internal sealed class ReadinessView : JournalView
     private void ConfigureGrouping()
     {
         var grouping = (string)dimension.SelectedItem!;
-        grid.Columns["Computer"]!.Visible = grouping == "Collector computer" ||
-            Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Computer" &&
-            column.Visible) == true;
+        grid.Columns["Computer"]!.Visible = grouping == "Collector computer" || readinessColumns.Includes("Computer");
         grid.Columns["Application"]!.Visible = grouping.EndsWith("application") &&
-            Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Application" &&
-            !column.Visible) != true;
-        grid.Columns["Peer"]!.Visible = grouping != "Collector computer" &&
-            Settings.ViewColumns.GetValueOrDefault(grid.Name)?.Any(column => column.Name == "Peer" &&
-            !column.Visible) != true;
+            readinessColumns.Includes("Application");
+        grid.Columns["Peer"]!.Visible = grouping != "Collector computer" && readinessColumns.Includes("Peer");
         if (grid.Columns.GetFirstColumn(DataGridViewElementStates.Visible) is null)
             grid.Columns["Peer"]!.Visible = true;
         grid.SetEmptyState("No Readiness Observations", "Widen the time range or clear the current filters.",

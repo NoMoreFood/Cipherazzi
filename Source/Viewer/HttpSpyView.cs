@@ -95,15 +95,16 @@ internal sealed class HttpSpyView : InvestigationView
             }
         };
         ConfigureJournalGrid(grid,
-            ("Time", "Started", 125), ("Process", "Process", 130), ("Method", "Method", 70), ("Status", "Status", 60),
-            ("Host", "Host", 170), ("Path", "Path", 260), ("Type", "Content Type", 120), ("Size", "Response", 80),
-            ("Duration", "Time (ms)", 80), ("Protocol", "Protocol", 130), ("State", "State", 85));
+            ("Time", "Started", 125), ("Process", "Process", 130), ("Method", "Method", 70), ("Status", "Status", 145),
+            ("Host", "Host", 170), ("Path", "Path", 260), ("Type", "Content Type", 145), ("Size", "Response", 145),
+            ("Duration", "Time (ms)", 145), ("Protocol", "Protocol", 130), ("State", "State", 145));
         foreach (var name in new[] { "Status", "Size", "Duration" })
             grid.Columns[name]!.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
 
         // The path takes the width the other columns leave, so long targets stay readable on wide windows.
         grid.Columns["Path"]!.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         grid.Columns["Path"]!.MinimumWidth = 200;
+        ConfigureColumns(grid);
         var menu = new ContextMenuStrip();
         menu.Items.AddRange([copyUrl, copyCurl, connection]);
         grid.ContextMenuStrip = menu;

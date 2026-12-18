@@ -8,6 +8,9 @@ internal sealed record ColumnSetting(string Name, bool Visible, int Width)
         new XAttribute("width", Width));
 }
 
+internal sealed record NamedColumnView(string Name, List<ColumnSetting> Columns);
+internal sealed record ColumnViewSet(string Selected, List<NamedColumnView> Saved);
+
 internal sealed class ViewerSettings
 {
     public const string DefaultsFileName = "Cipherazzi.Viewer.config";
@@ -50,6 +53,7 @@ internal sealed class ViewerSettings
     public int BaselineMinimumSamples { get; set; } = DefaultBaselineMinimumSamples;
     public List<SavedSearch> SavedSearches { get; set; } = [];
     public Dictionary<string, List<ColumnSetting>> ViewColumns { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ColumnViewSet> ColumnViewSets { get; set; } = new(StringComparer.Ordinal);
     public List<ColumnSetting> Columns { get; set; } =
         ColumnDefinitions.All.OrderBy(column => Array.IndexOf(DefaultColumnOrder, column.Name) is >= 0 and var index ?
             index : int.MaxValue).Select(column =>
@@ -100,7 +104,7 @@ internal sealed class ViewerSettings
         var view = root.Element("viewer") ?? throw new InvalidDataException("Missing viewer settings.");
         Content(view, ["theme", "live", "showHttp", "showLoopback", "pollMilliseconds", "pageSize",
             "analyticsMinutes", "analyticsRefreshSeconds", "topGroups", "baselineMinimumSamples"],
-            ["columns", "investigationColumns"]);
+            ["columns", "investigationColumns", "columnViews"]);
         int Number(XElement element, string name, int fallback, int min, int max)
         {
             var value = (int?)element.Attribute(name) ?? fallback;
@@ -201,6 +205,36 @@ internal sealed class ViewerSettings
                 viewColumns[name] = definitions;
             }
         }
+        // Named layouts retain only visible columns, in display order and device-independent widths.
+        var viewSets = new Dictionary<string, ColumnViewSet>(ColumnViewSets, StringComparer.Ordinal);
+        if (view.Element("columnViews") is { } layouts)
+        {
+            Content(layouts, [], ["grid"], repeated: true);
+            viewSets.Clear();
+            foreach (var table in layouts.Elements("grid"))
+            {
+                Content(table, ["name", "selected"], ["view"], repeated: true);
+                var name = (string?)table.Attribute("name") ?? "";
+                var selected = (string?)table.Attribute("selected") ?? "";
+                var savedViews = new List<NamedColumnView>();
+                foreach (var layout in table.Elements("view"))
+                {
+                    Content(layout, ["name"], ["column"], repeated: true);
+                    var title = (string?)layout.Attribute("name") ?? "";
+                    ColumnViews.ValidateName(name, title, savedViews);
+                    var entries = ReadColumns(layout, mainGrid: name == "ConnectionsGrid");
+                    if (entries.Count == 0 || entries.Count > ColumnDefinitions.All.Length ||
+                        entries.Any(item => !item.Visible || item.Name.Length is 0 or > MaximumGridNameLength) ||
+                        entries.Select(item => item.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() !=
+                            entries.Count)
+                        throw new InvalidDataException("A saved view contains invalid columns.");
+                    savedViews.Add(new(title, entries));
+                }
+                if (name.Length is 0 or > MaximumGridNameLength || selected.Length > ColumnViews.MaximumNameLength ||
+                    viewSets.Count >= MaximumViewGrids || !viewSets.TryAdd(name, new(selected, savedViews)))
+                    throw new InvalidDataException("Invalid or duplicate column view settings.");
+            }
+        }
         Theme = theme;
         Live = live;
         ShowHttp = showHttp;
@@ -216,9 +250,16 @@ internal sealed class ViewerSettings
         SavedSearches = searches;
         Columns = columns;
         ViewColumns = viewColumns;
+        ColumnViewSets = viewSets;
     }
 
-    public ViewerSettings Copy() => (ViewerSettings)MemberwiseClone();
+    public ViewerSettings Copy()
+    {
+        var copy = (ViewerSettings)MemberwiseClone();
+        copy.ColumnViewSets = new(ColumnViewSets, StringComparer.Ordinal);
+        copy.ViewColumns = new(ViewColumns, StringComparer.Ordinal);
+        return copy;
+    }
 
     public void Save(string path)
     {
@@ -232,7 +273,11 @@ internal sealed class ViewerSettings
                 new XAttribute("baselineMinimumSamples", BaselineMinimumSamples),
                 new XElement("columns", Columns.Select(column => column.ToXml())),
                 new XElement("investigationColumns", ViewColumns.Select(table => new XElement("grid",
-                    new XAttribute("name", table.Key), table.Value.Select(column => column.ToXml()))))),
+                    new XAttribute("name", table.Key), table.Value.Select(column => column.ToXml())))),
+                new XElement("columnViews", ColumnViewSets.Select(table => new XElement("grid",
+                    new XAttribute("name", table.Key), new XAttribute("selected", table.Value.Selected),
+                    table.Value.Saved.Select(layout => new XElement("view", new XAttribute("name", layout.Name),
+                        layout.Columns.Select(column => column.ToXml()))))))),
             new XElement("findings", new XAttribute("minimumTls", Policy.MinimumTls),
                 new XAttribute("minimumDhBits", Policy.MinimumDhBits),
                 new XAttribute("warnMissingEms", Policy.WarnMissingEms)),
@@ -257,23 +302,21 @@ internal sealed class SettingsDialog : Form
         OverwritePrompt = true
     };
 
-    private sealed record Item(ColumnSetting Setting)
+    private sealed record Item(ColumnSetting Setting, string Caption)
     {
-        public override string ToString()
-        {
-            var column = ColumnDefinitions.All.Single(c => c.Name == Setting.Name);
-            return column.Caption + "  [" + column.Category + "]";
-        }
+        public override string ToString() => Caption;
     }
 
-    public SettingsDialog(ViewerSettings settings, DataGridView grid)
+    public SettingsDialog(ViewerSettings settings, DataGridView grid, ColumnViews? editor = null,
+        string? editName = null)
     {
-        Text = "Display Options";
+        var mode = editName switch { null => "Choose Columns", "" => "Save View As", _ => "Edit View" };
+        Text = editor is null ? "Display Options" : $"{mode} — {editor.Title}";
         Font = grid.Font;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
-        ClientSize = new Size(650, 650);
-        MinimumSize = new Size(570, 620);
+        ClientSize = editor is null ? new Size(650, 650) : new Size(590, 510);
+        MinimumSize = editor is null ? new Size(570, 620) : new Size(490, 360);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
         var root = new TableLayoutPanel
@@ -338,6 +381,7 @@ internal sealed class SettingsDialog : Form
         AddField("&Theme", theme);
         AddField("&Refresh (ms)", poll);
         AddField("Ro&ws / Page", page);
+        controls.Visible = editor is null;
         root.Controls.Add(controls, 0, 0);
         root.SetColumnSpan(controls, 2);
 
@@ -358,6 +402,7 @@ internal sealed class SettingsDialog : Form
             AccessibleName = "Show Loopback Traffic"
         };
         traffic.Controls.AddRange([showHttp, showLoopback]);
+        traffic.Visible = editor is null;
         root.Controls.Add(traffic, 0, 1);
         root.SetColumnSpan(traffic, 2);
         var help = new Label
@@ -377,15 +422,27 @@ internal sealed class SettingsDialog : Form
             HorizontalScrollbar = true,
             AccessibleName = "Displayed Columns"
         };
-        var columns = new List<Item>();
-        foreach (var column in grid.Columns.Cast<DataGridViewColumn>().OrderBy(column => column.DisplayIndex))
-            columns.Add(new Item(new(column.Name, column.Visible,
-                Math.Clamp(column.Width * UiTheme.DefaultDpi / grid.DeviceDpi,
-                    ViewerSettings.MinimumColumnWidth, ViewerSettings.MaximumColumnWidth))));
+        Item Describe(ColumnSetting column)
+        {
+            var caption = grid.Columns[column.Name]!.HeaderText;
+            if (grid.Name == "ConnectionsGrid")
+                caption += "  [" + ColumnDefinitions.All.Single(item => item.Name == column.Name).Category + "]";
+            return new(column, caption);
+        }
+        var initial = editor?.CurrentColumns() ?? ColumnViews.Capture(grid);
+        var columns = initial.Select(Describe).ToList();
+        var viewName = editName is null ? null : new InputTextBox
+        {
+            Dock = DockStyle.Fill,
+            AccessibleName = "View Name",
+            MaxLength = ColumnViews.MaximumNameLength,
+            PlaceholderText = "Name This View",
+            Text = editName
+        };
         var find = new InputTextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = "Column Name or Category",
+            PlaceholderText = grid.Name == "ConnectionsGrid" ? "Column Name or Category" : "Column Name",
             AccessibleName = "Find Columns"
         };
         var search = new TableLayoutPanel
@@ -396,8 +453,14 @@ internal sealed class SettingsDialog : Form
             Margin = new Padding(0, 0, 0, 6)
         };
         search.StretchColumns(1);
-        search.Controls.Add(new Label { Text = "&Find Columns", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        search.Controls.Add(find, 1, 0);
+        void AddInput(string caption, InputTextBox input, int row)
+        {
+            search.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            search.Controls.Add(input, 1, row);
+        }
+        if (viewName is not null)
+            AddInput("View &Name", viewName, 0);
+        AddInput("&Find Columns", find, viewName is null ? 0 : 1);
         root.Controls.Add(search, 0, 3);
         root.SetColumnSpan(search, 2);
         root.Controls.Add(list, 0, 4);
@@ -446,9 +509,13 @@ internal sealed class SettingsDialog : Form
             list.EndUpdate();
             populating = false;
             UpdateSelection();
-            help.Text = find.Text.Length == 0 ?
-                "Choose displayed columns. Drag headers or use Move Up / Down to change their order." :
-                $"{list.Items.Count:N0} matching columns. Clear the search to change column order.";
+            help.Text = find.Text.Length > 0 ?
+                $"{list.Items.Count:N0} matching columns. Clear the search to change column order." :
+                editor is not null && editName is null ?
+                    "Apply saves this layout as My Columns. Drag table headers to adjust widths." :
+                    "Choose displayed columns. Drag headers or use Move Up / Down to change their order.";
+            if (grid.Name == "ReadinessGrid")
+                help.Text += " Group By controls when the application and server columns appear.";
         }
         list.ItemCheck += (_, e) =>
         {
@@ -463,7 +530,7 @@ internal sealed class SettingsDialog : Form
         down.Click += (_, _) => Move(1);
         reset.Click += (_, _) =>
         {
-            columns = new ViewerSettings().Columns.Select(column => new Item(column)).ToList();
+            columns = (editor?.Defaults ?? new ViewerSettings().Columns).Select(Describe).ToList();
             find.Clear();
             Populate();
         };
@@ -478,33 +545,52 @@ internal sealed class SettingsDialog : Form
             Margin = new Padding(3, 6, 3, 6)
         };
         root.Controls.Add(remember, 0, 5);
-        var apply = new CommandButton { Text = "&Apply", AutoSize = true };
+        remember.Visible = editor is null;
+        var apply = new CommandButton { Text = editName is null ? "&Apply" : "&Save View", AutoSize = true };
         var export = new CommandButton { Text = "&Export Defaults…", AutoSize = true };
+        export.Visible = editor is null;
         var actions = UiLayout.DialogButtons(out var cancel, export, apply);
         root.Controls.Add(actions, 0, 6);
         root.SetColumnSpan(actions, 2);
-        ViewerSettings? Candidate()
+        List<ColumnSetting>? Selection()
         {
             if (columns.All(item => !item.Setting.Visible))
             {
                 MessageBox.Show(this, "At least one displayed column is required.", Text);
                 return null;
             }
+            return columns.Select(item => item.Setting).ToList();
+        }
+        ViewerSettings Candidate(List<ColumnSetting> chosen)
+        {
             var candidate = settings.Copy();
             candidate.Theme = theme.Text;
             candidate.PollMilliseconds = (int)poll.Value;
             candidate.PageSize = (int)page.Value;
             candidate.ShowHttp = showHttp.Checked;
             candidate.ShowLoopback = showLoopback.Checked;
-            candidate.Columns = columns.Select(item => item.Setting).ToList();
+            if (!candidate.ColumnViewSets.TryGetValue(grid.Name, out var current) ||
+                current.Selected.Length == 0 || !initial.SequenceEqual(chosen))
+            {
+                candidate.Columns = chosen;
+                if (candidate.ColumnViewSets.TryGetValue(grid.Name, out var selected))
+                    candidate.ColumnViewSets[grid.Name] = selected with { Selected = "" };
+            }
             return candidate;
         }
         apply.Click += (_, _) =>
         {
-            if (Candidate() is not { } candidate)
+            if (Selection() is not { } chosen)
                 return;
             try
             {
+                if (editor is not null)
+                {
+                    editor.Save(viewName?.Text.Trim() ?? "", editName, chosen);
+                    DialogResult = DialogResult.OK;
+                    return;
+                }
+                var candidate = Candidate(chosen);
                 if (remember.Checked)
                     candidate.Save(settings.PersistencePath);
                 settings.Theme = candidate.Theme;
@@ -513,6 +599,7 @@ internal sealed class SettingsDialog : Form
                 settings.PollMilliseconds = candidate.PollMilliseconds;
                 settings.PageSize = candidate.PageSize;
                 settings.Columns = candidate.Columns;
+                settings.ColumnViewSets = candidate.ColumnViewSets;
                 DialogResult = DialogResult.OK;
             }
             catch (Exception error) when (error is IOException or InvalidDataException or
@@ -523,8 +610,9 @@ internal sealed class SettingsDialog : Form
         };
         export.Click += (_, _) =>
         {
-            if (Candidate() is not { } candidate)
+            if (Selection() is not { } chosen)
                 return;
+            var candidate = Candidate(chosen);
             using var dialog = SettingsDialog.ExportDialog();
             if (dialog.ShowDialog(this) != DialogResult.OK)
                 return;
@@ -543,10 +631,13 @@ internal sealed class SettingsDialog : Form
         // Keep each option with its label and align column commands at every text and DPI scale.
         void UpdateTextMetrics()
         {
-            var padding = SystemInformation.VerticalScrollBarWidth + 12 * DeviceDpi / UiTheme.DefaultDpi;
-            theme.FitItems(padding);
-            poll.Width = TextRenderer.MeasureText("10000", Font).Width + padding;
-            page.Width = TextRenderer.MeasureText("2000", Font).Width + padding;
+            if (editor is null)
+            {
+                var padding = SystemInformation.VerticalScrollBarWidth + 12 * DeviceDpi / UiTheme.DefaultDpi;
+                theme.FitItems(padding);
+                poll.Width = TextRenderer.MeasureText("10000", Font).Width + padding;
+                page.Width = TextRenderer.MeasureText("2000", Font).Width + padding;
+            }
             foreach (var button in new[] { up, down, reset })
                 button.MinimumSize = Size.Empty;
             var width = new[] { up, down, reset }.Max(button => button.GetPreferredSize(Size.Empty).Width);

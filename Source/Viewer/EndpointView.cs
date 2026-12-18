@@ -18,6 +18,7 @@ internal sealed class EndpointView : JournalView
             ("Time", "Observed", 155), ("Provider", "Provider", 145), ("Kind", "Event", 160),
             ("Result", "Endpoint Evidence", 280), ("Pid", "Emitting PID", 100), ("Peer", "Peer", 180),
             ("Protocol", "Protocol", 85), ("Cipher", "Cipher", 240), ("Certificate", "Certificate ID", 170));
+        ConfigureColumns(grid);
         var split = UiLayout.Split(Orientation.Horizontal, new(1200, 600), 340);
         split.Panel1.Controls.Add(grid);
         split.Panel2.Controls.Add(details);

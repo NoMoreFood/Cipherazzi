@@ -397,19 +397,25 @@ internal static class Program
                     $"The inspector has no categories (sort={details.Grid.PropertySort}).");
                 var tabs = controls.OfType<TabControl>().Single(tabControl =>
                     tabControl.AccessibleName == "Workspace Views");
+                var viewButton = controls.OfType<Button>().Single(button => button.AccessibleName == "Column Views");
+                CheckColumnViews(window, grid, viewButton, settings, output);
                 for (var index = 1; index <= 3; ++index)
                 {
                     tabs.SelectedIndex = index;
                     await Task.Delay(900);
+                    Require(viewButton.Visible == (index != 1), "Column views should only appear for tables.");
                     Require(!Descendants(tabs.TabPages[index]).OfType<Label>().Any(label =>
                         label.Text.Contains("unavailable", StringComparison.OrdinalIgnoreCase)),
                         "A new workspace tab could not load.");
                     if (index == 2)
                     {
+                        ViewCommand(viewButton.ContextMenuStrip!, "Handshake Latency").PerformClick();
                         Descendants(tabs.TabPages[index]).OfType<ComboBox>()
                             .Single(control => control.AccessibleName == "Analytics Grouping")
                             .SelectedItem = "Transport";
                         var table = Descendants(tabs.TabPages[index]).OfType<DataGridView>().Single();
+                        Require(!table.Columns["Percent"]!.Visible && table.Columns["Mean"]!.DisplayIndex == 1,
+                            "The Analytics preset did not switch fields independently.");
                         await Until(() => table.RowCount > 0 && table.Rows.Cast<DataGridViewRow>().Sum(row =>
                             Convert.ToInt64(row.Cells["Count"].Value)) == fixtureRows + 3);
                         Require(table.RowCount > 0 && table.Rows.Cast<DataGridViewRow>().Sum(row =>
@@ -418,10 +424,39 @@ internal static class Program
                         Require(table.Columns.Cast<DataGridViewColumn>().All(column => column.Width >=
                             TextRenderer.MeasureText(column.HeaderText, table.Font).Width + 8),
                             "An analytics header was clipped.");
+
+                        // A quick column toggle must retain the adjusted width at the current display scale.
+                        table.Columns["Name"]!.Width = 480;
+                        ViewCommand(viewButton.ContextMenuStrip!, "Show Columns").DropDownItems
+                            .OfType<ToolStripMenuItem>().Single(item => item.Text == "Share (%)").PerformClick();
+                        using var reopened = new AnalyticsView(ViewerSettings.Load(settings.PersistencePath), false);
+                        var restored = Descendants(reopened).OfType<DataGridView>().Single();
+                        Require(restored.Columns["Percent"]!.Visible && restored.Columns["Mean"]!.DisplayIndex == 1 &&
+                            Math.Abs(restored.Columns["Name"]!.Width - 480) <= 1,
+                            "Analytics lost the customized preset or applied the display scale twice.");
                     }
                     Save(window, Path.Combine(output, $"tab-{index}.png"));
                 }
+                tabs.SelectedIndex = 4;
+                var readiness = Descendants(tabs.SelectedTab!).OfType<ReadinessView>().Single();
+                var cohorts = Descendants(readiness).OfType<DataGridView>().Single(t => t.Name == "ReadinessGrid");
+                var grouping = Descendants(readiness).OfType<ComboBox>()
+                    .Single(c => c.AccessibleName == "Readiness Grouping");
+                await Until(() => readiness.Snapshot is not null);
+                ViewCommand(viewButton.ContextMenuStrip!, "PQC Readiness").DropDownItems
+                    .OfType<ToolStripMenuItem>().Single(item => item.Text == "Evidence Gaps").PerformClick();
+                grouping.SelectedItem = "Collector computer";
+                await Until(() => readiness.Snapshot is not null && !cohorts.Columns["Application"]!.Visible);
+                ViewCommand(cohorts.Columns["Total"]!.HeaderCell.ContextMenuStrip!, "Show Columns").DropDownItems
+                    .OfType<ToolStripMenuItem>().Single(item => item.Text == "Transport").PerformClick();
+                grouping.SelectedItem = "Client application";
+                await Until(() => readiness.Snapshot is not null && cohorts.Columns["Application"]!.Visible);
+                Require(cohorts.Columns["KeyReasons"]!.Visible && cohorts.Columns["Transport"]!.Visible &&
+                    cohorts.Columns["Peer"]!.Visible && !cohorts.Columns["PqKey"]!.Visible,
+                    "Editing a grouped view lost fields that were temporarily hidden.");
                 tabs.SelectedIndex = 0;
+                Require(grid.Columns["ClientServiceName"]!.Visible && grid.Columns["Cipher"]!.Visible,
+                    "Switching tabs changed the selected connection view.");
                 window.ClientSize = new Size(1440, 900);
                 Save(window, Path.Combine(output, "streaming.png"));
                 window.ClientSize = new Size(1000, 650);
@@ -575,6 +610,76 @@ internal static class Program
           ]
         }
         """;
+
+    private static ToolStripMenuItem ViewCommand(ContextMenuStrip menu, string text)
+    {
+        // Populate the real menu without displaying a floating popup on the user's desktop.
+        typeof(ContextMenuStrip).GetMethod("OnOpening",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(menu, [new System.ComponentModel.CancelEventArgs()]);
+        return menu.Items.OfType<ToolStripMenuItem>().Single(item =>
+            item.Text == text.Replace("&", "&&") || item.Text?.Replace("&", "") == text);
+    }
+
+    private static void CheckColumnViews(Form window, DataGridView grid, Button button, ViewerSettings settings,
+        string output)
+    {
+        // Exercise a preset that hides the focused column, then capture a resized and reordered layout.
+        var menu = button.ContextMenuStrip!;
+        grid.CurrentCell = grid.Rows[4].Cells["Findings"];
+        ViewCommand(menu, "Process and Service Ownership").PerformClick();
+        Require(grid.CurrentRow?.Index == 4 && grid.CurrentCell!.Visible &&
+            grid.Columns["ClientServiceName"]!.Visible && !grid.Columns["Findings"]!.Visible,
+            "A column change lost selection or kept the hidden cell active.");
+        var service = grid.Columns["ClientServiceName"]!;
+        service.DisplayIndex = 0;
+        service.Width = 420;
+        const string name = "Services & TLS Δ";
+        Exception? failure = null;
+        window.BeginInvoke(() =>
+        {
+            var editor = Application.OpenForms.OfType<SettingsDialog>().Single();
+            try
+            {
+                var controls = Descendants(editor).ToList();
+                controls.OfType<TextBox>().Single(c => c.AccessibleName == "View Name").Text = name;
+                controls.OfType<TextBox>().Single(c => c.AccessibleName == "Find Columns").Text = "Cipher Suite";
+                var list = controls.OfType<CheckedListBox>().Single();
+                var index = Enumerable.Range(0, list.Items.Count).Single(i =>
+                    list.Items[i]!.ToString()!.StartsWith("Cipher Suite  ["));
+                list.SetItemChecked(index, true);
+                Save(editor, Path.Combine(output, "save-view.png"));
+                controls.OfType<Button>().Single(c => c.Text == "&Save View").PerformClick();
+            }
+            catch (Exception error)
+            {
+                failure = error;
+                editor.Close();
+            }
+        });
+        ViewCommand(service.HeaderCell.ContextMenuStrip!, "Save View As…").PerformClick();
+        if (failure is not null)
+            throw failure;
+        ViewCommand(menu, "Default").PerformClick();
+        Require(!service.Visible && grid.Columns["Time"]!.Visible, "The default view was not restored.");
+        ViewCommand(menu, "My Columns").PerformClick();
+        Require(!grid.Columns["Time"]!.Visible && grid.Columns["NegotiationTruncated"]!.Visible,
+            "A preset replaced the user's personal columns.");
+        ViewCommand(menu, name).PerformClick();
+        Require(service.Visible && service.DisplayIndex == 0 && Math.Abs(service.Width - 420) <= 1 &&
+            grid.Columns["Cipher"]!.Visible && ViewCommand(menu, name).Checked,
+            "Switching views lost the custom column order, width, or checked fields.");
+
+        // Recreate the window from disk, independently of the in-memory column objects.
+        var loaded = ViewerSettings.Load(settings.PersistencePath);
+        Require(loaded.Warning is null && loaded.ColumnViewSets[grid.Name].Selected == name,
+            "The saved view did not round-trip through the viewer configuration.");
+        using var reopened = new MainForm(null, loaded);
+        var restored = Descendants(reopened).OfType<DataGridView>().Single(item => item.Name == grid.Name);
+        Require(restored.Columns["ClientServiceName"]!.DisplayIndex == 0 && restored.Columns["Cipher"]!.Visible &&
+            Math.Abs(restored.Columns["ClientServiceName"]!.Width - 420) <= 1,
+            "The restarted viewer did not restore the selected custom view.");
+    }
 
     internal static IEnumerable<Control> Descendants(Control control)
     {

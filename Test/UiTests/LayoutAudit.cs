@@ -144,6 +144,23 @@ internal static class LayoutAudit
                         Capture(options, $"{theme.ToLowerInvariant()}-columns-{font}", output, frames);
                         options.Close();
 
+                        // The view editor uses the same picker with a name field and a shorter command row.
+                        var readiness = Descendants(window).OfType<ReadinessView>().Single();
+                        var table = Descendants(readiness).OfType<DataGridView>()
+                            .Single(t => t.Name == "ReadinessGrid");
+                        using var editor = new SettingsDialog(settings, table, readiness.Tables[0], "Evidence Review")
+                        {
+                            Font = new Font("Segoe UI", font),
+                            ShowInTaskbar = false,
+                            StartPosition = FormStartPosition.Manual,
+                            Location = new Point(-20000, -20000)
+                        };
+                        editor.Show(window);
+                        editor.Size = editor.MinimumSize;
+                        await Task.Delay(80);
+                        Capture(editor, $"{theme.ToLowerInvariant()}-view-{font}", output, frames);
+                        editor.Close();
+
                         using var connection = new ConnectionDialog(null)
                         {
                             Font = new Font("Segoe UI", font),

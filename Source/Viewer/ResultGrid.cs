@@ -116,8 +116,8 @@ internal sealed class ResultGrid : DataGridView
 
     public void RestorePosition((int Selected, int FirstVisible) position)
     {
-        if (position.Selected >= 0)
-            CurrentCell = Rows[position.Selected].Cells[0];
+        if (position.Selected >= 0 && Columns.GetFirstColumn(DataGridViewElementStates.Visible) is { } column)
+            CurrentCell = Rows[position.Selected].Cells[column.Index];
         if (position.FirstVisible >= 0)
             FirstDisplayedScrollingRowIndex = position.FirstVisible;
     }

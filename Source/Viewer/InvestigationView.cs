@@ -22,6 +22,7 @@ internal static class ViewCancellation
 internal abstract class InvestigationView : UserControl
 {
     protected readonly ViewerSettings Settings;
+    internal List<ColumnViews> Tables { get; } = [];
     protected readonly Label Status = new()
     {
         AutoSize = true,
@@ -83,6 +84,13 @@ internal abstract class InvestigationView : UserControl
             bar.Controls.Add(actions[column], column, 0);
         bar.Controls.Add(Status, actions.Length, 0);
         return bar;
+    }
+
+    protected ColumnViews ConfigureColumns(ResultGrid grid)
+    {
+        var views = new ColumnViews(Settings, grid);
+        Tables.Add(views);
+        return views;
     }
 
     protected static void ConfigureJournalGrid(ResultGrid grid,
@@ -379,50 +387,4 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
         DateTimeOffset.UtcNow.AddMinutes(-minutes).ToUnixTimeMilliseconds() * DatabaseSource.MicrosecondsPerMillisecond;
     protected static DataGridViewCell FirstVisibleCell(DataGridViewRow row) => row.Cells.Cast<DataGridViewCell>()
         .Where(cell => cell.OwningColumn!.Visible).MinBy(cell => cell.OwningColumn!.DisplayIndex)!;
-
-    protected void ConfigureColumns(ResultGrid grid)
-    {
-        // Persist each investigation grid independently; header menus keep advanced fields available.
-        if (Settings.ViewColumns.TryGetValue(grid.Name, out var configured))
-        {
-            foreach (var setting in configured)
-            {
-                if (grid.Columns[setting.Name] is not { } column)
-                    continue;
-                column.Visible = setting.Visible;
-                column.Width = setting.Width;
-            }
-            if (grid.Columns.Cast<DataGridViewColumn>().All(column => !column.Visible))
-                grid.Columns[0].Visible = true;
-        }
-        var menu = new ContextMenuStrip();
-        foreach (DataGridViewColumn column in grid.Columns)
-        {
-            var item = new ToolStripMenuItem(column.HeaderText) { CheckOnClick = true, Checked = column.Visible };
-            item.Click += (_, _) =>
-            {
-                if (!item.Checked && grid.Columns.Cast<DataGridViewColumn>().Count(value => value.Visible) == 1)
-                {
-                    item.Checked = true;
-                    return;
-                }
-                column.Visible = item.Checked;
-                Settings.ViewColumns[grid.Name] = grid.Columns.Cast<DataGridViewColumn>().Select(value =>
-                    new ColumnSetting(value.Name, value.Visible,
-                        Math.Clamp(value.Width, ViewerSettings.MinimumColumnWidth, ViewerSettings.MaximumColumnWidth)))
-                    .ToList();
-                try { Settings.Save(Settings.PersistencePath); }
-                catch (Exception error) when (
-                    error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
-                { Status.Text = "Column settings could not be saved. " + error.Message; }
-            };
-            menu.Items.Add(item);
-        }
-        grid.ColumnHeaderMouseClick += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Right)
-                menu.Show(Cursor.Position);
-        };
-        grid.Disposed += (_, _) => menu.Dispose();
-    }
 }

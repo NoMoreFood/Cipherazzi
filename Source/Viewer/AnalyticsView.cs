@@ -102,6 +102,7 @@ internal sealed class AnalyticsView : JournalView
                     column.ToolTipText =
                         "Observed complete ClientHello to ServerHello interval; excludes handshake completion.";
             }
+            ConfigureColumns(grid);
             grid.CellDoubleClick += (_, e) =>
             {
                 if (e.RowIndex >= 0 && grid.Rows[e.RowIndex].Cells[0].Value is string value &&
