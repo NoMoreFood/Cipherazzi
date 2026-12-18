@@ -933,103 +933,94 @@ void Processes::snapshot()
 void Processes::udpOwner(Observation& observation)
 {
     const auto timestamp = nowUs();
-    const bool knownBinding = std::ranges::any_of(udpSnapshot_, [&](const Connection& binding)
-    {
-        return (binding.local.family == observation.source.family &&
-            binding.local.port == observation.source.port) ||
-            (binding.local.family == observation.destination.family &&
-                binding.local.port == observation.destination.port);
-    });
+    const bool ipv6 = observation.source.family == 6;
+    auto& snapshot = udpSnapshots_[ipv6 ? 1 : 0];
 
-    // A newly opened socket must not inherit an earlier binding snapshot for its first observation.
-    if (timestamp - udpSnapshotUs_ >= SnapshotIntervalUs || (!knownBinding && observation.firstUs >= udpSnapshotUs_))
+    // A binding recorded before this packet cannot prove the socket still owns the port.
+    if (observation.lastUs > snapshot.sampledUs || timestamp - snapshot.sampledUs >= SnapshotIntervalUs)
     {
-        udpSnapshotUs_ = timestamp;
-        udpSnapshot_.clear();
-        udpAddresses_.clear();
+        snapshot.sampledUs = timestamp;
+        snapshot.bindings.clear();
+        snapshot.addresses.clear();
+
+        // Sample the relevant family first. A single service can own thousands of ports.
+        const ADDRESS_FAMILY family = ipv6 ? AF_INET6 : AF_INET;
+        const auto buffer = ownershipTable([family](void* table, ULONG* size)
+        {
+            return GetExtendedUdpTable(table, size, FALSE, family, UDP_TABLE_OWNER_MODULE, 0);
+        }, 16 * 1024 * 1024);
+        if (buffer.empty())
+        {
+            ++counters_.processEventsLost;
+            return;
+        }
+        auto add = [&](Endpoint local, uint32_t pid, int64_t created)
+        {
+            if (pid && local.port)
+                snapshot.bindings.push_back({local, pid, filetimeUs(created)});
+        };
+        if (ipv6)
+            tableRows<MIB_UDP6TABLE_OWNER_MODULE>(buffer, [&](const MIB_UDP6ROW_OWNER_MODULE& entry)
+                { add(tableEndpoint(entry.ucLocalAddr, entry.dwLocalPort), entry.dwOwningPid,
+                    entry.liCreateTimestamp.QuadPart); });
+        else
+            tableRows<MIB_UDPTABLE_OWNER_MODULE>(buffer, [&](const MIB_UDPROW_OWNER_MODULE& entry)
+                { add(tableEndpoint(entry.dwLocalAddr, entry.dwLocalPort), entry.dwOwningPid,
+                    entry.liCreateTimestamp.QuadPart); });
+
+        // A wildcard socket can own only an address assigned to this computer.
         MIB_UNICASTIPADDRESS_TABLE* raw = nullptr;
-        if (GetUnicastIpAddressTable(AF_UNSPEC, &raw) == NO_ERROR)
+        if (GetUnicastIpAddressTable(family, &raw) == NO_ERROR)
         {
             std::unique_ptr<MIB_UNICASTIPADDRESS_TABLE, decltype(&FreeMibTable)> addresses(raw, FreeMibTable);
             for (ULONG i = 0; i < addresses->NumEntries; ++i)
             {
                 const auto& address = addresses->Table[i].Address;
                 Endpoint local;
-                local.family = address.si_family == AF_INET ? 4 : 6;
-                if (local.family == 4)
-                    std::memcpy(local.address.data(), &address.Ipv4.sin_addr, 4);
-                else
+                local.family = ipv6 ? 6 : 4;
+                if (ipv6)
                     std::memcpy(local.address.data(), &address.Ipv6.sin6_addr, 16);
-                udpAddresses_.push_back(local);
+                else
+                    std::memcpy(local.address.data(), &address.Ipv4.sin_addr, 4);
+                snapshot.addresses.push_back(local);
             }
-        }
-        std::unordered_map<uint32_t, Owner> owners;
-        for (const auto family : {AF_INET, AF_INET6})
-        {
-            const auto buffer = ownershipTable([family](void* table, ULONG* size)
-            {
-                return GetExtendedUdpTable(table, size, FALSE, family, UDP_TABLE_OWNER_MODULE, 0);
-            }, 16 * 1024 * 1024);
-            if (buffer.empty())
-            {
-                ++counters_.processEventsLost;
-                continue;
-            }
-            auto add = [&](Endpoint local, uint32_t pid, int64_t created)
-            {
-                if (!pid || !local.port || udpSnapshot_.size() >= 65536)
-                    return;
-                const auto& owner = snapshotOwner(owners, pid, timestamp, "UDP binding snapshot; peer not confirmed");
-                udpSnapshot_.push_back({local, owner, filetimeUs(created), timestamp});
-            };
-            if (family == AF_INET)
-                tableRows<MIB_UDPTABLE_OWNER_MODULE>(buffer, [&](const MIB_UDPROW_OWNER_MODULE& entry)
-                    { add(tableEndpoint(entry.dwLocalAddr, entry.dwLocalPort), entry.dwOwningPid,
-                        entry.liCreateTimestamp.QuadPart); });
-            else
-                tableRows<MIB_UDP6TABLE_OWNER_MODULE>(buffer, [&](const MIB_UDP6ROW_OWNER_MODULE& entry)
-                    { add(tableEndpoint(entry.ucLocalAddr, entry.dwLocalPort), entry.dwOwningPid,
-                        entry.liCreateTimestamp.QuadPart); });
         }
     }
-    if (udpSnapshotUs_ < observation.lastUs || udpSnapshotUs_ - observation.lastUs > SnapshotMaxAgeUs)
+    if (snapshot.sampledUs < observation.lastUs || snapshot.sampledUs - observation.lastUs > SnapshotMaxAgeUs)
         return;
 
-    // A shared UDP binding is ambiguous; assign an owner only when every matching binding agrees.
+    // A shared UDP binding is ambiguous unless every matching socket belongs to one process lifetime.
     for (const auto* endpoint : {&observation.source, &observation.destination})
     {
-        const bool localAddress = std::ranges::any_of(udpAddresses_, [&](const Endpoint& address)
+        const bool localAddress = std::ranges::any_of(snapshot.addresses, [&](const Endpoint& address)
         {
             return address.family == endpoint->family && address.address == endpoint->address;
         });
-        const Owner* candidate = nullptr;
+        uint32_t pid = 0;
         auto firstUs = observation.firstUs;
-        bool ambiguous = false;
-        for (const auto& binding : udpSnapshot_)
+        auto& owner = endpoint == &observation.source ? observation.sourceOwner : observation.destinationOwner;
+        for (const auto& binding : snapshot.bindings)
         {
             if (binding.local.family != endpoint->family || binding.local.port != endpoint->port ||
                 (binding.local.address != endpoint->address &&
                     (!localAddress ||
                         !std::ranges::all_of(binding.local.address, [](uint8_t byte) { return byte == 0; }))))
                 continue;
-            if (!binding.startUs || binding.startUs > observation.firstUs ||
-                binding.endUs < observation.lastUs || !binding.owner.startedUs ||
-                binding.owner.startedUs > binding.startUs || (candidate &&
-                    (candidate->pid != binding.owner.pid || candidate->startedUs != binding.owner.startedUs)))
-                ambiguous = true;
-            candidate = &binding.owner;
+            if (!binding.startUs || binding.startUs > observation.firstUs || (pid && pid != binding.pid))
+            {
+                owner.ambiguous = true;
+                break;
+            }
+            pid = binding.pid;
             firstUs = std::min(firstUs, binding.startUs);
         }
-        auto& owner = endpoint == &observation.source ? observation.sourceOwner : observation.destinationOwner;
-        if (ambiguous)
-            owner.ambiguous = true;
-        else if (candidate)
-        {
-            // Process events can contradict an identity cached in the binding snapshot.
-            const auto lifetime = lookup(candidate->pid, firstUs, observation.lastUs);
-            owner = !lifetime.ambiguous && lifetime.startedUs == candidate->startedUs ?
-                *candidate : Owner{.ambiguous=true};
-        }
+        if (!pid || owner.ambiguous)
+            continue;
+
+        // Verify the selected PID from socket creation through the sample without copying unrelated process data.
+        owner = lookup(pid, firstUs, snapshot.sampledUs);
+        if (owner.pid)
+            owner.evidence = "UDP binding snapshot; peer not confirmed";
     }
 }
 

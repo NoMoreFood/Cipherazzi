@@ -1349,9 +1349,17 @@ void processOwnership()
         std::memcpy(udp.source.address.data(), &address.sin_addr, 4);
         udp.source.port = ntohs(address.sin_port);
         processes.enrich(udp);
-        closesocket(datagram);
         require(udp.sourceOwner.pid == GetCurrentProcessId(),
             "A cached UDP binding table hid a newly opened socket");
+
+        // A later flow can start on a port that was already bound at the previous sample.
+        Observation next = udp;
+        next.firstUs = next.lastUs = nowUs();
+        next.sourceOwner = {};
+        processes.enrich(next);
+        closesocket(datagram);
+        require(next.sourceOwner.pid == GetCurrentProcessId(),
+            "An earlier UDP snapshot hid the owner of a still-open socket");
     }
     WSACleanup();
     require(observation.sourceOwner.pid == GetCurrentProcessId() &&

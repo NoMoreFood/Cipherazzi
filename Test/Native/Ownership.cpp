@@ -28,9 +28,8 @@ struct ProcessAccess
         processes.traceEventsLost_ = 0;
         processes.lifetimeBytes_ = 0;
         processes.snapshot_.clear();
-        processes.udpSnapshot_.clear();
-        processes.udpAddresses_.clear();
-        processes.snapshotUs_ = processes.udpSnapshotUs_ = processes.pruneUs_ = 0;
+        processes.udpSnapshots_ = {};
+        processes.snapshotUs_ = processes.pruneUs_ = 0;
     }
     static void remember(Processes& processes, Owner owner, int64_t ended, int64_t verified = 0)
     {
@@ -94,9 +93,10 @@ struct ProcessAccess
         processes.remember(owner, 0, timestamp);
         if (row.udp)
         {
-            if (!add) processes.udpSnapshot_.clear();
-            processes.udpSnapshotUs_ = timestamp;
-            processes.udpSnapshot_.push_back({row.source, std::move(owner), created, timestamp});
+            auto& snapshot = processes.udpSnapshots_[row.source.family == 6 ? 1 : 0];
+            if (!add) snapshot.bindings.clear();
+            snapshot.sampledUs = timestamp;
+            snapshot.bindings.push_back({row.source, owner.pid, created});
         }
         else
         {

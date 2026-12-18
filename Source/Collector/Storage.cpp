@@ -19,6 +19,12 @@ static constexpr auto OwnerRefinementRetryDelay = std::chrono::seconds(1);
 static constexpr auto WorkerWaitInterval = std::chrono::milliseconds(100);
 static constexpr auto BatchCoalesceWait = std::chrono::milliseconds(10);
 
+// UDP and QUIC require a live binding. TCP has buffered socket events.
+static bool needsLiveBinding(const Observation& observation)
+{
+    return !observation.lifecycleOnly && (observation.udp || observation.quic);
+}
+
 // Delayed attribution is worker-local and never holds the producer queue lock or a database transaction.
 class ProcessEnrichment
 {
@@ -225,8 +231,9 @@ void Storage::enqueue(Observation observation, bool waitForCapacity)
         auto& queued = queue_.emplace_back(std::move(observation), bytes);
         pending_.emplace(queued.observation.flowId, &queued);
 
-        // The worker waits only for a first observation and then for a full batch.
-        wake = queue_.size() == 1 || queue_.size() == ObservationBatchLimit;
+        // A datagram can arrive while the worker is coalescing a TCP batch.
+        wake = queue_.size() == 1 || queue_.size() == ObservationBatchLimit ||
+            (queue_.size() < ObservationBatchLimit && needsLiveBinding(queued.observation));
     }
     if (wake)
         changed_.notify_all();
@@ -335,10 +342,13 @@ JournalBatch Storage::take(bool& drained, std::vector<HttpExchange>& exchanges, 
         {
             return state_ != State::Accepting || !events_.empty() || !queue_.empty() || exchangeReady();
         });
+
+        // Sample short-lived sockets promptly even when earlier observations are waiting in the queue.
         if (state_ == State::Accepting && !queue_.empty() && queue_.size() < ObservationBatchLimit)
-            changed_.wait_for(lock, BatchCoalesceWait, [this]
+            changed_.wait_for(lock, BatchCoalesceWait, [&]
             {
-                return state_ != State::Accepting || queue_.size() >= ObservationBatchLimit;
+                return state_ != State::Accepting || queue_.size() >= ObservationBatchLimit ||
+                    (refineProcesses && std::ranges::any_of(queue_, needsLiveBinding, &QueuedObservation::observation));
             });
 
         // Transfer bounded batches and release their capacity before enrichment or database access.

@@ -39,6 +39,18 @@ private:
         int64_t startUs{};
         int64_t endUs{};
     };
+    struct UdpBinding
+    {
+        Endpoint local;
+        uint32_t pid;
+        int64_t startUs;
+    };
+    struct UdpSnapshot
+    {
+        std::vector<UdpBinding> bindings;
+        std::vector<Endpoint> addresses;
+        int64_t sampledUs{};
+    };
     struct SocketEvent
     {
         Endpoint local;
@@ -79,9 +91,7 @@ private:
         int64_t timestamp, const char* evidence);
     void snapshot();
     void udpOwner(Observation& observation);
-    std::vector<Connection> udpSnapshot_;
-    std::vector<Endpoint> udpAddresses_;
-    int64_t udpSnapshotUs_{};
+    std::array<UdpSnapshot, 2> udpSnapshots_;
     Counters& counters_;
     std::string status_;
     std::wstring name_;
