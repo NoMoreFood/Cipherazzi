@@ -229,6 +229,7 @@ public static class Database
                     "hellos_observed" => "ClientHello + ServerHello",
                     "server_hello_only" => "ServerHello",
                     "retry_only" => "HelloRetryRequest",
+                    "dtls_cookie_only" => "HelloVerifyRequest",
                     "client_hello_only" => "ClientHello",
                     "ssh_identification" => "SSH identification",
                     "ssh_kex_offers" => "SSH algorithm offers",

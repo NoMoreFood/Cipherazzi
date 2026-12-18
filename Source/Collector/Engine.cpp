@@ -176,6 +176,8 @@ std::string_view observationState(const Observation& observation)
         return observation.clientHello ? "hellos_observed" : "server_hello_only";
     if (observation.clientHello)
         return "client_hello_only";
+    if (observation.dtlsCookie)
+        return "dtls_cookie_only";
     return observation.retrySeen ? "retry_only" : "";
 }
 }

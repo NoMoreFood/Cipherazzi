@@ -944,6 +944,9 @@ public sealed record ColumnDefinition(string Name, string Caption, string Catego
                 "ClientAuth" or "Compression" or "Visibility" or "PrfHash" or "HkdfHash" or "Ech" or
                 "SelectedAlpn" or "Hash"))
             return false;
+        if (protocol == "DTLS" && Name is ("Retry" or "RetryGroup") &&
+            values.GetValueOrDefault("DtlsCookie") == "Observed" && values.GetValueOrDefault("Tls") != "DTLS 1.3")
+            return false;
         if (protocol == "HTTP" && (Name == "Sni" || Category == "Authentication" ||
             Category == "Server Selection" && Name != "Encryption"))
             return false;

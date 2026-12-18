@@ -1043,6 +1043,32 @@ void networkCoverage()
         require(counters.malformed == 0 && counters.bufferedBytes == 0, "DTLS retained budget after shutdown");
     }
 
+    // A capture can start at the cookie challenge and later see the authenticated client flight.
+    {
+        Counters counters;
+        Observation latest;
+        Engine engine(counters, [&](Observation row)
+        {
+            if (!row.lifecycleOnly)
+                latest = std::move(row);
+        });
+        const Buffer verifyBody{0xfe, 0xfd, 3, 1, 2, 3};
+        const auto verifyRequest = dtlsFragment(verifyBody, DtlsHelloVerifyRequest, 0, 0, verifyBody.size());
+        engine.packet(ipTransport(verifyRequest, false, true, false), PacketKind::Ip, 1000000);
+        require(latest.state == "dtls_cookie_only" && latest.dtlsCookie && !latest.retrySeen &&
+            latest.crypto.retryUs == 1000000, "DTLS cookie challenge was lost or classified as TLS retry");
+        auto client = dtlsHello(true);
+        client[35] = 3;
+        client.insert(client.begin() + 36, {1, 2, 3});
+        const auto server = dtlsHello(false);
+        engine.packet(ipTransport(dtlsFragment(client, 1, 1, 0, client.size()), false), PacketKind::Ip, 1000001);
+        engine.packet(ipTransport(dtlsFragment(server, 2, 1, 0, server.size()), false, true, false),
+            PacketKind::Ip, 1000002);
+        require(latest.state == "hellos_observed" && latest.dtlsCookie && !latest.retrySeen &&
+            counters.malformed == 0, "A DTLS cookie exchange became a TLS retry after ServerHello");
+        engine.expire(40000000, true);
+    }
+
     // STUN and media share a DTLS-SRTP socket; a datagram of another protocol leaves the handshake untouched.
     {
         Counters counters;

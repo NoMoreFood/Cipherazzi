@@ -65,8 +65,15 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
         }
         else if (hello.type == DtlsHelloVerifyRequest)
         {
+            // HelloVerifyRequest is a server cookie challenge, distinct from a TLS HelloRetryRequest.
+            if ((observation.clientHello || observation.serverHello) && packet.source != observation.destination)
+            {
+                invalid = true;
+                return;
+            }
+            observation.source = packet.destination;
+            observation.destination = packet.source;
             observation.dtlsCookie = true;
-            observation.retrySeen = true;
             observation.crypto.retryUs = timestampUs;
         }
         else
@@ -84,7 +91,8 @@ bool Engine::inspectDtls(const TransportPacket& packet, int64_t timestampUs)
             ++counters_.malformed;
         observation.detail = limited ? "DTLS inspection limit reached" : "Malformed DTLS handshake";
     }
-    flow.observed |= observation.clientHello || observation.serverHello || observation.retrySeen;
+    flow.observed |= observation.clientHello || observation.serverHello || observation.retrySeen ||
+        observation.dtlsCookie;
     if (updated || !valid || invalid || overBudget)
         emit(observation);
     if (!valid || invalid || overBudget || (observation.serverHello && observation.version == Tls13Version) ||

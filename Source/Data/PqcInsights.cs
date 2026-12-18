@@ -346,8 +346,9 @@ internal static class ObservationSql
     {
         var filters = InvestigationSql.Conditions(source, query, command, since, until);
         if (query.Incomplete)
-            filters.Add("c.state IN ('client_hello_only','server_hello_only','retry_only','ssh_identification'," +
-                "'ssh_kex_offers','ssh_kex_selection','ssh_no_common_algorithm','wireguard_initiation'," +
+            filters.Add("c.state IN ('client_hello_only','server_hello_only','retry_only','dtls_cookie_only'," +
+                "'ssh_identification','ssh_kex_offers','ssh_kex_selection','ssh_no_common_algorithm'," +
+                "'wireguard_initiation'," +
                 "'ike_sa_offers','openvpn_control','openvpn_tls_client_hello')");
         if (query.Search.Length > 0)
         {
@@ -773,7 +774,7 @@ public static class PqcInsights
             // observations without a named group, keeping full documents out of the profile grouping.
             var resumption = source.JsonValue(source.SafeJson("c.crypto_json"), "resumption");
             var keyContext = $"""
-                CASE WHEN c.state IN ('client_hello_only','retry_only') THEN 'Incomplete Handshake'
+                CASE WHEN c.state IN ('client_hello_only','retry_only','dtls_cookie_only') THEN 'Incomplete Handshake'
                     WHEN (CASE WHEN c.group_name='' THEN {resumption} END) IN
                         ('Server echoed session ID; resumption selected',
                          'Server reported a session-ID hit; resumption selected')
