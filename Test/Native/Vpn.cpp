@@ -290,7 +290,12 @@ void vpnCoverage()
         return framed;
     };
     Buffer tcpControl = tcpFrame(control({}, 0, true));
-    const auto tcpHello = tcpFrame(control(tls, 1));
+
+    // Acknowledging the server reset embeds its session ID before the ClientHello packet number.
+    auto acknowledged = control(tls, 1);
+    acknowledged[9] = 1;
+    acknowledged.insert(acknowledged.begin() + 10, {0, 0, 0, 0, 1, 2, 3, 0x10, 5, 6, 7, 8});
+    const auto tcpHello = tcpFrame(acknowledged);
     tcpControl.insert(tcpControl.end(), tcpHello.begin(), tcpHello.end());
     Counters tcpHealth;
     std::vector<Observation> tcpObservations;
@@ -322,6 +327,7 @@ void vpnCoverage()
     require(Json::parse(catalog.summarize(tcpObservations.back(),
         [](const auto&, const auto&, Bytes) {}).json)["openvpn_tls"]["transport"] == "OpenVPN control over TCP",
         "OpenVPN TCP evidence was labeled UDP");
+
     send(control(Bytes(tls).subspan(13), 2), true, 35003);
     send(control(Bytes(tls).first(13), 1, false, 0x41), true, 35003);
     require(!observations.back().clientHello, "OpenVPN combined TLS bytes from different sessions");
@@ -336,6 +342,15 @@ void vpnCoverage()
     send(control({}, 0, true, 0x41), true, 35003);
     require(observations.back().flowId != vpn.flowId && !observations.back().clientHello,
         "OpenVPN socket reuse retained a previous session's TLS evidence");
+
+    // The peer ID can also contain the IKEv2 version and SA_INIT exchange bytes.
+    acknowledged[17] = 0x20;
+    acknowledged[18] = 34;
+    send(control({}, 0, true), true, 35012);
+    send(acknowledged, true, 35012);
+    require(observations.back().state == "openvpn_tls_client_hello",
+        "OpenVPN acknowledgment was mistaken for an IKEv2 header");
+
     const auto parsed = parseVpn(control({}, 0, true));
     OpenVpnStream limited;
     auto distant = *parsed;

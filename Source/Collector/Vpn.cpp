@@ -75,7 +75,7 @@ std::optional<VpnPacket> wireGuard(Bytes bytes)
 std::optional<VpnPacket> ike(Bytes bytes, bool marker)
 {
     VpnPacket packet;
-    if (be32(bytes, 24) != bytes.size() || bytes.size() > 65535 || be32(bytes, 20) ||
+    if (bytes.size() > 65535 || be32(bytes, 20) ||
         (bytes[19] & ~0x38) || (!(bytes[19] & 0x20) && !(bytes[19] & 0x08)))
         return {};
     const bool response = (bytes[19] & 0x20) != 0;
@@ -216,7 +216,7 @@ std::optional<VpnPacket> ike(Bytes bytes, bool marker)
 // IKEv1 exposes phase-one SA and clear payload headers; protected payload bodies stay opaque.
 std::optional<VpnPacket> ikeV1(Bytes bytes, bool marker)
 {
-    if (bytes.size() < 36 || bytes.size() > 65535 || be32(bytes, 24) != bytes.size() ||
+    if (bytes.size() < 36 || bytes.size() > 65535 ||
         !nonzero(bytes.first(8)) || bytes[17] != 0x10 || !bytes[16] || (bytes[19] & ~uint8_t{3}) ||
         (bytes[18] != 2 && bytes[18] != 4 && bytes[18] != 32) ||
         (bytes[18] == 32 ? !be32(bytes, 20) : be32(bytes, 20)))
@@ -486,10 +486,16 @@ std::optional<VpnPacket> parseVpn(Bytes bytes)
     const bool marker = bytes.size() >= 32 && !nonzero(bytes.first(4)) &&
         (bytes[21] == 0x20 || bytes[21] == 0x10);
     const auto message = marker ? bytes.subspan(4) : bytes;
-    if (message.size() >= 28 && message[17] == 0x20 && message[18] == 34 && nonzero(message.first(8)))
-        return ike(message, marker);
-    if (message.size() >= 28 && message[17] == 0x10 && nonzero(message.first(8)))
-        return ikeV1(message, marker);
+
+    // OpenVPN acknowledgments carry random session IDs at the IKE version and exchange offsets.
+    if (message.size() >= 28 && (message[17] == 0x10 || message[17] == 0x20) &&
+        be32(message, 24) == message.size() && nonzero(message.first(8)))
+    {
+        if (message[17] == 0x20 && message[18] == 34)
+            return ike(message, marker);
+        if (message[17] == 0x10)
+            return ikeV1(message, marker);
+    }
     return openVpn(bytes);
 }
 
