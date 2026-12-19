@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from NegotiationFixture import Capture, tls_client_hello, tls_server_hello
+from NegotiationFixture import Capture, tls_client_hello, tls_record, tls_server_hello
 
 
 def main():
@@ -59,6 +59,18 @@ def main():
     capture.tcp(client, server, 41220, 5672, [(True, amqp), (False, amqp), (True, hello), (False, reply)])
     capture.tcp(client, server, 41221, 8883, [(True, hello), (False, reply)])
 
+    # Multiple protocol offers on a nonstandard port must not be promoted to selections.
+    def alpn(record, *names):
+        names = b''.join(bytes([len(name)]) + name for name in names)
+        extension = struct.pack('!HHH', 16, len(names) + 2, len(names)) + names
+        body = record[9:] + struct.pack('!H', len(extension)) + extension
+        return tls_record(22, record[5:6] + len(body).to_bytes(3, 'big') + body)
+
+    capture.tcp(client, server, 41222, 4443, [(True, alpn(hello, b'h2', b'mqtt', b'amqp', b'dot-test')),
+                                            (False, alpn(reply, b'amqp'))])
+    capture.tcp(client, server, 41223, 4443, [(True, alpn(hello, b'h2', b'dot')), (False, alpn(reply, b'dot'))])
+    capture.tcp(client, server, 41224, 4443, [(True, alpn(hello, b'h2', b'dot'))])
+
     capture.write(output / 'apps.pcap')
     subprocess.run([str(Path(sys.argv[1]).resolve()), '--replay', str(output / 'apps.pcap'),
                     '--db', str(output / 'apps.db')], check=True, timeout=30)
@@ -83,6 +95,10 @@ def main():
         assert rows[41202][1]['mongodb_command'] == 'hello'
         assert rows[41220][0] == 'TLS 1.0' and rows[41220][1]['amqp_server_layer'] == 'TLS'
         assert rows[41221][1]['mqtt_tls_evidence'] == 'Possible MQTT (port only)'
+        assert rows[41222][1]['mqtt_tls_evidence'] == 'ALPN offered'
+        assert rows[41222][1]['amqp_tls_evidence'] == 'ALPN selected' and 'dns_transport' not in rows[41222][1]
+        assert rows[41223][1]['dns_transport'] == 'DoT selected'
+        assert rows[41224][1]['dns_transport'] == 'DoT offered'
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 

@@ -534,35 +534,34 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
 
     // A visible ALPN offer does not establish selection. Port-only evidence is explicitly tentative.
     const auto dns = observation.quic ? "doq" : "dot";
+    bool dnsOffered = false, mqttOffered = false, amqpOffered = false;
+    std::string_view offers = observation.offeredAlpn;
+    while (!offers.empty())
+    {
+        const auto comma = offers.find(", ");
+        const auto protocol = offers.substr(0, comma);
+        dnsOffered |= protocol == dns;
+        mqttOffered |= protocol == "mqtt";
+        amqpOffered |= protocol == "amqp";
+        if (comma == offers.npos)
+            break;
+        offers.remove_prefix(comma + 2);
+    }
     if (!observation.dtlsVersion && observation.selectedAlpn == dns)
         data.text("dns_transport", observation.quic ? "DoQ selected" : "DoT selected");
-    else if (!observation.dtlsVersion && observation.offeredAlpn.contains(dns))
-    {
-        std::string_view offers = observation.offeredAlpn;
-        while (!offers.empty())
-        {
-            const auto comma = offers.find(", ");
-            if (offers.substr(0, comma) == dns)
-            {
-                data.text("dns_transport", observation.quic ? "DoQ offered" : "DoT offered");
-                break;
-            }
-            if (comma == offers.npos)
-                break;
-            offers.remove_prefix(comma + 2);
-        }
-    }
-    if (!observation.dtlsVersion && observation.destination.port == 853 && !data.contains("dns_transport"))
+    else if (!observation.dtlsVersion && dnsOffered)
+        data.text("dns_transport", observation.quic ? "DoQ offered" : "DoT offered");
+    else if (!observation.dtlsVersion && observation.destination.port == 853)
         data.text("dns_transport", observation.quic ? "Possible DoQ (port only)" : "Possible DoT (port only)");
 
     if (!observation.udp && !observation.quic)
     {
         const auto port = observation.destination.port;
-        if (observation.offeredAlpn == "mqtt" || observation.selectedAlpn == "mqtt")
+        if (mqttOffered || observation.selectedAlpn == "mqtt")
             data.text("mqtt_tls_evidence", observation.selectedAlpn == "mqtt" ? "ALPN selected" : "ALPN offered");
         else if (port == 8883 || port == 1883)
             data.text("mqtt_tls_evidence", "Possible MQTT (port only)");
-        if (observation.offeredAlpn == "amqp" || observation.selectedAlpn == "amqp")
+        if (amqpOffered || observation.selectedAlpn == "amqp")
             data.text("amqp_tls_evidence", observation.selectedAlpn == "amqp" ? "ALPN selected" : "ALPN offered");
         else if (port == 5671 || port == 5672)
             data.text("amqp_tls_evidence", "Possible AMQP (port only)");
