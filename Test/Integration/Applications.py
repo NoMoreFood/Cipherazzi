@@ -32,6 +32,19 @@ def main():
         capture.tcp(client, server, 41004 + index, 25,
                     [(True, b'EHLO client\r\n'), (False, b'250 STARTTLS\r\n')] + end)
 
+    # DNS question names and RADIUS identities are deliberately absent from the emitted metadata.
+    question = struct.pack('!6H', 42, 256, 1, 0, 0, 0) + b'\x0eprivate-marker\x00\x00\x01\x00\x01'
+    capture.udp(client, server, 41100, 53, question)
+    capture.tcp(client, server, 41101, 53, [(True, struct.pack('!H', len(question)) + question)])
+    capture.tcp(client, server, 41102, 853, [(True, hello), (False, reply)])
+    eap = struct.pack('!BBHBB', 1, 8, 6 + len(reply), 13, 0) + reply
+    attributes = b'\x01\x10private-marker' + b'O\x06' + eap[:4] + bytes([79, len(eap) - 2]) + eap[4:]
+    attributes += b'\x50\x12' + bytes(16)
+    radius = struct.pack('!BBH', 11, 8, 20 + len(attributes)) + bytes(16) + attributes
+    capture.udp(server, client, 1812, 41103, radius)
+    capture.udp(server, client, 1812, 41104, radius[:-1])
+    capture.udp(client, server, 41105, 53, question[:-1])
+
     capture.write(output / 'apps.pcap')
     subprocess.run([str(Path(sys.argv[1]).resolve()), '--replay', str(output / 'apps.pcap'),
                     '--db', str(output / 'apps.db')], check=True, timeout=30)
@@ -45,6 +58,11 @@ def main():
             assert fields['starttls_advertised'] and fields['starttls_result'] == 'Accepted', fields
         for index, status in enumerate(['Rejected', 'Skipped', 'Requested']):
             assert rows[41004 + index][1]['starttls_result'] == status, rows[41004 + index]
+        for port in (41100, 41101):
+            assert rows[port][0] == 'DNS' and rows[port][1]['dns_question_type'] == 1, rows[port]
+        assert rows[41102][1]['dns_transport'] == 'Possible DoT (port only)'
+        assert rows[41103][0] == 'RADIUS' and rows[41103][1]['eap_tls_selected_version'] == 'TLS 1.0'
+        assert 41104 not in rows and 41105 not in rows
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 

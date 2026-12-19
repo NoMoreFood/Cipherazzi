@@ -138,6 +138,7 @@ private:
     void udp(const TransportPacket& packet, int64_t timestampUs);
     [[nodiscard]] bool inspectVpn(const TransportPacket& packet, int64_t timestampUs);
     [[nodiscard]] bool inspectKerberos(const TransportPacket& packet, int64_t timestampUs);
+    [[nodiscard]] bool inspectDatagram(const TransportPacket& packet, int64_t timestampUs);
     [[nodiscard]] bool inspectLdap(const TransportPacket& packet, int64_t timestampUs);
     void sampleUdp(const TransportPacket& packet, int64_t timestampUs);
     Sink protocolSink();

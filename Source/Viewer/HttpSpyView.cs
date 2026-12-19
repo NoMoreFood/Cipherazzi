@@ -523,6 +523,11 @@ internal sealed class HttpSpyView : InvestigationView
             $"{row.Version} {row.Status} {value.Reason}".TrimEnd(), value.ResponseHeaders, bodies.Response,
             row.ResponseBytes, view);
         var note = row.Note.Length > 0 ? $"\r\n\r\n[{row.Note}]" : "";
+        // Decoded HTTP content type is stronger evidence than an HTTPS port or resolver hostname.
+        static bool Dns(string headers) => HttpMessageText.Header(headers, "Content-Type")
+            .Split(';', 2)[0].Trim().Equals("application/dns-message", StringComparison.OrdinalIgnoreCase);
+        if (row.Scheme == "https" && (Dns(value.RequestHeaders) || Dns(value.ResponseHeaders)))
+            note += "\r\n[DNS over HTTPS (DoH) media type observed]";
         return (requestText, responseText + note);
     }
 

@@ -549,6 +549,9 @@ public static class ObservationDetails
                 field.Name.StartsWith("ftp_", StringComparison.Ordinal) ? "FTP Login" :
                 field.Name.StartsWith("postgresql_", StringComparison.Ordinal) ? "PostgreSQL Negotiation" :
                 field.Name.StartsWith("mysql_", StringComparison.Ordinal) ? "MySQL Negotiation" :
+                field.Name.StartsWith("dns_", StringComparison.Ordinal) ? "DNS Transport" :
+                field.Name.StartsWith("radius_", StringComparison.Ordinal) ? "RADIUS" :
+                field.Name.StartsWith("eap_", StringComparison.Ordinal) ? "EAP Authentication" :
                 field.Name.StartsWith("ipsec_", StringComparison.Ordinal) ? "IPsec Association" :
                 field.Name.StartsWith("ssl2_", StringComparison.Ordinal) ? "SSL 2.0 Handshake" : "";
             if (category.Length == 0 || field.Name == "http_host")

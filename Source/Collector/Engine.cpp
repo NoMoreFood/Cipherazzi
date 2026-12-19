@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "Auth.h"
+#include "ApplicationProtocols.h"
 
 #include <algorithm>
 #include <bit>
@@ -124,6 +125,8 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
         return fields.contains("ldap_bind_response") ? "ldap_bind_response" :
             fields.contains("ldap_bind_request") ? "ldap_bind_request" :
             fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
+    case Protocol::Dns: return "dns_observed";
+    case Protocol::Radius: return fields.contains("eap_method") ? "eap_tls_observed" : "radius_observed";
     case Protocol::Ipsec:
         return "ipsec_headers_observed";
     case Protocol::Http:
@@ -392,7 +395,7 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
         inspectIpsec(esp, timestampUs);
         return;
     }
-    if (observeQuic(packet, timestampUs) || inspectDtls(packet, timestampUs) ||
+    if (inspectDatagram(packet, timestampUs) || observeQuic(packet, timestampUs) || inspectDtls(packet, timestampUs) ||
         inspectVpn(packet, timestampUs) || inspectKerberos(packet, timestampUs) ||
         inspectLdap(packet, timestampUs))
     {
@@ -587,6 +590,33 @@ static Observation datagramObservation(const TransportPacket& packet, int64_t ti
     observation.destination = client ? packet.destination : packet.source;
     observation.firstUs = observation.lastUs = timestampUs;
     return observation;
+}
+
+bool Engine::inspectDatagram(const TransportPacket& packet, int64_t timestampUs)
+{
+    // Port selection is a cheap prefilter. Require a structurally valid message before claiming the packet.
+    const auto from = packet.source.port, to = packet.destination.port;
+    const bool dns = from == 53 || to == 53;
+    const auto radius = [](uint16_t port) { return port == 1812 || port == 1813 || port == 1645 || port == 1646; };
+    if (packet.truncated || (!dns && !radius(from) && !radius(to)))
+        return false;
+    const bool client = dns ? to == 53 : radius(to);
+    auto evidence = std::make_shared<ProtocolEvidence>();
+    if (!(dns ? parseDns(packet.payload, client, evidence->fields) :
+        parseRadius(packet.payload, client, evidence->fields)))
+        return false;
+    evidence->measure();
+    auto observation = datagramObservation(packet, timestampUs, client,
+        dns ? Observation::Protocol::Dns : Observation::Protocol::Radius);
+    observation.endedUs = timestampUs;
+    observation.closeReason = "UDP datagram observed; connection outcome unknown";
+    observation.application = std::move(evidence);
+    if (admitFlow(observation.memory()))
+    {
+        observation.flowId = ++nextId_;
+        emit(observation, {}, true);
+    }
+    return true;
 }
 
 bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)

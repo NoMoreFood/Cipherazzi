@@ -51,7 +51,9 @@ internal sealed class Journal(string path, string destination,
         EndpointSocketFields.LocalAddress, EndpointSocketFields.LocalPort, EndpointSocketFields.RemoteAddress,
         EndpointSocketFields.RemotePort, "local", "remote", "role", "process_started_us", "handshake_started_us",
         "operation_started_us", "algorithm", "mode", "key_bits", "correlation", "observation",
-        "starttls_protocol", "starttls_advertised", "starttls_requested", "starttls_result"
+        "starttls_protocol", "starttls_advertised", "starttls_requested", "starttls_result",
+        "dns_transport", "dns_question_type", "dns_response_code", "radius_operation",
+        "radius_message_authenticator_present", "eap_method", "eap_tls_selected_cipher", "eap_tls_selected_version"
     ];
 
     private SqliteConnection Open(bool write)

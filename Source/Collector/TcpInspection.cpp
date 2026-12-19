@@ -165,7 +165,8 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 Observation::Protocol::Pop3 : framed.kind == FramedMessage::Kind::Ftp ?
                 Observation::Protocol::Ftp : framed.kind == FramedMessage::Kind::PostgreSql ?
                 Observation::Protocol::PostgreSql : framed.kind == FramedMessage::Kind::MySql ?
-                Observation::Protocol::MySql : Observation::Protocol::Tds;
+                Observation::Protocol::MySql : framed.kind == FramedMessage::Kind::Dns ?
+                Observation::Protocol::Dns : Observation::Protocol::Tds;
         updated = true;
     }
     return true;

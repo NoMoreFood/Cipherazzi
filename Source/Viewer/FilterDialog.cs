@@ -42,7 +42,7 @@ internal sealed class FilterDialog : Form
     internal static readonly string[] ProtocolNames = ["All Protocols", "TLS 1.3", "TLS 1.2", "TLS 1.1", "TLS 1.0",
         "SSL 3.0", "SSL 2.0", "DTLS 1.3", "DTLS 1.2", "DTLS 1.0", "SSH 2.0", "WireGuard", "IKEv1", "IKEv2",
         "OpenVPN", "SMB", "RDP", "TDS", "Kerberos", "LDAP", "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3",
-        "FTP", "PostgreSQL", "MySQL", "IPsec", "Unknown"];
+        "FTP", "PostgreSQL", "MySQL", "IPsec", "DNS", "RADIUS", "Unknown"];
 
     public FilterDialog(ViewerSettings settings, Query query, InvestigationTarget target, Font font)
     {

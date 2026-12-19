@@ -25,6 +25,7 @@
     <ClCompile Include="Auth.cpp" />
     <ClCompile Include="CertAuthority.cpp" />
     <ClCompile Include="Capture.cpp" />
+    <ClCompile Include="ApplicationProtocols.cpp" />
     <ClCompile Include="Cleartext.cpp" />
     <ClCompile Include="Configuration.cpp" />
     <ClCompile Include="Crypto.cpp" />
@@ -64,6 +65,7 @@
     <ClInclude Include="Auth.h" />
     <ClInclude Include="CertAuthority.h" />
     <ClInclude Include="Capture.h" />
+    <ClInclude Include="ApplicationProtocols.h" />
     <ClInclude Include="Cleartext.h" />
     <ClInclude Include="Configuration.h" />
     <ClInclude Include="Crypto.h" />

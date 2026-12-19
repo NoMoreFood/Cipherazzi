@@ -498,6 +498,8 @@ CryptoSummary summarizeProtocol(const Observation& observation)
         data["evidence_source"] = "Packet";
         data["handshake_confirmation"] = "Protocol framing observed; authentication and completion unverified";
 
+        if (observation.protocol == Observation::Protocol::Dns)
+            summary.encryption = "Unencrypted";
         if (observation.protocol == Observation::Protocol::Http)
         {
             summary.encryption = "Unencrypted";

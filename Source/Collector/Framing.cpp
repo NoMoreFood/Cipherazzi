@@ -1,5 +1,6 @@
 #include "Framing.h"
 #include "Auth.h"
+#include "ApplicationProtocols.h"
 #include "DceRpc.h"
 #include "SmbPipe.h"
 #include "Vpn.h"
@@ -511,6 +512,26 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         std::vector<uint8_t>().swap(buffer_);
         return valid;
     };
+
+    // Inspect the first complete TCP DNS message on each side. Leave direct TLS to its own parser.
+    if (mode_ == Mode::Probe && startupPort_ == 53)
+    {
+        if (buffer_.size() < 3)
+            return true;
+        const size_t size = be16(buffer_, 0);
+        if (size >= 17 && !(isTlsRecordType(buffer_[0]) && buffer_[1] == 3))
+        {
+            if (buffer_.size() < size + 2)
+                return true;
+            FramedMessage message;
+            if (parseDns(Bytes(buffer_).subspan(2, size), !startupServer_, message.fields))
+            {
+                message.kind = FramedMessage::Kind::Dns;
+                mode_ = Mode::Finished;
+                return releaseBuffer(sink(message));
+            }
+        }
+    }
 
     // The client preface or an accepted h2c upgrade establishes binary HTTP framing in both directions.
     if (http_ && (mode_ == Mode::Probe || (mode_ == Mode::Text && textProtocol_ == CleartextProtocol::Http &&

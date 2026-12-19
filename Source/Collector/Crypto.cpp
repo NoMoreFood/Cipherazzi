@@ -532,6 +532,29 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     data.value("retry_us", presentTime(c.retryUs));
     data.text("retry_group", c.retryGroupId < 0 ? "" : groupName(static_cast<uint16_t>(c.retryGroupId)));
 
+    // A visible ALPN offer does not establish selection. Port-only evidence is explicitly tentative.
+    const auto dns = observation.quic ? "doq" : "dot";
+    if (!observation.dtlsVersion && observation.selectedAlpn == dns)
+        data.text("dns_transport", observation.quic ? "DoQ selected" : "DoT selected");
+    else if (!observation.dtlsVersion && observation.offeredAlpn.contains(dns))
+    {
+        std::string_view offers = observation.offeredAlpn;
+        while (!offers.empty())
+        {
+            const auto comma = offers.find(", ");
+            if (offers.substr(0, comma) == dns)
+            {
+                data.text("dns_transport", observation.quic ? "DoQ offered" : "DoT offered");
+                break;
+            }
+            if (comma == offers.npos)
+                break;
+            offers.remove_prefix(comma + 2);
+        }
+    }
+    if (!observation.dtlsVersion && observation.destination.port == 853 && !data.contains("dns_transport"))
+        data.text("dns_transport", observation.quic ? "Possible DoQ (port only)" : "Possible DoT (port only)");
+
     // Store transport-specific metadata with the observations to which it applies.
     if (observation.dtlsVersion)
     {

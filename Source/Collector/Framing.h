@@ -31,6 +31,7 @@ struct FramedMessage
         Imap,
         Pop3,
         Ftp,
+        Dns,
         PostgreSql,
         MySql
     };
@@ -70,6 +71,8 @@ private:
         databaseState_(&database), databaseDirection_(direction), http_(&http), httpDirection_(direction),
         smbPipes_(&pipes), smbDirection_(direction), upgrade_(&upgrade), server_(isCleartextServicePort(sourcePort))
     {
+        startupPort_ = sourcePort == 53 ? sourcePort : destinationPort;
+        startupServer_ = sourcePort == 53;
         for (const auto port : {sourcePort, destinationPort})
             if (isCleartextServicePort(port))
                 servicePort_ = port;
@@ -94,7 +97,8 @@ private:
     int smbDirection_{};
     UpgradeState* upgrade_{};
     bool server_{};
-    uint16_t servicePort_{};
+    uint16_t servicePort_{}, startupPort_{};
+    bool startupServer_{};
     size_t textBodyRemaining_{}, textChunkRemaining_{};
     unsigned textAuthStep_{};
     bool textChunked_{}, textChunkLast_{}, textChunkCrLf_{};
