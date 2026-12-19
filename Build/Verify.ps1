@@ -34,6 +34,10 @@ Check $python @((Join-Path $cipherRoot 'Test/Integration/NegotiationFixture.py')
 Check (Join-Path $native 'Cipherazzi.Collector.exe') @('--replay', $pcap, '--db', $negotiation)
 Check $python @((Join-Path $cipherRoot 'Test/Integration/MigrationFixture.py'), $endpoint, $migration,
     '--certificate-source', $negotiation, '--count', '1000')
+Check $python @((Join-Path $cipherRoot 'Test/Integration/Applications.py'),
+    (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'applications'))
+Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpMonitoring.py'),
+    '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', (Join-Path $output 'http'))
 $httpSpy = Join-Path $output 'httpspy'
 Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpSpy.py'),
     '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', $httpSpy)

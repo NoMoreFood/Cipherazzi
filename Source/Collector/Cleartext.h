@@ -56,6 +56,14 @@ struct HttpState
 
 enum class CleartextProtocol : uint8_t { None, Http, Smtp, Imap, Pop3, Ftp };
 
+struct UpgradeState
+{
+    std::string tag;
+    int requester{-1};
+    bool offered{}, capabilities{};
+    void inspect(Bytes bytes, CleartextProtocol protocol, int direction, bool server, Json& fields);
+};
+
 CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort);
 int http1Status(std::string_view line);
 [[nodiscard]] bool parseHttpRequestLine(std::string_view line, std::string_view& method, std::string_view& target);

@@ -142,6 +142,8 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::Imap:
     case Protocol::Pop3:
     case Protocol::Ftp:
+        if (fields.contains("starttls_protocol"))
+            return "starttls_negotiation";
         return "cleartext_login";
     case Protocol::Rdp:
         return fields.value("rdp_client_security_exchange_observed", false) ?

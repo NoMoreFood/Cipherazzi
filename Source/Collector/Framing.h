@@ -65,10 +65,10 @@ public:
 
 private:
     friend class FramedConnection;
-    FramedStream(HttpState& http, DatabaseNegotiation& database, SmbPipeInspection& pipes,
+    FramedStream(HttpState& http, DatabaseNegotiation& database, SmbPipeInspection& pipes, UpgradeState& upgrade,
         int direction, uint16_t sourcePort, uint16_t destinationPort) :
         databaseState_(&database), databaseDirection_(direction), http_(&http), httpDirection_(direction),
-        smbPipes_(&pipes), smbDirection_(direction)
+        smbPipes_(&pipes), smbDirection_(direction), upgrade_(&upgrade), server_(isCleartextServicePort(sourcePort))
     {
         for (const auto port : {sourcePort, destinationPort})
             if (isCleartextServicePort(port))
@@ -92,6 +92,8 @@ private:
     std::unique_ptr<Http2Stream> http2_;
     SmbPipeInspection* smbPipes_{};
     int smbDirection_{};
+    UpgradeState* upgrade_{};
+    bool server_{};
     uint16_t servicePort_{};
     size_t textBodyRemaining_{}, textChunkRemaining_{};
     unsigned textAuthStep_{};
@@ -104,8 +106,8 @@ class FramedConnection
 public:
     using Sink = std::function<bool(int, const FramedMessage&)>;
     explicit FramedConnection(uint16_t firstPort = 0, uint16_t secondPort = 0) : streams_{
-        FramedStream(http_, database_, smbPipes_, 0, firstPort, secondPort),
-        FramedStream(http_, database_, smbPipes_, 1, secondPort, firstPort)} {}
+        FramedStream(http_, database_, smbPipes_, upgrade_, 0, firstPort, secondPort),
+        FramedStream(http_, database_, smbPipes_, upgrade_, 1, secondPort, firstPort)} {}
     FramedConnection(const FramedConnection&) = delete;
     FramedConnection& operator=(const FramedConnection&) = delete;
     [[nodiscard]] bool feed(int direction, Bytes bytes, const Sink& sink);
@@ -119,6 +121,7 @@ private:
     HttpState http_;
     DatabaseNegotiation database_;
     SmbPipeInspection smbPipes_;
+    UpgradeState upgrade_;
     FramedStream streams_[2];
 };
 }

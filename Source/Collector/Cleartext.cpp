@@ -463,6 +463,88 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
     return true;
 }
 
+void UpgradeState::inspect(Bytes bytes, CleartextProtocol protocol, int direction, bool server, Json& fields)
+{
+    const auto line = trim(view(bytes));
+    const bool smtp = protocol == CleartextProtocol::Smtp, imap = protocol == CleartextProtocol::Imap;
+    const bool pop = protocol == CleartextProtocol::Pop3;
+    const auto space = line.find(' ');
+    const auto command = imap && space != line.npos ? trim(line.substr(space + 1)) : line;
+    auto record = [&]
+    {
+        fields["starttls_protocol"] = smtp ? "SMTP" : imap ? "IMAP" : pop ? "POP3" : "FTP";
+    };
+
+    // Only the opposite stream can answer an upgrade. IMAP replies must repeat the client's tag.
+    if (server && requester == 1 - direction)
+    {
+        if (imap && (space == line.npos || line.substr(0, space) != tag))
+            return;
+        const bool accepted = smtp ? starts(line, "220 ") : imap ? starts(command, "OK ") :
+            pop ? starts(line, "+OK") : starts(line, "234 ");
+        const bool rejected = imap ? starts(command, "NO ") || starts(command, "BAD ") :
+            pop ? starts(line, "-ERR") : line.size() >= 4 && (line[0] == '4' || line[0] == '5') && line[3] == ' ';
+        if (accepted || rejected)
+        {
+            record();
+            fields["starttls_result"] = accepted ? "Accepted" : "Rejected";
+            requester = -1;
+            tag.clear();
+        }
+        return;
+    }
+    if (server)
+    {
+        auto tokens = line;
+        if (smtp && (starts(line, "250-") || starts(line, "250 ")))
+            tokens.remove_prefix(4);
+        else if (imap && starts(line, "* CAPABILITY "))
+            tokens.remove_prefix(13);
+        else if (!(pop && capabilities) && !(protocol == CleartextProtocol::Ftp && capabilities))
+            return;
+        if ((pop && line == ".") || (!pop && !imap && starts(line, "211 ")))
+            capabilities = false;
+        while (!tokens.empty())
+        {
+            const auto end = tokens.find(' ');
+            if (equalsIgnoreCase(tokens.substr(0, end), pop ? "STLS" : "STARTTLS") ||
+                (protocol == CleartextProtocol::Ftp && equalsIgnoreCase(tokens, "AUTH TLS")))
+            {
+                record();
+                fields["starttls_advertised"] = true;
+                offered = true;
+                break;
+            }
+            if (!imap || end == tokens.npos)
+                break;
+            tokens = trim(tokens.substr(end + 1));
+        }
+        return;
+    }
+    if ((pop && equalsIgnoreCase(line, "CAPA")) ||
+        (protocol == CleartextProtocol::Ftp && equalsIgnoreCase(line, "FEAT")))
+        capabilities = true;
+    if (equalsIgnoreCase(command, pop ? "STLS" : smtp || imap ? "STARTTLS" : "AUTH TLS") &&
+        (!imap || (space > 0 && space <= 128)))
+    {
+        record();
+        fields["starttls_requested"] = true;
+        fields["starttls_result"] = "Requested";
+        requester = direction;
+        if (imap)
+            tag = line.substr(0, space);
+        offered = false;
+    }
+    else if (offered && (starts(command, "AUTH ") || starts(command, "LOGIN ") || starts(command, "USER ") ||
+        starts(command, "PASS ") || starts(command, "MAIL FROM:") || equalsIgnoreCase(command, "QUIT") ||
+        equalsIgnoreCase(command, "LOGOUT")))
+    {
+        record();
+        fields["starttls_result"] = "Skipped";
+        offered = false;
+    }
+}
+
 bool parseMailLine(Bytes bytes, CleartextProtocol protocol, unsigned& authStep, Json& fields)
 {
     const auto line = trim(view(bytes));

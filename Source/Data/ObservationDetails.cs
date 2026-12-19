@@ -542,6 +542,7 @@ public static class ObservationDetails
                 field.Name.Contains("_auth_", StringComparison.Ordinal) ||
                     field.Name.Contains("_challenge_", StringComparison.Ordinal) ? "HTTP Authentication" : "HTTP" :
                 field.Name.StartsWith("rpc_", StringComparison.Ordinal) ? "DCE/RPC Bind" :
+                field.Name.StartsWith("starttls_", StringComparison.Ordinal) ? "TLS Upgrade" :
                 field.Name.StartsWith("smtp_", StringComparison.Ordinal) ? "SMTP Login" :
                 field.Name.StartsWith("imap_", StringComparison.Ordinal) ? "IMAP Login" :
                 field.Name.StartsWith("pop3_", StringComparison.Ordinal) ? "POP3 Login" :
@@ -860,6 +861,7 @@ public static class ObservationDetails
         values["SmbLegacyFormat"] = Json("smb_legacy_response_format");
         values["RdpSecurity"] = Json("rdp_selected_protocol") == "0" ||
             Json("rdp_server_encryption_method") is not ("" or "None") ? "Standard" : "";
+        values["UpgradeResult"] = Json("starttls_result");
         values["TdsEncryption"] = Json("tds_negotiated_encryption");
         values["TdsLogin"] = Json("tds_unencrypted_login_observed") == "True" ? "Unencrypted" : "";
         foreach (var auth in CleartextAuth)
@@ -984,6 +986,8 @@ public static class ObservationDetails
             yield return "Unsigned LDAP session observed";
         if (values.GetValueOrDefault("RdpSecurity") == "Standard")
             yield return "Standard RDP Security selected";
+        if (values.GetValueOrDefault("UpgradeResult") is "Skipped" or "Rejected")
+            yield return "TLS upgrade " + values["UpgradeResult"].ToLowerInvariant();
         if (values.GetValueOrDefault("TdsLogin") == "Unencrypted")
             yield return "Unencrypted TDS login observed";
         else if (values.GetValueOrDefault("TdsEncryption") == "None")

@@ -575,7 +575,8 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         (std::isalpha(buffer_[0]) || buffer_[0] == '+' || buffer_[0] == '*' ||
             (buffer_[0] >= '2' && buffer_[0] <= '5'));
     const bool tlsPrefix = buffer_.size() >= 3 && isTlsRecordType(buffer_[0]) && buffer_[1] == 3;
-    if (mode_ == Mode::Probe && databaseState_ && buffer_.size() < 8 && !tlsPrefix)
+    if (mode_ == Mode::Probe && databaseState_ && buffer_.size() < 8 && !tlsPrefix &&
+        !(servicePort_ && textPrefix && lineEnd(buffer_) != Bytes(buffer_).end()))
         return true;
     if (mode_ == Mode::Probe && !buffer_.empty() && buffer_[0] != 0 && buffer_[0] != 3 &&
         buffer_[0] != 4 && buffer_[0] != 5 && buffer_[0] != 0x10 && buffer_[0] != 0x12 &&
@@ -729,7 +730,10 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                     break;
                 }
                 const size_t size = end - pending.begin();
-                if (!parseMailLine(pending.first(size), textProtocol_, textAuthStep_, message.fields))
+                if (upgrade_ && !textAuthStep_ && servicePort_)
+                    upgrade_->inspect(pending.first(size), textProtocol_, httpDirection_, server_, message.fields);
+                if ((!server_ || !upgrade_) &&
+                    !parseMailLine(pending.first(size), textProtocol_, textAuthStep_, message.fields))
                     return false;
                 message.kind = textProtocol_ == CleartextProtocol::Smtp ? FramedMessage::Kind::Smtp :
                     textProtocol_ == CleartextProtocol::Imap ? FramedMessage::Kind::Imap :
@@ -757,6 +761,12 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             {
                 netbios_ = true;
                 mode_ = Mode::Smb;
+            }
+            else if (pending.size() < 8 && servicePort_ && textPrefix && lineEnd(pending) != pending.end())
+            {
+                textProtocol_ = identifyCleartext(pending, servicePort_);
+                mode_ = Mode::Text;
+                continue;
             }
             else if (pending.size() < 8)
                 break;
@@ -1084,7 +1094,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
 
 size_t FramedConnection::memory() const
 {
-    return streams_[0].memory() + streams_[1].memory() + smbPipes_.memory() +
+    return streams_[0].memory() + streams_[1].memory() + smbPipes_.memory() + upgrade_.tag.capacity() +
         http_.requests.capacity() * sizeof(HttpMethod) + database_.authentication.capacity() +
         (http_.pendingSettings[0].capacity() + http_.pendingSettings[1].capacity()) * sizeof(Http2Settings);
 }

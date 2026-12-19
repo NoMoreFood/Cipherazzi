@@ -50,7 +50,8 @@ internal sealed class Journal(string path, string destination,
         "signature_scheme", "local_signature_scheme", "confirmation", "endpoint_confirmations",
         EndpointSocketFields.LocalAddress, EndpointSocketFields.LocalPort, EndpointSocketFields.RemoteAddress,
         EndpointSocketFields.RemotePort, "local", "remote", "role", "process_started_us", "handshake_started_us",
-        "operation_started_us", "algorithm", "mode", "key_bits", "correlation", "observation"
+        "operation_started_us", "algorithm", "mode", "key_bits", "correlation", "observation",
+        "starttls_protocol", "starttls_advertised", "starttls_requested", "starttls_result"
     ];
 
     private SqliteConnection Open(bool write)

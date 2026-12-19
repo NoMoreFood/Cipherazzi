@@ -260,6 +260,7 @@ public static class Database
                     "database_negotiation" => "Database negotiation",
                     "ipsec_headers_observed" => "IPsec headers observed",
                     "rpc_bind" => "DCE/RPC bind",
+                    "starttls_negotiation" => "TLS upgrade negotiation",
                     "cleartext_login" => "Cleartext login",
                     "ikev1_sa_offers" => "IKEv1 SA offers",
                     "ikev1_sa_selection" => "IKEv1 SA selection",
