@@ -18,10 +18,17 @@ if (args.FirstOrDefault() == "--verify-offline")
     // Exercise local retention and destination retirement without contacting a remote server.
     var journal = Path.Combine(outputDir, "delivery.db");
     using (LabDatabase.CopySqlite(endpointDb, journal)) { }
-    var target = new DatabaseSource(DatabaseProvider.SqlServer, "Server=lab.example;Database=capture;Integrated Security=true");
+    var target = new DatabaseSource(DatabaseProvider.SqlServer,
+        "Server=lab.example;Database=capture;Integrated Security=true");
     await Replication.RegisterAsync(journal, target, default);
     if (!Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Diagnostics.Contains("lab.example"))
         throw new Exception("The delivery backlog was not displayed.");
+    using var delivery = DatabaseSource.Sqlite(journal, write: true).OpenValidated(default);
+    using var progress = delivery.CreateCommand();
+    progress.CommandText = "UPDATE replication_consumers SET updated_us=1";
+    progress.ExecuteNonQuery();
+    if (!Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Health.Contains("Delivery stalled"))
+        throw new Exception("Pending deliveries with no progress should be flagged.");
     using (Replication.LockDestination(journal, target))
     {
         try { Replication.Unregister(journal, target, true, default); throw new Exception("Active relay retired."); }
@@ -32,6 +39,15 @@ if (args.FirstOrDefault() == "--verify-offline")
     Replication.Unregister(journal, target, true, default);
     if (Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Diagnostics.Contains("lab.example"))
         throw new Exception("Retired destination remains registered.");
+
+    await Replication.RegisterAsync(journal, target, default);
+    progress.CommandText = "UPDATE replication_consumers SET updated_us=1," +
+        "acknowledged_revision=(SELECT revision FROM metadata)";
+    progress.ExecuteNonQuery();
+    var caughtUp = Database.ReadHealth(DatabaseSource.Sqlite(journal), default);
+    if (caughtUp.Health.Contains("Delivery stalled") || !caughtUp.Diagnostics.Contains("Caught up"))
+        throw new Exception("An idle destination without pending deliveries was marked stalled.");
+    Replication.Unregister(journal, target, false, default);
 
     // Evaluate both key types on the collector's replay, including configured first use and approved rotations.
     var identity = Path.Combine(outputDir, "identity", "identity.db");
