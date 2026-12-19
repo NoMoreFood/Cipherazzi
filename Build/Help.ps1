@@ -34,22 +34,52 @@ try
     Set-Content -LiteralPath $page -Value $html -Encoding utf8
     $arguments = '--headless', '--no-first-run', '--disable-extensions', '--disable-background-networking',
         '--no-pdf-header-footer', "--user-data-dir=`"$profile`"", "--print-to-pdf=`"$pdf`"", ([Uri]$page).AbsoluteUri
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $edge -ArgumentList $arguments -PassThru -WindowStyle Hidden
     if (!$process.WaitForExit(60000))
     {
         $process.Kill($true)
         throw 'Timed out printing the Cipherazzi wiki.'
     }
-    if ($process.ExitCode -or !(Test-Path -LiteralPath $pdf -PathType Leaf))
+    if ($process.ExitCode)
     {
         throw "Could not print the Cipherazzi wiki (exit code $($process.ExitCode))."
     }
-    Copy-Item -LiteralPath $pdf -Destination (Join-Path $OutputDirectory 'Cipherazzi.Help.pdf') -Force
+    # Edge can hand printing to another process and exit before the PDF is created.
+    while ($timer.ElapsedMilliseconds -lt 60000)
+    {
+        if ([IO.File]::Exists($pdf))
+        {
+            try
+            {
+                $bytes = [IO.File]::ReadAllBytes($pdf)
+                if ($bytes.Length -ge 32 -and
+                    [Text.Encoding]::ASCII.GetString($bytes, $bytes.Length - 32, 32).TrimEnd().EndsWith('%%EOF'))
+                {
+                    [IO.File]::WriteAllBytes((Join-Path $OutputDirectory 'Cipherazzi.Help.pdf'), $bytes)
+                    return
+                }
+            }
+            catch [IO.IOException] { if (($_.Exception.HResult -band 0xffff) -ne 32) { throw } }
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Timed out waiting for a complete Cipherazzi wiki PDF.'
 }
 finally
 {
-    if ($work.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()))
+    if ($work.Name.StartsWith('CipherazziHelp-') -and
+        $work.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()))
     {
-        Remove-Item -LiteralPath $work.FullName -Recurse -Force
+        # The print worker can still be flushing its isolated profile after it closes the PDF.
+        for ($attempt = 0; [IO.Directory]::Exists($work.FullName); ++$attempt)
+        {
+            try { Remove-Item -LiteralPath $work.FullName -Recurse -Force -ErrorAction Stop }
+            catch
+            {
+                if ($attempt -ge 25) { throw }
+                Start-Sleep -Milliseconds 200
+            }
+        }
     }
 }
