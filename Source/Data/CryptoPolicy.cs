@@ -9,7 +9,7 @@ namespace Cipherazzi.Data;
 public enum PolicyEndpoint { Either, Client, Server }
 public enum PolicyCertificateRole { Server, Client, Both }
 [TypeConverter(typeof(PolicyProtocolConverter))]
-public enum PolicyProtocol { Tls, Ssh, Smb, WireGuard, IkeV2, OpenVpn, Ldap }
+public enum PolicyProtocol { Tls, Ssh, Smb, WireGuard, IkeV2, OpenVpn, Ldap, Application }
 
 public sealed class CryptoPolicy : ICustomTypeDescriptor
 {
@@ -107,6 +107,21 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Evidence"), DisplayName("Verify Peer"),
         Description("Require the reporting endpoint to state that peer verification succeeded.")]
     public bool RequirePeerVerification { get; set; }
+    [Category("Application"), DisplayName("Full TDS Encryption"),
+        Description("Require SQL Server PRELOGIN to select encryption for the entire session.")]
+    public bool RequireFullTdsEncryption { get; set; } = true;
+    [Category("Application"), DisplayName("Enhanced RDP Security"),
+        Description("Reject Standard RDP Security when selected.")]
+    public bool RequireEnhancedRdp { get; set; } = true;
+    [Category("Application"), DisplayName("Reject NTLMv1 and LM"),
+        Description("Reject observed legacy authentication responses, including encapsulated exchanges.")]
+    public bool RejectLegacyNtlm { get; set; } = true;
+    [Category("Application"), DisplayName("Reject Legacy Kerberos"),
+        Description("Reject observed RC4 and DES encryption. Client offers alone do not trigger a violation.")]
+    public bool RejectLegacyKerberos { get; set; } = true;
+    [Category("Application"), DisplayName("Reject Cleartext Logins"),
+        Description("Flag credentials observed outside encryption, including logins before a TLS upgrade.")]
+    public bool RejectCleartextLogins { get; set; } = true;
     [Category("SSH"), DisplayName("Key Exchanges"), Description("Approved SSH algorithm names, comma-separated.")]
     public string AllowedSshKeyExchanges { get; set; } = "";
     [Category("SSH"), DisplayName("Host Keys"),
@@ -185,6 +200,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             {
                 PolicyProtocol.Tls => property.Category is "Key Establishment" or "Protocol" or "Authentication" or
                     "Certificates" or "Evidence",
+                PolicyProtocol.Application => property.Category == "Application",
                 PolicyProtocol.Ssh => property.Category == "SSH",
                 PolicyProtocol.Smb => property.Category == "SMB",
                 PolicyProtocol.Ldap => property.Category == "LDAP",
@@ -275,6 +291,13 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         return parts;
     }
 
+    internal ApplicationEvidence ApplicationRules =>
+        (RequireFullTdsEncryption ? ApplicationEvidence.Tds : 0) |
+        (RequireEnhancedRdp ? ApplicationEvidence.Rdp : 0) |
+        (RejectLegacyNtlm ? ApplicationEvidence.Ntlm : 0) |
+        (RejectLegacyKerberos ? ApplicationEvidence.Kerberos : 0) |
+        (RejectCleartextLogins ? ApplicationEvidence.Cleartext : 0);
+
     internal bool Applies(FlowEvidence flow)
     {
         bool Match(string pattern, string value) =>
@@ -288,6 +311,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             PolicyProtocol.WireGuard => flow.Protocol == "WireGuard",
             PolicyProtocol.IkeV2 => flow.Protocol == "IKEv2",
             PolicyProtocol.Ldap => flow.Protocol == "LDAP",
+            PolicyProtocol.Application => (flow.Application & ApplicationRules) != 0,
             _ => flow.Protocol == "OpenVPN"
         };
         return Enabled && protocol && Match(Computer, flow.Computer) &&
@@ -328,7 +352,8 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
 
 public sealed class PolicyProtocolConverter : EnumConverter
 {
-    private static readonly string[] Names = ["TLS / DTLS", "SSH", "SMB", "WireGuard", "IKEv2", "OpenVPN", "LDAP"];
+    private static readonly string[] Names = ["TLS / DTLS", "SSH", "SMB", "WireGuard", "IKEv2", "OpenVPN", "LDAP",
+        "Application Security"];
     public PolicyProtocolConverter() : base(typeof(PolicyProtocol)) { }
     public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) =>
         value is string name && Array.IndexOf(Names, name) is >= 0 and var index ?
@@ -401,6 +426,13 @@ internal sealed class CompiledPolicy
         var issues = new List<PolicyIssue>();
         if (flow.EvidenceError.Length > 0)
             issues.Add(new(PolicyResult.Insufficient, flow.EvidenceError));
+        if (Policy.Protocol == PolicyProtocol.Application)
+        {
+            foreach (var finding in flow.ApplicationIssues)
+                if ((finding.Kind & Policy.ApplicationRules) != 0)
+                    issues.Add(finding.Issue);
+            return Result(issues);
+        }
         if (Policy.Protocol != PolicyProtocol.Tls)
             return EvaluateProtocol(flow, issues);
 

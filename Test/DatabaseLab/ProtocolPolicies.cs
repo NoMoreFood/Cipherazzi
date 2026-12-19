@@ -228,6 +228,18 @@ internal static class ProtocolPolicies
         command.ExecuteNonQuery();
         Check(CipherResult().Insufficient == 1, "Missing selections cannot satisfy cipher requirements");
 
+        // A successful TLS selection does not make a login-only SQL session fully encrypted.
+        command.CommandText = """
+            UPDATE connections SET crypto_json='{"protocol":"TLS","tds_negotiated_encryption":"Login only"}'
+            WHERE sni='tls'
+            """;
+        command.ExecuteNonQuery();
+        var applicationPolicy = new CryptoPolicy { Name = "Application", Protocol = PolicyProtocol.Application };
+        var applicationResults = PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application",
+            [applicationPolicy, policies[^1]], CancellationToken.None);
+        Check(applicationResults is { Total: 1, PolicyObservations: 3 } &&
+            applicationResults.Policies[0].Violations == 3 && applicationResults.Policies[1].Pass == 1,
+            "Application policies include plaintext database passwords and TDS nested under TLS exactly once");
         var scoped = policies[0].Clone();
         scoped.ProcessRole = PolicyEndpoint.Server;
         scoped.Process = "policy-client";

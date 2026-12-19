@@ -11,6 +11,9 @@ using ProfileKey = (string Computer, string Client, string ClientPath, string Se
 public sealed record CertificateEvidence(string Role, string KeyOid, string SignatureOid,
     string KeyClass, string SignatureClass);
 
+[Flags]
+internal enum ApplicationEvidence { Tds = 1, Rdp = 2, Ntlm = 4, Kerberos = 8, Cleartext = 16 }
+
 public sealed record FlowEvidence
 {
     public long Id { get; init; }
@@ -53,6 +56,8 @@ public sealed record FlowEvidence
     public HashSet<int> ClientSignatureIds { get; } = [];
     public List<CertificateEvidence> Certificates { get; } = [];
     public List<string> MissingEvidence { get; } = [];
+    internal ApplicationEvidence Application { get; set; }
+    internal List<(ApplicationEvidence Kind, PolicyIssue Issue)> ApplicationIssues { get; } = [];
     internal JsonElement ProtocolEvidence { get; private set; }
 
     internal FlowEvidence Decode(string json, string certificateFacts, string keyExchange, string authentication,
@@ -82,6 +87,8 @@ public sealed record FlowEvidence
         Protocol = protocol ?? (Text(crypto, "protocol") is { Length: > 0 } reported ? reported : "TLS");
         if (Protocol is not ("TLS" or "DTLS"))
             ProtocolEvidence = crypto.Clone();
+        if (!compact)
+            ObservationDetails.AssessApplication(this, crypto, json);
         EvidenceSource = Text(crypto, "evidence_source") is { Length: > 0 } evidenceSource ? evidenceSource : "Packet";
         Exchange = keyExchange;
         if (!compact && KeyBits < 0)
@@ -618,6 +625,8 @@ public static class PqcInsights
                 $"Choose a supported readiness dimension and at most {PolicyEvaluator.MaximumPolicies} policies.");
         var compiled = policies.Where(policy => policy.Enabled).Select(policy => new CompiledPolicy(policy)).ToArray();
         var readTls = includeReadiness || compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Tls);
+        // Application evidence can precede an upgrade on a TLS row. Read each such row only once.
+        var application = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application);
         var summaries = compiled.Select(policy => new PolicySummary { Name = policy.Policy.Name }).ToList();
         var assets = new Dictionary<string, ReadinessRow>(StringComparer.OrdinalIgnoreCase);
         var evidenceCache = new Dictionary<EvidenceKey, FlowEvidence>();
@@ -733,7 +742,7 @@ public static class PqcInsights
             profiles.Clear();
         }
         using var registration = cancellation.Register(command.Cancel);
-        if (readTls)
+        if (readTls && !application)
         {
             // TLS policies and certificate readiness apply to TLS and DTLS, including partial hellos.
             var where = scope +
@@ -895,7 +904,7 @@ public static class PqcInsights
         FlushProfiles();
 
         foreach (var profile in ReadAdditionalAssessments(source, command, query, sinceUs, untilUs, compiled,
-            readTls, cancellation))
+            readTls, application, cancellation))
             Assess(profile);
         var coverage = includeReadiness ? ReadCoverage(source, command, sinceUs, untilUs, cancellation) : [];
         transaction.Commit(cancellation);
@@ -938,7 +947,7 @@ public static class PqcInsights
     }
 
     private static IEnumerable<Assessment> ReadAdditionalAssessments(DatabaseSource source, DbCommand command,
-        Query query, long sinceUs, long untilUs, CompiledPolicy[] compiled, bool readTls,
+        Query query, long sinceUs, long untilUs, CompiledPolicy[] compiled, bool readTls, bool application,
         CancellationToken cancellation)
     {
         // Protocol policy observations remain outside the TLS readiness denominator.
@@ -955,7 +964,9 @@ public static class PqcInsights
                     PolicyProtocol.OpenVpn => "OpenVPN",
                     _ => "LDAP"
                 });
-            var protocolWhere = ObservationSql.Where(source, query, command, sinceUs, untilUs) +
+            var protocolWhere = ObservationSql.Where(source, query, command, sinceUs, untilUs);
+            if (!application)
+                protocolWhere +=
                 $" AND c.tls_name IN ({string.Join(',', protocols.Select(protocol => "'" + protocol + "'"))})";
             command.CommandText = $"""
                 SELECT c.id AS policy_observation_id,c.run_id,c.flow_id,c.first_us,c.last_us,
@@ -964,7 +975,8 @@ public static class PqcInsights
                     c.destination_address,c.destination_port,c.tls_version,c.group_name,c.key_exchange,c.authentication,
                     c.cipher_id,c.key_bits,c.encryption,
                     c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
-                    '' AS policy_certificate_facts,c.crypto_json AS metadata_json
+                    {(application && readTls ? CertificateFacts(source) : "''")} AS policy_certificate_facts,
+                    c.crypto_json AS metadata_json
                 FROM {ConnectionsWithSessions(source)}
                 WHERE {protocolWhere}
                 """;

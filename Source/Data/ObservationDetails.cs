@@ -220,40 +220,7 @@ public static class ObservationDetails
             out var microseconds) ?
             DatabaseSource.DurationMilliseconds(microseconds).ToString("N3", CultureInfo.CurrentCulture) + " ms" : "";
 
-        // Findings for other protocols assess what was selected or used; offered algorithms are not included.
-        string Component(string name, string component) => fields[name] is { ValueKind: JsonValueKind.Object } parent ?
-            Value(parent, component) : "";
-
-        // Reading a property name allocates it, so rows without Kerberos evidence skip the enumeration.
-        values["KerberosEncryption"] = !encoded.Contains("\"krb_", StringComparison.Ordinal) ? "" :
-            string.Join(", ", crypto.EnumerateObject()
-                .Where(field => field.Name.StartsWith("krb_", StringComparison.Ordinal) &&
-                    field.Value.ValueKind == JsonValueKind.Object)
-                .SelectMany(field => field.Value.EnumerateObject())
-                .Where(component => component.Name == "encryption" ||
-                    component.Name.EndsWith("_encryption", StringComparison.Ordinal))
-                .Select(component => component.Value.ToString()).Distinct());
-        values["NtlmResponse"] = Component("ntlm_authenticate", "nt_response") is { Length: > 0 } nt ? nt :
-            Json("smb_legacy_nt_response");
-        values["LmResponse"] = Component("ntlm_authenticate", "lm_response") is { Length: > 0 } lm ? lm :
-            Json("smb_legacy_lm_response");
-        values["SmbPassword"] = Json("smb_legacy_plaintext_password") == "True" ? "Plaintext" : "";
-        values["LdapPassword"] = Json("ldap_plaintext_password") == "True" ? "Plaintext" : "";
-        values["LdapProtection"] = Json("ldap_session_protection");
-        values["SmbLegacyFormat"] = Json("smb_legacy_response_format");
-        values["RdpSecurity"] = Json("rdp_selected_protocol") == "0" ||
-            Json("rdp_server_encryption_method") is not ("" or "None") ? "Standard" : "";
-        values["TdsEncryption"] = Json("tds_negotiated_encryption");
-        values["TdsLogin"] = Json("tds_unencrypted_login_observed") == "True" ? "Unencrypted" : "";
-        foreach (var auth in CleartextAuth)
-            values[auth.Column] = Json(auth.Field) == "True" ? "Observed" : "";
-        values["SmtpLogin"] = Json("smtp_auth_plain_observed") == "True" ||
-            Json("smtp_auth_login_observed") == "True" ? "Observed" : "";
-        values["ImapLogin"] = Json("imap_plaintext_login_observed") == "True" ||
-            Json("imap_auth_plain_observed") == "True" ? "Observed" : "";
-        values["Pop3Login"] = Json("pop3_plaintext_password_observed") == "True" ||
-            Json("pop3_auth_plain_observed") == "True" ? "Observed" : "";
-        values["FtpLogin"] = Json("ftp_plaintext_password_observed") == "True" ? "Observed" : "";
+        AuthenticationValues(crypto, fields, encoded, values);
         values["Findings"] = string.Join("; ", Findings(values, policy));
 
         // Keep certificate presentation order and allocate references only for observed chains.
@@ -865,6 +832,110 @@ public static class ObservationDetails
         return properties;
     }
 
+    private static void AuthenticationValues(JsonElement crypto, FieldIndex fields, string encoded,
+        Dictionary<string, string> values)
+    {
+        string Json(string name) => fields.Text(name);
+
+        // Findings for other protocols assess what was selected or used; offered algorithms are not included.
+        string Component(string name, string component) => fields[name] is { ValueKind: JsonValueKind.Object } parent ?
+            Value(parent, component) : "";
+
+        // Reading a property name allocates it, so rows without Kerberos evidence skip the enumeration.
+        values["KerberosEncryption"] = !encoded.Contains("\"krb_", StringComparison.Ordinal) ? "" :
+            string.Join(", ", crypto.EnumerateObject()
+                .Where(field => field.Name.StartsWith("krb_", StringComparison.Ordinal) &&
+                    field.Value.ValueKind == JsonValueKind.Object)
+                .SelectMany(field => field.Value.EnumerateObject())
+                .Where(component => component.Name == "encryption" ||
+                    component.Name.EndsWith("_encryption", StringComparison.Ordinal))
+                .Select(component => component.Value.ToString()).Distinct());
+        values["NtlmResponse"] = Component("ntlm_authenticate", "nt_response") is { Length: > 0 } nt ? nt :
+            Json("smb_legacy_nt_response");
+        values["LmResponse"] = Component("ntlm_authenticate", "lm_response") is { Length: > 0 } lm ? lm :
+            Json("smb_legacy_lm_response");
+        values["SmbPassword"] = Json("smb_legacy_plaintext_password") == "True" ? "Plaintext" : "";
+        values["LdapPassword"] = Json("ldap_plaintext_password") == "True" ? "Plaintext" : "";
+        values["LdapProtection"] = Json("ldap_session_protection");
+        values["SmbLegacyFormat"] = Json("smb_legacy_response_format");
+        values["RdpSecurity"] = Json("rdp_selected_protocol") == "0" ||
+            Json("rdp_server_encryption_method") is not ("" or "None") ? "Standard" : "";
+        values["TdsEncryption"] = Json("tds_negotiated_encryption");
+        values["TdsLogin"] = Json("tds_unencrypted_login_observed") == "True" ? "Unencrypted" : "";
+        foreach (var auth in CleartextAuth)
+            values[auth.Column] = Json(auth.Field) == "True" ? "Observed" : "";
+        values["SmtpLogin"] = Json("smtp_auth_plain_observed") == "True" ||
+            Json("smtp_auth_login_observed") == "True" ? "Observed" : "";
+        values["ImapLogin"] = Json("imap_plaintext_login_observed") == "True" ||
+            Json("imap_auth_plain_observed") == "True" ? "Observed" : "";
+        values["Pop3Login"] = Json("pop3_plaintext_password_observed") == "True" ||
+            Json("pop3_auth_plain_observed") == "True" ? "Observed" : "";
+        values["FtpLogin"] = Json("ftp_plaintext_password_observed") == "True" ? "Observed" : "";
+    }
+
+    // Scope each requirement to its own exchange, even when a later TLS handshake supplies the row label.
+    internal static void AssessApplication(FlowEvidence flow, JsonElement crypto, string encoded)
+    {
+        if (flow.Protocol is "TLS" or "DTLS" &&
+            !encoded.Contains("_observed", StringComparison.Ordinal) &&
+            !encoded.Contains("tds_", StringComparison.Ordinal) && !encoded.Contains("rdp_", StringComparison.Ordinal) &&
+            !encoded.Contains("ntlm_", StringComparison.Ordinal) && !encoded.Contains("krb_", StringComparison.Ordinal) &&
+            !encoded.Contains("ldap_", StringComparison.Ordinal))
+            return;
+        var fields = new FieldIndex();
+        fields.Read(crypto);
+        var values = new Dictionary<string, string>();
+        AuthenticationValues(crypto, fields, encoded, values);
+        void Issue(ApplicationEvidence kind, string message, bool unknown = false)
+        {
+            flow.Application |= kind;
+            flow.ApplicationIssues.Add((kind, new(unknown ? PolicyResult.Insufficient : PolicyResult.Violation, message)));
+        }
+
+        if (flow.Protocol == "TDS" || fields["tds_packet_framing_observed"].ValueKind == JsonValueKind.True ||
+            values["TdsEncryption"].Length > 0 || values["TdsLogin"].Length > 0)
+        {
+            flow.Application |= ApplicationEvidence.Tds;
+            if (values["TdsLogin"].Length > 0)
+                Issue(ApplicationEvidence.Tds, "Unencrypted TDS login observed");
+            else if (values["TdsEncryption"] is "None" or "Login only")
+                Issue(ApplicationEvidence.Tds, "TDS encryption does not cover the entire session");
+            else if (values["TdsEncryption"] != "Entire session")
+                Issue(ApplicationEvidence.Tds, "Full TDS encryption selection unavailable", true);
+        }
+        if (flow.Protocol == "RDP" || fields["rdp_requested_protocols"].ValueKind == JsonValueKind.Number ||
+            fields["rdp_selected_protocol"].ValueKind == JsonValueKind.Number)
+        {
+            flow.Application |= ApplicationEvidence.Rdp;
+            if (values["RdpSecurity"] == "Standard")
+                Issue(ApplicationEvidence.Rdp, "Standard RDP Security selected");
+            else if (fields.Text("rdp_selected_protocol") is not ("1" or "2" or "4" or "8" or "16"))
+                Issue(ApplicationEvidence.Rdp, "RDP security selection unavailable", true);
+        }
+        if (values["NtlmResponse"].Length > 0 || values["LmResponse"].Length > 0)
+        {
+            flow.Application |= ApplicationEvidence.Ntlm;
+            if (values["NtlmResponse"].StartsWith("NTLMv1", StringComparison.Ordinal) || values["LmResponse"] == "LM")
+                Issue(ApplicationEvidence.Ntlm, "NTLMv1 or LM response observed");
+            else if (!values["NtlmResponse"].StartsWith("NTLMv2", StringComparison.Ordinal))
+                Issue(ApplicationEvidence.Ntlm, "NTLM response form unavailable", true);
+        }
+        if (values["KerberosEncryption"].Length > 0)
+        {
+            flow.Application |= ApplicationEvidence.Kerberos;
+            if (LegacyKerberos(values["KerberosEncryption"]))
+                Issue(ApplicationEvidence.Kerberos, "Legacy Kerberos encryption observed");
+        }
+        if (values["TdsLogin"].Length > 0 || values["SmbPassword"] == "Plaintext" ||
+            values["LdapPassword"] == "Plaintext" || values["HttpBasic"] == "Observed" ||
+            values["PostgresqlPassword"] == "Observed" || values["MysqlPassword"] == "Observed" ||
+            CleartextLogins.Any(login => values[login.Column] == "Observed"))
+            Issue(ApplicationEvidence.Cleartext, "Cleartext login observed");
+    }
+
+    private static bool LegacyKerberos(string kerberos) => kerberos.Split(", ").Any(type =>
+        type.StartsWith("rc4", StringComparison.Ordinal) || type.StartsWith("des", StringComparison.Ordinal));
+
     public static IEnumerable<string> Findings(IReadOnlyDictionary<string, string> values, FindingPolicy policy)
     {
         var tls = int.TryParse(values.GetValueOrDefault("TlsNumber"), out var number) ? number : 0;
@@ -897,8 +968,7 @@ public static class ObservationDetails
 
         // These conditions are fixed: each reflects a deprecated mechanism or the absence of encryption.
         if (values.GetValueOrDefault("KerberosEncryption") is { Length: > 0 } kerberos &&
-            kerberos.Split(", ").Any(type => type.StartsWith("rc4", StringComparison.Ordinal) ||
-                type.StartsWith("des", StringComparison.Ordinal)))
+            LegacyKerberos(kerberos))
             yield return "Legacy Kerberos encryption observed";
         if (values.GetValueOrDefault("NtlmResponse", "").StartsWith("NTLMv1", StringComparison.Ordinal))
             yield return "NTLMv1 response observed";
