@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cipherazzi VPN Endpoint Report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "provider", "pid", "process_started_us", "timestamp_us", "role", "peer",
+    "transport", "protocol", "authenticated"],
+  "$defs": {
+    "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[ -~]+$" }
+  },
+  "properties": {
+    "schema": { "const": "cipherazzi.vpn/1" },
+    "provider": { "$ref": "#/$defs/name" },
+    "pid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+    "process_started_us": { "type": "integer", "minimum": 1, "maximum": 253402300799999999 },
+    "timestamp_us": { "type": "integer", "minimum": 1, "maximum": 253402300799999999 },
+    "role": { "enum": ["client", "server"] },
+    "transport": { "enum": ["UDP", "TCP"] },
+    "protocol": { "enum": ["OpenVPN", "WireGuard", "IKEv2"] },
+    "peer": { "$ref": "#/$defs/name" },
+    "authenticated": { "type": "boolean" },
+    "data_cipher": { "$ref": "#/$defs/name" },
+    "key_exchange": { "$ref": "#/$defs/name" },
+    "key_bits": { "type": "integer", "minimum": 1, "maximum": 65536 },
+    "control_tls": { "$ref": "#/$defs/name" },
+    "control_cipher": { "$ref": "#/$defs/name" }
+  },
+  "if": { "properties": { "protocol": { "const": "OpenVPN" } } },
+  "else": { "properties": { "transport": { "const": "UDP" }, "control_tls": false, "control_cipher": false } }
+}

@@ -995,7 +995,8 @@ public static class PqcInsights
         }
 
         // Count unassociated endpoint reports once, retaining their provenance and unknown fields.
-        if (!readTls)
+        if (!readTls && !compiled.Any(policy => policy.Policy.Protocol is
+            PolicyProtocol.WireGuard or PolicyProtocol.IkeV2 or PolicyProtocol.OpenVpn))
             yield break;
         command.Parameters.Clear();
         var endpointWhere = InvestigationSql.EndpointWhere(source, query, command, sinceUs, untilUs,

@@ -47,6 +47,7 @@ foreach ($cipherFile in 'Cipherazzi.Viewer.config', 'e_sqlite3.dll', 'Microsoft.
 Copy-Item -LiteralPath (Join-Path $cipherBuild "bin/$Configuration/CipherazziLoopback") `
     -Destination $cipherStage -Recurse
 foreach ($cipherFile in @('Source/Collector/EndpointReport.schema.json',
+    'Source/Collector/VpnEndpointReport.schema.json',
     'Source/Collector/RawEndpointReport.schema.json', 'Source/Publisher/Event.schema.json'))
 {
     Copy-Item -LiteralPath (Join-Path $cipherRoot $cipherFile) -Destination $cipherStage

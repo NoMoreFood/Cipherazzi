@@ -55,6 +55,7 @@ internal sealed class Journal(string path, string destination,
         "redis_command", "redis_auth_observed", "mongodb_command", "mqtt_version", "mqtt_password_field_observed",
         "amqp_version", "amqp_client_layer", "amqp_server_layer", "redis_tls_evidence", "mongodb_tls_evidence",
         "amqp_tls_evidence", "mqtt_tls_evidence",
+        "authenticated", "data_cipher", "key_exchange", "control_tls", "control_cipher",
         "dns_transport", "dns_question_type", "dns_response_code", "radius_operation",
         "radius_message_authenticator_present", "eap_method", "eap_tls_selected_cipher", "eap_tls_selected_version"
     ];

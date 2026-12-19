@@ -64,6 +64,7 @@
       <ComponentRef Id="CaptureDirectory" />
       <ComponentRef Id="EndpointSchema" />
       <ComponentRef Id="RawEndpointSchema" />
+      <ComponentRef Id="VpnEndpointSchema" />
       <ComponentRef Id="LoopbackLibrary" />
       <ComponentRef Id="LoopbackDriver" />
       <ComponentRef Id="LoopbackLicense" />
@@ -136,6 +137,9 @@
     </Component>
     <Component Id="EndpointSchema" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Source="$(var.PayloadDirectory)/EndpointReport.schema.json" />
+    </Component>
+    <Component Id="VpnEndpointSchema" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
+      <File Source="$(var.PayloadDirectory)/VpnEndpointReport.schema.json" />
     </Component>
     <Component Id="RawEndpointSchema" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Source="$(var.PayloadDirectory)/RawEndpointReport.schema.json" />

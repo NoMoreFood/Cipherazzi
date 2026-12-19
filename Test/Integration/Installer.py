@@ -131,7 +131,8 @@ def verify(package, payload, output):
         assert_true(features == {"Collector", "Viewer", "OfflineHelp", "Relay", "Publisher"},
                     "The installer must expose capture, viewer, offline help, and optional output services")
         components = list(rows(database, "SELECT `Feature_`, `Component_` FROM `FeatureComponents`"))
-        assert_true({"EndpointSchema", "RawEndpointSchema", "LoopbackLibrary", "LoopbackDriver", "LoopbackLicense"}
+        assert_true({"EndpointSchema", "RawEndpointSchema", "VpnEndpointSchema",
+                     "LoopbackLibrary", "LoopbackDriver", "LoopbackLicense"}
                     <= {component for feature, component in components if feature == "Collector"},
                     "The Collector feature omits an endpoint schema or loopback dependency")
         upgrade_code = list(rows(database, "SELECT `Value` FROM `Property` WHERE `Property`='UpgradeCode'"))[0][0]

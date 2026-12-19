@@ -15,6 +15,20 @@ if (args.FirstOrDefault() == "--verify-offline")
     var outputDir = args[3];
     Directory.CreateDirectory(outputDir);
 
+    // The native importer supplies a standalone endpoint report without inventing TLS readiness observations.
+    var vpn = Path.Combine(outputDir, "vpn.db");
+    if (File.Exists(vpn))
+    {
+        var rule = new CryptoPolicy
+        {
+            Protocol = PolicyProtocol.OpenVpn, RequireVpnAuthentication = true,
+            AllowedVpnCiphers = "AES-256-GCM", MinimumVpnKeyBits = 256, AllowedVpnKeyExchanges = "X25519"
+        };
+        var assessment = PqcInsights.Read(DatabaseSource.Sqlite(vpn), new("", "", false, PageCursor.Newest),
+            0, long.MaxValue, "Client application", [rule], CancellationToken.None, includeReadiness: false);
+        if (assessment.Policies.Single().Pass != 1 || assessment.Total != 0)
+            throw new InvalidDataException("VPN endpoint evidence was lost or attributed to a TLS connection.");
+    }
     await EndpointFeatures.RunAsync([endpointDb, Path.Combine(outputDir, "endpoint-features"), "--local"]);
     ProtocolPolicies.Run([endpointDb, Path.Combine(outputDir, "protocol-policies")]);
     await ProtocolRecovery.RunAsync([migrationDb, Path.Combine(outputDir, "protocol-recovery")]);

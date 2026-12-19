@@ -257,7 +257,8 @@ size_t Telemetry::importEndpoint(const std::filesystem::path& file, Storage& sto
     const auto text = readReport(file, MaximumEndpointReportBytes, "Endpoint report", "2 MiB");
     auto document = Json::parse(text, 16);
     const bool raw = document.at("schema") == "cipherazzi.raw/1";
-    if (!raw && document.at("schema") != "cipherazzi.endpoint/1")
+    const bool vpn = document.at("schema") == "cipherazzi.vpn/1";
+    if (!vpn && !raw && document.at("schema") != "cipherazzi.endpoint/1")
         throw std::runtime_error("Unsupported endpoint report schema");
     auto integer = [](const Json& value, int64_t minimum, int64_t maximum)
     {
@@ -269,6 +270,66 @@ size_t Telemetry::importEndpoint(const std::filesystem::path& file, Storage& sto
             throw std::runtime_error("Endpoint report requires bounded integer fields");
         return result;
     };
+    // A VPN adapter describes its tunnel independently of any captured control packets.
+    if (vpn)
+    {
+        const std::initializer_list<std::string_view> fields{"schema", "provider", "pid", "process_started_us",
+            "timestamp_us", "protocol", "role", "peer", "transport", "authenticated", "data_cipher",
+            "key_exchange", "key_bits", "control_tls", "control_cipher"};
+        for (const auto& item : document.items())
+            if (!std::ranges::contains(fields, item.first))
+                throw std::runtime_error("VPN reports accept public operation fields only");
+        auto name = [&](const char* field)
+        {
+            auto value = document.at(field).get<std::string>();
+            if (value.empty() || value.size() > MaximumShortFieldLength ||
+                std::ranges::any_of(value, [](unsigned char ch) { return ch < 32 || ch > 126; }))
+                throw std::runtime_error("Invalid VPN metadata");
+            return value;
+        };
+        EndpointEvent event;
+        event.kind = "VPN endpoint";
+        event.provider = name("provider");
+        event.pid = static_cast<uint32_t>(integer(document.at("pid"), 1, std::numeric_limits<uint32_t>::max()));
+        event.timestampUs = integer(document.at("timestamp_us"), 1, MaximumTimestampUs);
+        const auto started = integer(document.at("process_started_us"), 1, event.timestampUs);
+        const auto owner = Processes::describe(event.pid, started, "Endpoint process lifetime");
+        const auto role = name("role"), transport = name("transport");
+        event.protocol = name("protocol");
+        event.peer = name("peer");
+        const bool open = event.protocol == "OpenVPN";
+        if ((!open && event.protocol != "IKEv2" && event.protocol != "WireGuard") ||
+            (role != "client" && role != "server") || (transport != "UDP" && !(open && transport == "TCP")) ||
+            (!open && (document.contains("control_tls") || document.contains("control_cipher"))))
+            throw std::runtime_error("Invalid VPN protocol, role or transport");
+        Json crypto{{"evidence_source", "Endpoint"}, {"transport", transport}, {"protocol", event.protocol}};
+        const bool authenticated = document.at("authenticated").get<bool>();
+        crypto["vpn_authentication"] = authenticated ? "Verified" : "Failed";
+        event.result = authenticated ? "Endpoint reported VPN authentication" : "Endpoint reported VPN rejection";
+        if (document.contains("data_cipher"))
+        {
+            event.cipher = name("data_cipher");
+            crypto[open ? "vpn_data_cipher" : "encryption"] = event.cipher;
+        }
+        if (document.contains("key_exchange"))
+            crypto[open ? "vpn_data_key_exchange" : "key_exchange"] = name("key_exchange");
+        if (document.contains("key_bits"))
+            crypto[open ? "vpn_data_key_bits" : "symmetric_key_bits"] = integer(document.at("key_bits"), 1, 65536);
+        if (document.contains("control_tls"))
+            crypto["openvpn_tls_version"] = name("control_tls");
+        if (document.contains("control_cipher"))
+            crypto["openvpn_tls"] = Json{{"selected_cipher", name("control_cipher")}};
+        document["assessment"] = Json{{"first_us", event.timestampUs}, {"last_us", event.timestampUs},
+            {"process", owner.name}, {"path", owner.path}, {"local_role", role == "client" ? "Client" : "Server"},
+            {"server_name", role == "client" ? event.peer : "Unknown peer"}, {"tls_version", 0}, {"crypto", crypto}};
+        document["correlation"] = "VPN endpoint assertion; no packet association asserted";
+        event.detail = document.dump();
+        event.id = sha256(Bytes(reinterpret_cast<const uint8_t*>(event.detail.data()), event.detail.size()));
+        if (accept && !accept(event.id))
+            return 0;
+        storage.enqueue(std::move(event), true, cancellation);
+        return 1;
+    }
     auto report = std::make_shared<EndpointReport>();
     report->raw = raw;
     const auto transport = document.at("transport").get<std::string>();

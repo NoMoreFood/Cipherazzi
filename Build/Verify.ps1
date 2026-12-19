@@ -30,6 +30,8 @@ $negotiation = Join-Path $output 'negotiations.db'
 $migration = Join-Path $output 'migration.db'
 $pcap = Join-Path $output 'negotiations.pcap'
 Check (Join-Path $native 'Cipherazzi.Tests.exe') @('--endpoint-integration', $endpoint)
+Check (Join-Path $native 'Cipherazzi.Tests.exe') @('--import-endpoints',
+    (Join-Path $cipherRoot 'Test/Fixtures/vpn'), (Join-Path $output 'vpn.db'))
 Check $python @((Join-Path $cipherRoot 'Test/Integration/NegotiationFixture.py'), $pcap)
 Check (Join-Path $native 'Cipherazzi.Collector.exe') @('--replay', $pcap, '--db', $negotiation)
 Check $python @((Join-Path $cipherRoot 'Test/Integration/MigrationFixture.py'), $endpoint, $migration,
