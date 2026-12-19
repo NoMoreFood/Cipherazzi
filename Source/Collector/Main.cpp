@@ -266,8 +266,18 @@ void collect(const Options& options)
     };
     try
     {
+        // Signal the Viewer only after the journal and any live capture sources are ready.
+        auto signalReady = []
+        {
+            const auto name = L"Local\\Cipherazzi-Ready-" + std::to_wstring(GetCurrentProcessId());
+            return std::unique_ptr<void, decltype(&CloseHandle)>(
+                CreateEventW(nullptr, TRUE, TRUE, name.c_str()), CloseHandle);
+        };
         if (!options.replay.empty())
+        {
+            const auto ready = signalReady();
             replayPcap(options.replay, engine, Stopped);
+        }
         else
         {
             std::unique_ptr<Capture> capture;
@@ -279,9 +289,7 @@ void collect(const Options& options)
             }
             storage.check();
             serviceProgress(ServicePhase::Running);
-            const auto readyName = L"Local\\Cipherazzi-Ready-" + std::to_wstring(GetCurrentProcessId());
-            std::unique_ptr<void, decltype(&CloseHandle)> ready(
-                CreateEventW(nullptr, TRUE, TRUE, readyName.c_str()), CloseHandle);
+            const auto ready = signalReady();
             std::cout << (options.endpointOnly ? "Collecting endpoint telemetry. " :
                 "Capturing TLS, HTTP, SSH, VPN, and QUIC Initial handshakes. ")
                 << (options.service ? "Stop using Services.\n" : "Press Ctrl+C to stop.\n")

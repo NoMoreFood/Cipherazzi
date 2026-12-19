@@ -16,7 +16,7 @@ internal static class LayoutAudit
     {
         var output = Path.GetFullPath(args[1]);
         Directory.CreateDirectory(output);
-        CollectorLauncher.RunningProbe = () => false;
+        CollectorStatus.Probe = () => new(CollectorState.Absent);
         var frames = new List<Frame>();
         var settings = new ViewerSettings
         {

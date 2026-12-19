@@ -233,7 +233,6 @@ internal static class Adversarial
                 };
                 var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 window.FormClosed += (_, _) => closed.TrySetResult();
-                var flags = BindingFlags.NonPublic | BindingFlags.Instance;
                 var before = errors.Count;
                 string? failure = null;
                 var recovered = false;
@@ -247,9 +246,7 @@ internal static class Adversarial
                     if (!initial)
                     {
                         await Until(() => grid.RowCount > 0);
-                        typeof(MainForm).GetMethod("SetSource", flags)!.Invoke(window, [missing]);
-                        await ((Task)typeof(MainForm).GetMethod("RefreshAsync", flags)!
-                            .Invoke(window, [true, false])!).WaitAsync(TimeSpan.FromSeconds(5));
+                        await window.ConnectAsync(missing).WaitAsync(TimeSpan.FromSeconds(5));
                     }
                     await Until(() => errors.Count > before || Descendants(grid).OfType<Label>()
                         .Any(label => label.Visible && label.Text == "Connections Unavailable"));
@@ -414,20 +411,12 @@ internal static class Adversarial
         var grid = Descendants(window).OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
         var refresh = Descendants(window).OfType<Button>().Single(control => control.Text == "&Refresh");
         await Until(() => grid.RowCount > 0 && refresh.Enabled);
-        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
-        var setSource = typeof(MainForm).GetMethod("SetSource", flags)!;
-        var load = typeof(MainForm).GetMethod("RefreshAsync", flags)!;
-        Task Change(DatabaseSource selected)
-        {
-            setSource.Invoke(window, [selected]);
-            return (Task)load.Invoke(window, [true, false])!;
-        }
 
         // Replace the source while earlier reads and property loads are still completing.
         var pending = new List<Task>();
         for (var index = 0; index < 40; ++index)
         {
-            pending.Add(Change(index % 2 == 0 ? source : DatabaseSource.Sqlite(alternatePath)));
+            pending.Add(window.ConnectAsync(index % 2 == 0 ? source : DatabaseSource.Sqlite(alternatePath)));
             await Task.Delay(5);
         }
         await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(10));
@@ -438,7 +427,7 @@ internal static class Adversarial
         // A damaged journal must clear the old scope, report failure, and recover after replacement.
         var broken = Path.Combine(directory, "damaged.db");
         File.WriteAllBytes(broken, new byte[512]);
-        await Change(DatabaseSource.Sqlite(broken));
+        await window.ConnectAsync(DatabaseSource.Sqlite(broken));
         if (grid.RowCount != 0 || !refresh.Enabled)
             throw new InvalidOperationException("A damaged database retained stale rows or disabled recovery.");
         File.Copy(source.FilePath, broken, true);

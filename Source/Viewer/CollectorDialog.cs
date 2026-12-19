@@ -192,8 +192,7 @@ internal sealed class CollectorDialog : Form
             (spy, "Read HTTP and HTTPS requests and responses into a store only administrators can open."),
             (credentials, "Cookies, Authorization, and API or CSRF token headers are masked by default. Keep their real " +
                 "values; they then appear in the store and in HAR exports."));
-        journal.Text = connectedJournal ?? Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.CommonApplicationData), "Cipherazzi", "capture.db");
+        journal.Text = connectedJournal ?? CollectorStatus.DefaultJournal;
         foreach (var control in new Control[] { mode, journal, capture, keyLog, traffic, duration, processes, schannel,
             http, endpoint, classify, spy, credentials, bodyKilobytes, spyDays, spyMegabytes, retentionDays,
             retentionMegabytes, flows, buffer })

@@ -9,8 +9,7 @@ using Cipherazzi.Viewer;
 
 namespace Cipherazzi.UiTests;
 
-// Builds collector command lines from the launch options, starts the real collector the way the viewer does, and
-// checks that the toolbar offers to start one only while none is running.
+// Exercise real collector launches and service discovery without changing the machine's installed services.
 internal static class CollectorUi
 {
     [DllImport("advapi32.dll", SetLastError = true)]
@@ -25,10 +24,11 @@ internal static class CollectorUi
         Directory.CreateDirectory(output);
         var checks = new List<string>();
         var exit = 0;
+        string replay;
         try
         {
             CheckArguments(output, checks);
-            CheckLaunch(collector, fixtures, output, checks);
+            replay = CheckLaunch(collector, fixtures, output, checks);
             CheckDialog(collector, fixtures, output, checks);
         }
         catch (Exception error)
@@ -38,12 +38,12 @@ internal static class CollectorUi
                 new JsonSerializerOptions { WriteIndented = true }));
             return 1;
         }
-        var settings = new ViewerSettings { Live = false, Theme = "Light",
-            PersistencePath = Path.Combine(output, "Viewer.config") };
+        var settings = new ViewerSettings { Theme = "Light", PersistencePath = Path.Combine(output, "Viewer.config") };
         UiTheme.Select(settings.Theme);
-        var running = false;
-        CollectorLauncher.RunningProbe = () => running;
-        using var window = new MainForm(DatabaseSource.Sqlite(args[3]), settings)
+        var status = new CollectorStatus(CollectorState.Absent);
+        CollectorStatus.Probe = () => Volatile.Read(ref status);
+        CollectorStatus.StartService = () => throw new System.ComponentModel.Win32Exception(1223);
+        using var window = new MainForm(null, settings)
         {
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual,
@@ -53,14 +53,67 @@ internal static class CollectorUi
         {
             try
             {
-                var start = Descendants(window).OfType<Button>().Single(control =>
-                    control.Text == "La&unch Collector…");
-                await Until(() => start.Visible);
-                running = true;
-                await Until(() => !start.Visible);
-                running = false;
-                await Until(() => start.Visible);
-                checks.Add("The toolbar offers to start a collector only while none is running");
+                // A standalone collector also keeps the viewer from offering another launch.
+                var buttons = Descendants(window).OfType<Button>().ToList();
+                var launch = buttons.Single(control => control.Text == "La&unch Collector…");
+                var service = buttons.Single(control => control.AccessibleName == "Start the Cipherazzi Service");
+                await Until(() => launch.Visible && launch.Enabled && !service.Visible);
+                var primary = buttons.Single(control => control.Visible && control.Text == "Launch Collector…");
+                status = new(CollectorState.Standalone);
+                await Until(() => !launch.Visible && !service.Visible);
+                checks.Add("Only Launch Collector is offered without a service, and hidden during standalone capture");
+
+                // The service command line can override the journal in the configuration file.
+                const string image = @"C:\Program Files\Cipherazzi\Cipherazzi.Collector.exe";
+                var config = Path.Combine(output, "Collector Settings.json");
+                File.WriteAllText(config, JsonSerializer.Serialize(new { db = Path.GetRelativePath(output, replay) }));
+                var command = $"\"{image}\" --service --config \"{config}\"";
+                var journal = Path.GetFullPath(args[3]);
+                status = new(CollectorState.Stopped);
+                await Until(() => launch.Visible && service.Visible && service.Enabled);
+                service.PerformClick();
+                await Until(() => launch.Visible && service.Visible &&
+                    Descendants(window).OfType<Label>().Any(label => label.Text == "Service start cancelled."));
+                checks.Add("Declining elevation restores both startup choices");
+
+                CollectorStatus.StartService = () => Volatile.Write(ref status, new(CollectorState.Starting));
+                Require(primary.Visible && primary.Text == "Start Service", "Missing service action in the workspace.");
+                primary.PerformClick();
+                await Until(() => Volatile.Read(ref status).State == CollectorState.Starting &&
+                    (!service.Visible || !service.Enabled) && (!launch.Visible || !launch.Enabled));
+                status = new(CollectorState.Running, $"{command} --db \"{journal}\"");
+                await CheckConnected(window, journal);
+                Require(!service.Visible && !launch.Visible, "A running service still offers startup actions.");
+                checks.Add("Starting a stopped service follows its command-line journal once running");
+
+                // A running service supplies a default source only when none was explicitly requested.
+                status = new(CollectorState.Running, command);
+                foreach (var initial in new[] { null, DatabaseSource.Sqlite(journal) })
+                {
+                    using var opened = new MainForm(initial, settings)
+                    {
+                        ShowInTaskbar = false,
+                        StartPosition = FormStartPosition.Manual,
+                        Location = new Point(-20000, -20000)
+                    };
+                    opened.ShowOwned(window);
+                    await CheckConnected(opened, initial?.FilePath ?? replay);
+                    if (initial is not null)
+                    {
+                        // Wait through a service transition to catch late replacement of the explicit source.
+                        status = new(CollectorState.Stopped);
+                        await Until(() => Descendants(opened).OfType<Button>().Any(button =>
+                            button.AccessibleName == service.AccessibleName && button.Visible));
+                        Require(Descendants(opened).OfType<Label>().Any(label => label.Text == initial.FilePath),
+                            "Service discovery replaced the database chosen at startup.");
+                    }
+                    opened.Close();
+                    await Until(() => opened.IsDisposed);
+                }
+                checks.Add("Startup follows the service's relative journal and respects an explicit database");
+
+                // Measure the connected toolbar with both startup actions visible.
+                await Until(() => launch.Visible && service.Visible);
                 foreach (var (points, size) in new[] { (9f, new Size(1440, 900)), (12f, new Size(1100, 750)),
                     (16f, new Size(1000, 750)) })
                 {
@@ -87,6 +140,16 @@ internal static class CollectorUi
         };
         Application.Run(window);
         return exit;
+    }
+
+    private static async Task CheckConnected(Form window, string journal)
+    {
+        var controls = Descendants(window).ToList();
+        var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
+        var live = controls.OfType<CheckBox>().Single(control => control.Text == "&Live");
+        await Until(() => grid.RowCount > 0 && controls.OfType<Label>().Any(label => label.Text == journal),
+            () => $"Expected observations from {journal}.");
+        Require(live.Visible && live.Checked, "The viewer did not start monitoring the journal.");
     }
 
     internal static void CheckToolbar(Form window)
@@ -159,7 +222,7 @@ internal static class CollectorUi
             "Live passive capture rejected a key log that the target will create.");
     }
 
-    private static void CheckLaunch(string collector, string fixtures, string output, List<string> checks)
+    private static string CheckLaunch(string collector, string fixtures, string output, List<string> checks)
     {
         // The folder name holds characters that the command interpreter treats specially outside quotes.
         var folder = Path.Combine(output, "run&(1)^100%PATH%");
@@ -178,6 +241,7 @@ internal static class CollectorUi
         };
         using (var process = CollectorLauncher.Start(options, collector, visible: false))
         {
+            CollectorLauncher.WaitForCaptureAsync(options, process).GetAwaiter().GetResult();
             Require(process.WaitForExit(120000) && process.ExitCode == 0, "The replay did not finish cleanly.");
         }
         Require(HttpSpyStore.Read(DatabaseSource.Sqlite(options.Journal), "", PageCursor.Newest, 50, null,
@@ -202,7 +266,7 @@ internal static class CollectorUi
                 Require(SetKernelObjectSecurity(ready.SafeWaitHandle, 4, descriptor),
                     "Could not restrict the capture readiness event to waiting only.");
                 Environment.SetEnvironmentVariable(Program.KeyLogProbe, probe);
-                var launch = CollectorLauncher.StartTargetAsync(options with { Live = true, Replay = "",
+                var launch = CollectorLauncher.WaitForCaptureAsync(options with { Live = true, Replay = "",
                     TargetApp = Environment.ProcessPath! }, current);
                 Thread.Sleep(100);
                 Require(!File.Exists(probe), "The target application launched before capture was ready.");
@@ -230,6 +294,7 @@ internal static class CollectorUi
             Require(process.WaitForExit(60000) && process.ExitCode != 0, "A failed replay reported success.");
         }
         checks.Add("A collector that fails reports a failing exit code");
+        return options.Journal;
     }
 
     private static void CheckDialog(string collector, string fixtures, string output, List<string> checks)

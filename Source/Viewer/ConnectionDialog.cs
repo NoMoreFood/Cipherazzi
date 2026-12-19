@@ -72,7 +72,6 @@ internal sealed class ConnectionDialog : Form
         fields.SetColumnSpan(message, 2);
         message.Margin = new Padding(0, 8, 0, 8);
         message.Text = "View an existing capture journal or replicated server database. " +
-            "Start the collector separately from an elevated console or as the Cipherazzi Windows service. " +
             "Saved connections are encrypted for your Windows account.";
         var buttons = UiLayout.DialogButtons(out var cancel, load, save, connect);
         fields.Controls.Add(buttons, 0, 10);
@@ -94,7 +93,7 @@ internal sealed class ConnectionDialog : Form
             (password, "Password for the database login. Saved connections are encrypted for your Windows account."),
             (encryption, "Require an encrypted connection to the database server."),
             (trust, "Skip validation of the database server's certificate when encryption is required."),
-            (connect, "Open the database and display its captured observations. Start the collector separately."),
+            (connect, "Open the database and display its captured observations."),
             (load, "Load an encrypted connection saved by your Windows account on this computer."),
             (save, "Save this server connection encrypted for your Windows account on this computer."));
 

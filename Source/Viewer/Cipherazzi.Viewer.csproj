@@ -11,6 +11,7 @@
     <None Update="Cipherazzi.Viewer.config" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <ProjectReference Include="../Data/Cipherazzi.Data.csproj" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
     <Using Include="Cipherazzi.Data" />
     <Using Include="System.Data.Common" />
     <InternalsVisibleTo Include="Cipherazzi.UiTests" />

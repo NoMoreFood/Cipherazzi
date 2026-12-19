@@ -1,9 +1,13 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text.Json;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace Cipherazzi.Viewer;
@@ -167,10 +171,139 @@ internal sealed record CollectorOptions
         .Select(token => token.Length == 0 || token.IndexOfAny([' ', '\t']) >= 0 ? "\"" + token + "\"" : token));
 }
 
+internal enum CollectorState { Absent, Stopped, Starting, Running, Stopping, Standalone }
+
+internal sealed record CollectorStatus(CollectorState State, string? CommandLine = null)
+{
+    private const string ServiceName = "Cipherazzi";
+    private const int AccessDenied = 5;
+    private const int AlreadyRunning = 1056;
+    private const int ServiceNotInstalled = 1060;
+
+    public static string DefaultJournal => Path.Combine(Environment.GetFolderPath(
+        Environment.SpecialFolder.CommonApplicationData), "Cipherazzi", "capture.db");
+
+    // Keep UI checks independent of services and captures on the test machine.
+    internal static Func<CollectorStatus> Probe { get; set; } = Inspect;
+    internal static Action StartService { get; set; } = Start;
+
+    private static CollectorStatus Inspect()
+    {
+        // Both the MSI and the standalone installer register the capture options with Windows.
+        using var key = Registry.LocalMachine.OpenSubKey(@$"SYSTEM\CurrentControlSet\Services\{ServiceName}");
+        var state = CollectorState.Absent;
+        if (key?.GetValue("ImagePath") is string command)
+        {
+            using var service = new ServiceController(ServiceName);
+            try
+            {
+                switch (service.Status)
+                {
+                    case ServiceControllerStatus.Running: return new(CollectorState.Running, command);
+                    case ServiceControllerStatus.StartPending: return new(CollectorState.Starting);
+                    case ServiceControllerStatus.Stopped: state = CollectorState.Stopped; break;
+                    default: return new(CollectorState.Stopping);
+                }
+            }
+            catch (InvalidOperationException error) when
+                (error.InnerException is Win32Exception { NativeErrorCode: ServiceNotInstalled }) { }
+        }
+
+        // A separate console capture also owns the local capture sources.
+        var processes = Process.GetProcessesByName(CollectorLauncher.ProcessName);
+        foreach (var process in processes)
+            process.Dispose();
+        return new(processes.Length > 0 ? CollectorState.Standalone : state);
+    }
+
+    private static void Start()
+    {
+        // Use delegated service permissions when available. Elevate only the fixed start command on denial.
+        using var service = new ServiceController(ServiceName);
+        try { service.Start(); }
+        catch (InvalidOperationException error) when
+            (error.InnerException is Win32Exception { NativeErrorCode: AlreadyRunning }) { }
+        catch (InvalidOperationException error) when
+            (error.InnerException is Win32Exception { NativeErrorCode: AccessDenied })
+        {
+            using var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"),
+                "start " + ServiceName)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+                WindowStyle = ProcessWindowStyle.Hidden
+            }) ?? throw new InvalidOperationException("Windows could not start the service.");
+            if (!process.WaitForExit(30000))
+                throw new System.TimeoutException("Windows did not respond to the start request.");
+            if (process.ExitCode is not (0 or AlreadyRunning))
+                throw new Win32Exception(process.ExitCode);
+        }
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CommandLineToArgvW(string commandLine, out int count);
+
+    public string Journal()
+    {
+        // Windows quoting applies to the executable, option names, and paths in a registered service command.
+        if (string.IsNullOrWhiteSpace(CommandLine))
+            throw new InvalidDataException("The service command is unavailable.");
+        var arguments = CommandLineToArgvW(CommandLine, out var count);
+        if (arguments == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            string Argument(int index) => Marshal.PtrToStringUni(Marshal.ReadIntPtr(arguments, index * nint.Size))!;
+            if (count < 2 || Argument(1) != "--service")
+                throw new InvalidDataException("The service command does not specify a Cipherazzi collector.");
+
+            // The collector expands --config in place, so the last database setting wins.
+            string? journal = null, config = null;
+            for (var index = 2; index < count; ++index)
+            {
+                var option = Argument(index);
+                if (option is not ("--db" or "--config"))
+                    continue;
+                if (++index == count || Argument(index).Length == 0)
+                    throw new InvalidDataException($"Missing service path for {option}.");
+                var path = Path.GetFullPath(Argument(index), Environment.SystemDirectory);
+                if (option == "--config")
+                    config = path;
+                else
+                {
+                    journal = path;
+                    config = null;
+                }
+            }
+            if (config is not null)
+            {
+                using var file = File.OpenRead(config);
+                if (file.Length > DatabaseSource.MaximumConfigBytes)
+                    throw new InvalidDataException("The collector configuration exceeds 256 KiB.");
+                using var document = JsonDocument.Parse(file, new() { MaxDepth = 4, AllowDuplicateProperties = false });
+                if (document.RootElement.TryGetProperty("db", out var db) && db.ValueKind != JsonValueKind.False)
+                {
+                    if (db.ValueKind == JsonValueKind.Array)
+                    {
+                        if (db.GetArrayLength() == 0)
+                            return journal ?? DefaultJournal;
+                        db = db[db.GetArrayLength() - 1];
+                    }
+                    if (db.ValueKind is not (JsonValueKind.String or JsonValueKind.Number) || db.ToString().Length == 0)
+                        throw new InvalidDataException("The collector configuration has an invalid journal path.");
+                    journal = Path.GetFullPath(db.ToString(), Path.GetDirectoryName(config)!);
+                }
+            }
+            return journal ?? DefaultJournal;
+        }
+        finally { Marshal.FreeHGlobal(arguments); }
+    }
+}
+
 // Finds and starts the collector in its own console, where Ctrl+C or closing the window stops it cleanly.
 internal static class CollectorLauncher
 {
-    private const string ProcessName = "Cipherazzi.Collector";
+    internal const string ProcessName = "Cipherazzi.Collector";
     private const int Cancelled = 1223;
 
     // Waiting on an elevated collector's event must not request permission to change it.
@@ -179,17 +312,6 @@ internal static class CollectorLauncher
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeWaitHandle handle, uint milliseconds);
-
-    // Tests replace the probe so the toolbar does not depend on collectors that happen to be running.
-    internal static Func<bool> RunningProbe { get; set; } = () =>
-    {
-        var processes = Process.GetProcessesByName(ProcessName);
-        foreach (var process in processes)
-            process.Dispose();
-        return processes.Length > 0;
-    };
-
-    public static bool Running() => RunningProbe();
 
     public static bool Elevated()
     {
@@ -232,29 +354,31 @@ internal static class CollectorLauncher
         return Process.Start(start) ?? throw new InvalidOperationException("The collector did not start.");
     }
 
-    public static bool WasCancelled(System.ComponentModel.Win32Exception error) => error.NativeErrorCode == Cancelled;
+    public static bool WasCancelled(Win32Exception error) => error.NativeErrorCode == Cancelled;
 
-    public static async Task StartTargetAsync(CollectorOptions options, Process collector)
+    public static async Task WaitForCaptureAsync(CollectorOptions options, Process collector,
+        CancellationToken cancellation = default)
     {
         const uint SynchronizeAccess = 0x00100000;
         const int ErrorFileNotFound = 2;
         const int ReadyTimeoutSeconds = 30;
         const int ReadyPollMilliseconds = 100;
 
-        if (options.TargetApp.Length == 0)
-            return;
         var deadline = DateTime.UtcNow.AddSeconds(ReadyTimeoutSeconds);
         while (!collector.HasExited && DateTime.UtcNow < deadline)
         {
+            cancellation.ThrowIfCancellationRequested();
             using var ready = OpenEvent(SynchronizeAccess, false, $"Local\\Cipherazzi-Ready-{collector.Id}");
             if (ready.IsInvalid)
             {
                 var error = Marshal.GetLastWin32Error();
                 if (error != ErrorFileNotFound)
-                    throw new System.ComponentModel.Win32Exception(error);
+                    throw new Win32Exception(error);
             }
             else if (WaitForSingleObject(ready, 0) == 0)
             {
+                if (options.TargetApp.Length == 0)
+                    return;
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(options.KeyLog))!);
                 var start = new ProcessStartInfo(options.TargetApp)
                 {
@@ -266,10 +390,14 @@ internal static class CollectorLauncher
                     "The target application did not start.");
                 return;
             }
-            await Task.Delay(ReadyPollMilliseconds);
+            await Task.Delay(ReadyPollMilliseconds, cancellation);
         }
+
+        // Short replays may finish before the Viewer first observes the event.
+        if (collector.HasExited && collector.ExitCode == 0 && options.TargetApp.Length == 0)
+            return;
         throw new InvalidOperationException(collector.HasExited ?
             $"The collector exited with code {collector.ExitCode}." :
-            "The collector did not become ready to capture the target application.");
+            "The collector did not become ready in time.");
     }
 }

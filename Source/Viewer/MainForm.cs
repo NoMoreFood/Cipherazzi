@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using Microsoft.Win32;
 
@@ -27,24 +28,34 @@ internal sealed partial class MainForm : Form
     };
     private Query connectionScope = new("", "", false, PageCursor.Newest);
     private Query endpointScope = new("", "", false, PageCursor.Newest);
+    private readonly CommandButton startService = new()
+    {
+        Text = "Start Serv&ice",
+        AutoSize = true,
+        Visible = false,
+        AccessibleName = "Start the Cipherazzi Service"
+    };
     private readonly CommandButton collect = new()
     {
         Text = "La&unch Collector…",
         AutoSize = true,
+        Visible = false,
         AccessibleName = "Start the Collector"
     };
     private const int CollectorPollMilliseconds = 3000;
+    private const int ServiceTransitionPollMilliseconds = 200;
     private const int FilterDebounceMilliseconds = 350;
     private const int JournalDebounceMilliseconds = 75;
     private const int ScrollIdleMilliseconds = 150;
-    private const int JournalCreationTimeoutSeconds = 30;
-    private const int JournalCreationPollMilliseconds = 250;
-    private const int JournalSettleDelayMilliseconds = 1000;
     private const int CollectorExitPollMilliseconds = 500;
     private const long HttpSpyCorrelationBeforeUs = 5 * DatabaseSource.MicrosecondsPerSecond;
     private const long HttpSpyCorrelationAfterUs = DatabaseSource.MicrosecondsPerSecond;
 
     private readonly System.Windows.Forms.Timer collectorTimer = new() { Interval = CollectorPollMilliseconds };
+    private readonly CancellationTokenSource lifetime = new();
+    private int collectorRequest;
+    private CollectorState? collectorState;
+    private bool followService = true;
     private CancellationTokenSource? exportCancellation;
     private bool exportingHar;
     private readonly TableLayoutPanel navigation;
@@ -141,7 +152,8 @@ internal sealed partial class MainForm : Form
         var help = new CommandButton { Text = "Help", AutoSize = true };
         live.Anchor = AnchorStyles.Left;
         live.Margin = new Padding(6, 3, 6, 3);
-        commands.Controls.AddRange([open, refresh, live, collect, report, viewMenu, configure, health, help]);
+        commands.Controls.AddRange([open, refresh, live, startService, collect, report,
+            viewMenu, configure, health, help]);
         databaseLabel.Text = "No Database Connected";
         databaseLabel.AutoSize = true;
         databaseLabel.Dock = DockStyle.None;
@@ -309,7 +321,7 @@ internal sealed partial class MainForm : Form
         navigation.Controls.Add(pageLabel, 2, 0);
         root.Controls.Add(navigation, 0, 4);
         navigation.Visible = false;
-        status.Text = "Connect to a capture journal or server database.";
+        status.Text = "Checking for the Cipherazzi service…";
         details.Clear("Connect to a database to view observations.");
         SetDatabaseControlsEnabled(false);
         Controls.Add(root);
@@ -318,23 +330,21 @@ internal sealed partial class MainForm : Form
         open.Click += (_, _) => OpenDatabase();
         filterDialog.Click += (_, _) => OpenFilters();
         report.Click += async (_, _) => await TrackAsync(ExportReportAsync());
+        startService.Click += async (_, _) => await TrackAsync(UpdateCollectorAsync(start: true));
         collect.Click += async (_, _) => await TrackAsync(StartCollectorAsync());
-        collectorTimer.Tick += (_, _) => UpdateCollectorAction();
-        UpdateCollectorAction();
-        grid.SetEmptyState("Open a Capture Journal", "View an existing local journal or replicated server database. " +
-            "Start the collector separately.", "Connect…", OpenDatabase);
+        collectorTimer.Tick += async (_, _) => await TrackAsync(UpdateCollectorAsync());
+        grid.SetEmptyState("Checking for the Cipherazzi Service…", "Looking for an active capture journal.");
 
         // Explain viewer commands and expose the same guidance to assistive tools.
         hints.SetHints(
-            (open, "Open an existing capture journal or replicated server database (Ctrl+O). " +
-                "Start the collector separately."),
+            (open, "Open an existing capture journal or replicated server database (Ctrl+O)."),
             (refresh, "Reload the current view from the connected database (F5), including when Live is off."),
             (live, "Automatically update the current view as new observations arrive. " +
                 "Clear to pause viewer updates; collection continues. Older connection pages stay paused."),
             (configure, "Choose the viewer theme, refresh interval, page size, and displayed connection columns."),
             (viewMenu, "Switch views, choose columns, or save the current column order and widths for this table."),
-            (collect, "Start the collector in its own window with the options you choose. Shown only while no " +
-                "collector is running."),
+            (startService, "Start the installed Cipherazzi service and open its capture journal."),
+            (collect, "Start the collector in its own window with the options you choose."),
             (health, "Show collector status, capture losses, inspection limits, and retention."),
             (help, "Open the installed PDF or the Cipherazzi wiki on GitHub (F1)."),
             (search, "Search observations in the current view (Ctrl+F). Press Escape to clear the search."),
@@ -487,6 +497,7 @@ internal sealed partial class MainForm : Form
             // Prevent input and visible repaints while cancellation runs.
             Hide();
             ++generation;
+            lifetime.Cancel();
             timer.Stop();
             collectorTimer.Stop();
             debounce.Stop();
@@ -517,16 +528,15 @@ internal sealed partial class MainForm : Form
             var desktop = Screen.FromControl(this).WorkingArea;
             Size = new Size(Math.Min(Width, desktop.Width), Math.Min(Height, desktop.Height));
             if (initialSource is not null)
-            {
-                SetSource(initialSource);
-                await RefreshAsync(clear: true);
-            }
+                await ConnectAsync(initialSource);
+            if (closing)
+                return;
             if (onReady is not null)
                 await onReady(this);
             else
             {
                 timer.Start();
-                collectorTimer.Start();
+                await TrackAsync(UpdateCollectorAsync());
             }
         };
     }
@@ -619,27 +629,116 @@ internal sealed partial class MainForm : Form
         filterDialog.Text = query.HasAdvancedFilters ? "&Filters… *" : "&Filters…";
     }
 
-    // Offer to start a collector only while none is running.
-    private void UpdateCollectorAction() => collect.Visible = !CollectorLauncher.Running();
+    private void ShowCollectorState(CollectorState state)
+    {
+        collectorState = state;
+        startService.Visible = state == CollectorState.Stopped;
+        collect.Visible = state is CollectorState.Absent or CollectorState.Stopped;
+        collectorTimer.Interval = state is CollectorState.Starting or CollectorState.Stopping ?
+            ServiceTransitionPollMilliseconds : CollectorPollMilliseconds;
+        if (source is not null)
+            return;
+
+        // Put the quickest way to start monitoring in the empty workspace.
+        var (title, message) = state switch
+        {
+            CollectorState.Stopped => ("Cipherazzi Service Stopped",
+                "Start the service to resume monitoring or launch the collector with your own settings."),
+            CollectorState.Starting => ("Starting Cipherazzi Service…", "Waiting for the capture journal."),
+            CollectorState.Stopping => ("Stopping Cipherazzi Service…", "Waiting for capture to finish."),
+            CollectorState.Running => ("Opening Capture Journal…", "Connecting to the Cipherazzi service journal."),
+            CollectorState.Standalone => ("Collector Running", "Connect to the journal the collector is writing."),
+            _ => ("Start Monitoring", "Launch the collector to start a capture or connect to an existing database.")
+        };
+        if (state == CollectorState.Stopped)
+            grid.SetEmptyState(title, message, "Start Service", startService.PerformClick);
+        else if (state == CollectorState.Absent)
+            grid.SetEmptyState(title, message, "Launch Collector…", collect.PerformClick);
+        else
+            grid.SetEmptyState(title, message, "Connect…", OpenDatabase);
+        status.ForeColor = UiTheme.Foreground;
+        status.Text = collect.Visible ? "Use Connect to open an existing journal or server database." : message;
+    }
+
+    private async Task UpdateCollectorAsync(bool start = false)
+    {
+        // A toolbar action supersedes any outstanding background check.
+        collectorTimer.Stop();
+        var request = ++collectorRequest;
+        var previousSource = source;
+        try
+        {
+            if (start)
+            {
+                ShowCollectorState(CollectorState.Starting);
+                status.ForeColor = UiTheme.Foreground;
+                status.Text = "Starting the Cipherazzi service…";
+                await Task.Run(CollectorStatus.StartService);
+            }
+            var current = await Task.Run(CollectorStatus.Probe);
+            if (closing || request != collectorRequest)
+                return;
+            var changed = current.State != collectorState;
+            var failed = collectorState == CollectorState.Starting && current.State == CollectorState.Stopped;
+            if (changed)
+                ShowCollectorState(current.State);
+            if (failed)
+                throw new InvalidOperationException("Check the Cipherazzi service log for startup errors.");
+            if (start && ReferenceEquals(source, previousSource) &&
+                current.State is CollectorState.Starting or CollectorState.Running)
+                followService = true;
+
+            // Windows reports Running after the collector has opened its journal. Respect explicit connections.
+            if (!followService || current.State != CollectorState.Running || !changed)
+                return;
+            var journal = await Task.Run(current.Journal);
+            if (closing || request != collectorRequest || !followService)
+                return;
+            await ConnectAsync(DatabaseSource.Sqlite(journal), service: true);
+        }
+        catch (Exception error)
+        {
+            if (closing || request != collectorRequest)
+                return;
+            var opening = collectorState == CollectorState.Running;
+            if (start && collectorState == CollectorState.Starting)
+                ShowCollectorState(CollectorState.Stopped);
+            var cancelled = error is Win32Exception win32 && CollectorLauncher.WasCancelled(win32);
+            status.ForeColor = cancelled ? UiTheme.Foreground : UiTheme.Error;
+            var problem = opening ? "Could not open the service journal. " :
+                start ? "The service could not be started. " : "Could not check the Cipherazzi service. ";
+            status.Text = cancelled ? "Service start cancelled." :
+                problem + error.GetBaseException().Message;
+            if (opening)
+                collectorState = null;
+            if (source is null && collectorState is null)
+                grid.SetEmptyState("Service Unavailable", status.Text, "Connect…", OpenDatabase);
+        }
+        finally
+        {
+            if (!closing && request == collectorRequest)
+                collectorTimer.Start();
+        }
+    }
 
     private async Task StartCollectorAsync()
     {
         if (CollectorLauncher.Locate() is not { } collector)
         {
             status.ForeColor = UiTheme.Error;
-            status.Text = "Cipherazzi.Collector.exe was not found beside the viewer.";
+            status.Text = "Cipherazzi.Collector.exe was not found beside the Viewer or in the Windows system folder.";
             return;
         }
         using var dialog = new CollectorDialog(source is { Provider: DatabaseProvider.Sqlite } ? source.FilePath : null,
             collector) { Font = Font };
         UiTheme.Apply(dialog, settings.Theme);
-        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Options is not { } options)
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Options is not { } options || !collect.Visible)
             return;
         status.ForeColor = UiTheme.Foreground;
         status.Text = "Starting collector…";
         Process started;
         try { started = CollectorLauncher.Start(options, collector); }
-        catch (System.ComponentModel.Win32Exception error) when (CollectorLauncher.WasCancelled(error))
+        catch (Win32Exception error) when (CollectorLauncher.WasCancelled(error))
         {
             status.Text = "The collector was not started because administrator approval was declined.";
             return;
@@ -652,51 +751,46 @@ internal sealed partial class MainForm : Form
         }
         using (started)
         {
-            void ReportFailure()
-            {
-                status.ForeColor = UiTheme.Error;
-                status.Text = $"The collector stopped with exit code {started.ExitCode}.";
-                UpdateCollectorAction();
-            }
+            ++collectorRequest;
+            collectorTimer.Stop();
+            collectorState = null;
+            startService.Visible = collect.Visible = false;
+            var previousSource = source;
 
-            collect.Visible = false;
-
-            // Follow the new journal as soon as the collector creates it.
-            var journal = Path.GetFullPath(options.Journal);
-            var deadline = DateTime.UtcNow.AddSeconds(JournalCreationTimeoutSeconds);
-            while (!closing && !started.HasExited && !File.Exists(journal) && DateTime.UtcNow < deadline)
-                await Task.Delay(JournalCreationPollMilliseconds);
-            if (closing)
-                return;
-            if (started.HasExited && started.ExitCode != 0)
-            {
-                ReportFailure();
-                return;
-            }
-            if (!File.Exists(journal))
-            {
-                status.Text = "The collector has not created its journal yet.";
-                return;
-            }
-            await Task.Delay(JournalSettleDelayMilliseconds);
-            try { await CollectorLauncher.StartTargetAsync(options, started); }
+            // A newly created SQLite file can still be empty until the collector signals readiness.
+            if (source is null)
+                grid.SetEmptyState("Starting Collector…", "Waiting for the capture journal.");
+            try { await CollectorLauncher.WaitForCaptureAsync(options, started, lifetime.Token); }
+            catch (OperationCanceledException) when (closing) { return; }
             catch (Exception error)
             {
+                await UpdateCollectorAsync();
                 status.ForeColor = UiTheme.Error;
-                status.Text = "The collector started, but the target could not be launched. " + error.Message;
+                status.Text = error.Message;
                 return;
             }
-            if (source is not { Provider: DatabaseProvider.Sqlite } ||
-                !source.FilePath.Equals(journal, StringComparison.OrdinalIgnoreCase))
-                SetSource(DatabaseSource.Sqlite(journal));
-            status.Text = options.Live ? "Collector started." : "Replaying the capture.";
-            await RefreshWorkspaceAsync(clear: true);
+            finally
+            {
+                if (!closing)
+                    collectorTimer.Start();
+            }
+            if (closing)
+                return;
+            if (ReferenceEquals(source, previousSource))
+                await ConnectAsync(DatabaseSource.Sqlite(options.Journal));
 
             // Keep failures visible after the collector's console closes; closing the viewer leaves capture running.
             while (!closing && !started.HasExited)
                 await Task.Delay(CollectorExitPollMilliseconds);
-            if (!closing && started.ExitCode != 0)
-                ReportFailure();
+            if (!closing)
+            {
+                await UpdateCollectorAsync();
+                if (started.ExitCode != 0)
+                {
+                    status.ForeColor = UiTheme.Error;
+                    status.Text = $"The collector stopped with exit code {started.ExitCode}.";
+                }
+            }
         }
     }
 
@@ -993,13 +1087,15 @@ internal sealed partial class MainForm : Form
         search.Enabled = protocol.Enabled = incomplete.Enabled = filterDialog.Enabled = enabled;
     }
 
-    private void SetSource(DatabaseSource selected)
+    internal Task ConnectAsync(DatabaseSource selected, bool service = false)
     {
         exportCancellation?.Cancel();
         source = selected;
+        followService = service;
         healthCancellation?.Cancel();
         healthLoading = false;
         healthRefreshed = default;
+        diagnostics = "Loading capture health…";
         refresh.Visible = live.Visible = health.Visible = true;
         navigation.Visible = tabs.SelectedIndex == 0;
         SetDatabaseControlsEnabled(true);
@@ -1041,6 +1137,7 @@ internal sealed partial class MainForm : Form
             }
         }
         ResetPages();
+        return RefreshWorkspaceAsync(clear: true);
     }
 
     private async void OpenDatabase()
@@ -1049,9 +1146,7 @@ internal sealed partial class MainForm : Form
         UiTheme.Apply(dialog, settings.Theme);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Source is null)
             return;
-        SetSource(dialog.Source);
-        diagnostics = "Loading capture health…";
-        await RefreshWorkspaceAsync(clear: true);
+        await ConnectAsync(dialog.Source);
     }
 
     private ConnectionRow? SelectedRow => grid.CurrentRow is { Index: >= 0 } current && current.Index < rows.Count ?
@@ -1331,6 +1426,7 @@ internal sealed partial class MainForm : Form
         {
             timer.Dispose();
             collectorTimer.Dispose();
+            lifetime.Dispose();
             debounce.Dispose();
             journalDebounce.Dispose();
             hints.Dispose();
