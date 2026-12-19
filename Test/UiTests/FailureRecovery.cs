@@ -448,7 +448,8 @@ internal static class FailureRecovery
         foreach (var (protocol, category) in new[]
         {
             (PolicyProtocol.Ssh, "SSH"), (PolicyProtocol.Smb, "SMB"), (PolicyProtocol.WireGuard, "VPN"),
-            (PolicyProtocol.IkeV2, "VPN"), (PolicyProtocol.OpenVpn, "OpenVPN Control")
+            (PolicyProtocol.IkeV2, "VPN"), (PolicyProtocol.OpenVpn, "OpenVPN Control"),
+            (PolicyProtocol.Application, "Application"), (PolicyProtocol.Identity, "Server Identity")
         })
         {
             policy.Protocol = protocol;

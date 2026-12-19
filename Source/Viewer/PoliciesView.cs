@@ -63,7 +63,7 @@ internal sealed class PoliciesView : JournalView
         root.Controls.Add(tools, 0, 0);
         root.Controls.Add(note, 0, 1);
         root.Controls.Add(Status, 0, 3);
-        var split = UiLayout.Split(Orientation.Vertical, new(1200, 600), 360, firstMinimum: 260, secondMinimum: 350);
+        var split = UiLayout.Split(Orientation.Vertical, new(1200, 600), 428, firstMinimum: 260, secondMinimum: 350);
         var editRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
         editRoot.ColumnStyles.Add(new(SizeType.Percent, 100));
         editRoot.RowStyles.Add(new(SizeType.Absolute, 105));

@@ -59,13 +59,13 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Key Establishment"), DisplayName("Group IDs"),
         Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
     public string AllowedGroups { get; set; } = "";
-    [Category("Protocol"), DisplayName("Allowed Cipher IDs"),
+    [Category("Protocol"), DisplayName("Allow Cipher IDs"),
         Description("Approved selected TLS cipher suite IDs, decimal or hexadecimal. Empty permits any.")]
     public string AllowedTlsCiphers { get; set; } = "";
-    [Category("Protocol"), DisplayName("Prohibited Cipher IDs"),
+    [Category("Protocol"), DisplayName("Block Cipher IDs"),
         Description("Rejected selected TLS cipher suite IDs. Client offers alone cannot violate this rule.")]
     public string ProhibitedTlsCiphers { get; set; } = "";
-    [Category("Protocol"), DisplayName("Minimum Key Bits"),
+    [Category("Protocol"), DisplayName("Min. Key Bits"),
         Description("Minimum nominal symmetric key size. Set to zero to skip this check.")]
     public int MinimumTlsKeyBits { get; set; }
     [Category("Key Establishment"), DisplayName("Forward Secrecy"),
@@ -107,35 +107,35 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Evidence"), DisplayName("Verify Peer"),
         Description("Require the reporting endpoint to state that peer verification succeeded.")]
     public bool RequirePeerVerification { get; set; }
-    [Category("Server Identity"), DisplayName("Flag First Use"),
+    [Category("Server Identity"), DisplayName("First Use"),
         Description("Flag the first visible TLS or SSH key for a service in retained collector history.")]
     public bool FlagFirstKey { get; set; }
-    [Category("Server Identity"), DisplayName("Flag Key Changes"),
+    [Category("Server Identity"), DisplayName("Key Changes"),
         Description("Compare TLS public keys and SSH host keys with the previous presentation on this service.")]
     public bool FlagKeyChanges { get; set; } = true;
     [Category("Server Identity"), DisplayName("Expected Keys"),
         Description("Comma-separated SHA-256 hashes of TLS SPKIs or SSH host keys. Expected rotations are allowed.")]
     public string ExpectedServerKeys { get; set; } = "";
-    [Category("Server Identity"), DisplayName("Flag Issuer Changes"),
+    [Category("Server Identity"), DisplayName("Issuer Changes"),
         Description("Flag a change of the TLS leaf certificate issuer name, including same-key renewals.")]
     public bool FlagIssuerChanges { get; set; } = true;
-    [Category("Server Identity"), DisplayName("Expiration Warning (Days)"),
+    [Category("Server Identity"), DisplayName("Expiry Days"),
         Description("Flag leaf certificates expiring within this many days of observation. Zero disables the check.")]
     public int ExpiryWarningDays { get; set; } = 30;
 
-    [Category("Application"), DisplayName("Full TDS Encryption"),
+    [Category("Application"), DisplayName("Encrypt All TDS"),
         Description("Require SQL Server PRELOGIN to select encryption for the entire session.")]
     public bool RequireFullTdsEncryption { get; set; } = true;
-    [Category("Application"), DisplayName("Enhanced RDP Security"),
+    [Category("Application"), DisplayName("Enhanced RDP"),
         Description("Reject Standard RDP Security when selected.")]
     public bool RequireEnhancedRdp { get; set; } = true;
-    [Category("Application"), DisplayName("Reject NTLMv1 and LM"),
-        Description("Reject observed legacy authentication responses, including encapsulated exchanges.")]
+    [Category("Application"), DisplayName("No LM/NTLMv1"),
+        Description("Reject LM and NTLMv1 responses, including encapsulated exchanges.")]
     public bool RejectLegacyNtlm { get; set; } = true;
-    [Category("Application"), DisplayName("Reject Legacy Kerberos"),
-        Description("Reject observed RC4 and DES encryption. Client offers alone do not trigger a violation.")]
+    [Category("Application"), DisplayName("Block RC4/DES"),
+        Description("Reject Kerberos RC4 and DES encryption. Client offers alone do not trigger a violation.")]
     public bool RejectLegacyKerberos { get; set; } = true;
-    [Category("Application"), DisplayName("Reject Cleartext Logins"),
+    [Category("Application"), DisplayName("Protect Logins"),
         Description("Flag credentials observed outside encryption, including logins before a TLS upgrade.")]
     public bool RejectCleartextLogins { get; set; } = true;
     [Category("SSH"), DisplayName("Key Exchanges"), Description("Approved SSH algorithm names, comma-separated.")]
@@ -373,7 +373,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
 public sealed class PolicyProtocolConverter : EnumConverter
 {
     private static readonly string[] Names = ["TLS / DTLS", "SSH", "SMB", "WireGuard", "IKEv2", "OpenVPN", "LDAP",
-        "Application Security", "Server Identity"];
+        "Application", "Server Identity"];
     public PolicyProtocolConverter() : base(typeof(PolicyProtocol)) { }
     public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) =>
         value is string name && Array.IndexOf(Names, name) is >= 0 and var index ?
