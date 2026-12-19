@@ -270,11 +270,17 @@ internal sealed class ReadinessView : JournalView
     {
         if (Snapshot is null)
             return;
-        Snapshot = Snapshot with { Coverage = (List<CoverageRow>)result };
+        // Packet totals and heartbeat times refresh the grid without changing baseline warnings.
+        var coverageRows = (List<CoverageRow>)result;
+        static (string, long, long, long) Health(CoverageRow row) =>
+            (row.Computer, row.Losses, row.Truncated, row.InspectionLimits);
+        var compare = baseline is not null && !ReferenceEquals(Snapshot.Coverage, coverageRows) &&
+            !Snapshot.Coverage.Select(Health).SequenceEqual(coverageRows.Select(Health));
+        Snapshot = Snapshot with { Coverage = coverageRows };
         UpdateRows(coverage, Snapshot.Coverage, row => row.Computer, row =>
             [row.Computer, row.Sessions, row.Packets, row.Losses, row.Truncated, row.InspectionLimits,
                 CertificateInventory.At(row.LastUpdatedUs), row.Status]);
-        if (baseline is not null)
+        if (compare)
             UpdateComparison();
     }
 
