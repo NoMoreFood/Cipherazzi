@@ -135,6 +135,9 @@ public sealed class PolicyEvaluator
             ServerName = Text("sni") is { Length: > 0 } name ? name : Text("destination_address"),
             Protocol = ProtocolName(Text("policy_protocol")),
             Tls = record["tls_version"] is DBNull ? 0 : Convert.ToInt32(record["tls_version"]),
+            CipherId = record["cipher_id"] is DBNull ? -1 : Convert.ToInt32(record["cipher_id"]),
+            KeyBits = Text("encryption") == "NULL" ? 0 :
+                record["key_bits"] is DBNull ? -1 : Convert.ToInt32(record["key_bits"]),
             GroupName = Text("group_name"),
             EchOffered = Convert.ToInt32(record["policy_ech_offered"]) != 0
         };
@@ -216,6 +219,9 @@ public sealed class PolicyEvaluator
             EndpointPath = role == "Unknown" ? path : "",
             ServerName = Text("server_name"),
             GroupName = Text("group_name"),
+            CipherId = document.RootElement.TryGetProperty("cipher_id", out var cipher) &&
+                cipher.ValueKind == JsonValueKind.Number && cipher.TryGetInt32(out var idValue) && idValue > 0 ?
+                idValue : -1,
             Tls = assessment.GetProperty("tls_version").GetInt32()
         }.Decode(assessment.GetProperty("crypto").GetRawText(), Text("certificate_facts"),
             Text("key_exchange"), Text("authentication"), protocol: protocol,

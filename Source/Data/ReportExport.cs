@@ -190,7 +190,7 @@ public static class ReportExport
                         var where = ObservationSql.Where(source, query, command);
                         command.CommandText = $"""
                             SELECT c.run_id,c.flow_id,c.first_us,{ObservationSql.ProcessColumns},
-                                c.sni,c.destination_address,c.tls_version,c.group_name,
+                                c.sni,c.destination_address,c.tls_version,c.group_name,c.cipher_id,c.key_bits,c.encryption,
                                 c.key_exchange,c.authentication,s.computer_name,c.id AS policy_observation_id,
                                 c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
                                 {PqcInsights.CertificateFacts(source)} AS policy_certificate_facts,

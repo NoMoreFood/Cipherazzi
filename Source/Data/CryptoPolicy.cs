@@ -59,6 +59,18 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Key Establishment"), DisplayName("Group IDs"),
         Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
     public string AllowedGroups { get; set; } = "";
+    [Category("Protocol"), DisplayName("Allowed Cipher IDs"),
+        Description("Approved selected TLS cipher suite IDs, decimal or hexadecimal. Empty permits any.")]
+    public string AllowedTlsCiphers { get; set; } = "";
+    [Category("Protocol"), DisplayName("Prohibited Cipher IDs"),
+        Description("Rejected selected TLS cipher suite IDs. Client offers alone cannot violate this rule.")]
+    public string ProhibitedTlsCiphers { get; set; } = "";
+    [Category("Protocol"), DisplayName("Minimum Key Bits"),
+        Description("Minimum nominal symmetric key size. Set to zero to skip this check.")]
+    public int MinimumTlsKeyBits { get; set; }
+    [Category("Key Establishment"), DisplayName("Forward Secrecy"),
+        Description("Require an ephemeral key exchange. A selected PSK alone is insufficient.")]
+    public bool RequireForwardSecrecy { get; set; }
     [Category("Protocol"), DisplayName("Minimum TLS"), TypeConverter(typeof(TlsVersionConverter)),
         Description("Flag connections that negotiate a TLS version below this minimum.")]
     public int MinimumTls { get; set; } = Tls12Version;
@@ -193,10 +205,13 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         if (MinimumTls is < Ssl30Version or > Tls13Version || MinimumOpenVpnTls is < Ssl30Version or > Tls13Version ||
             !Enum.IsDefined(Protocol) || !Enum.IsDefined(ProcessRole) || !Enum.IsDefined(CertificateRole))
             throw new InvalidDataException("Choose a supported protocol and endpoint role.");
-        if (MinimumSshHostKeyBits is < 0 or > MaximumKeyBits || MinimumVpnKeyBits is < 0 or > MaximumKeyBits ||
+        if (MinimumTlsKeyBits is < 0 or > MaximumKeyBits ||
+            MinimumSshHostKeyBits is < 0 or > MaximumKeyBits || MinimumVpnKeyBits is < 0 or > MaximumKeyBits ||
             MinimumSmbDialect is not (0 or Smb202Dialect or Smb210Dialect or Smb300Dialect or Smb302Dialect or
                 Smb311Dialect))
             throw new InvalidDataException("Choose a supported SMB dialect and key sizes between 0 and 65536 bits.");
+        if (Ids(AllowedTlsCiphers).Overlaps(Ids(ProhibitedTlsCiphers)))
+            throw new InvalidDataException("A TLS cipher cannot be both allowed and prohibited.");
         foreach (var value in new[] { AllowedGroups, AllowedServerSignatures, AllowedClientSignatures,
             AllowedSmbCiphers, AllowedSmbSigningAlgorithms })
             _ = Ids(value);
@@ -359,6 +374,7 @@ internal sealed class CompiledPolicy
 {
     public CryptoPolicy Policy { get; }
     private readonly HashSet<int> groups, serverSignatures, clientSignatures;
+    private readonly HashSet<int> allowedCiphers, prohibitedCiphers;
     private readonly HashSet<string> certificateKeys, certificateSignatures;
     private readonly Dictionary<string, HashSet<string>> protocolNames;
     private readonly Dictionary<string, HashSet<int>> protocolIds;
@@ -367,6 +383,8 @@ internal sealed class CompiledPolicy
     {
         Policy = policy.Clone();
         Policy.Validate();
+        allowedCiphers = CryptoPolicy.Ids(Policy.AllowedTlsCiphers);
+        prohibitedCiphers = CryptoPolicy.Ids(Policy.ProhibitedTlsCiphers);
         groups = CryptoPolicy.Ids(Policy.AllowedGroups);
         serverSignatures = CryptoPolicy.Ids(Policy.AllowedServerSignatures);
         clientSignatures = CryptoPolicy.Ids(Policy.AllowedClientSignatures);
@@ -391,6 +409,27 @@ internal sealed class CompiledPolicy
             flow.Tls > 0 ? flow.Tls >= Policy.MinimumTls :
                 flow.Transport == "QUIC" && Policy.MinimumTls <= CryptoPolicy.Tls13Version,
             "Selected TLS version not observed", "TLS version below policy minimum");
+        if (allowedCiphers.Count > 0 || prohibitedCiphers.Count > 0)
+            Require(issues, flow.CipherId >= 0,
+                (allowedCiphers.Count == 0 || allowedCiphers.Contains(flow.CipherId)) &&
+                !prohibitedCiphers.Contains(flow.CipherId), "Cipher suite selection not observed",
+                "Selected TLS cipher suite is prohibited or outside the approved list");
+        if (Policy.MinimumTlsKeyBits > 0)
+            Require(issues, flow.KeyBits >= 0, flow.KeyBits >= Policy.MinimumTlsKeyBits,
+                "Symmetric key size unavailable", "TLS symmetric key size is below the minimum");
+        if (Policy.RequireForwardSecrecy)
+        {
+            // Evaluate the observed selection independently of completion or endpoint trust.
+            var exchange = flow.Exchange;
+            bool? ephemeral = flow.Tls >= CryptoPolicy.Tls13Version || flow.Transport == "QUIC" ?
+                flow.GroupId >= 0 && flow.KeyClass != "Unknown" ? true : exchange == "PSK only" ? false : null :
+                exchange.StartsWith("ECDHE_", StringComparison.Ordinal) ||
+                exchange.StartsWith("DHE_", StringComparison.Ordinal) ? true :
+                exchange is "RSA" or "PSK" or "RSA_PSK" or "DH_RSA" or "DH_DSS" or "ECDH_RSA" or "ECDH_ECDSA" ?
+                    false : null;
+            Require(issues, ephemeral.HasValue, ephemeral == true, "Ephemeral key exchange not established",
+                "Selected key exchange lacks forward secrecy");
+        }
         if (Policy.RequirePostQuantumKeyExchange)
             Require(issues, flow.KeyClass is not ("Unknown" or "Not observed" or "PSK only"),
                 flow.KeyClass.Contains("post-quantum",

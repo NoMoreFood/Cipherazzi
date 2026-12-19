@@ -206,6 +206,28 @@ internal static class ProtocolPolicies
         Check(PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application", [],
             CancellationToken.None, includeReadiness: false).PolicyObservations == 0,
             "An empty policy scope does not assess observations");
+        // The same TLS version can have different encryption and exchange outcomes.
+        command.Parameters.Clear();
+        command.CommandText = """
+            UPDATE connections SET cipher_id=49199,key_bits=128,key_exchange='ECDHE_RSA' WHERE sni='tls'
+            """;
+        command.ExecuteNonQuery();
+        var cipherRule = policies[^1].Clone();
+        cipherRule.AllowedTlsCiphers = "0xc02f";
+        cipherRule.MinimumTlsKeyBits = 128;
+        cipherRule.RequireForwardSecrecy = true;
+        PolicySummary CipherResult() => PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application",
+            [cipherRule], CancellationToken.None).Policies.Single();
+        Check(CipherResult().Pass == 1, "Approved selected suite and ephemeral exchange pass");
+        command.CommandText = "UPDATE connections SET cipher_id=47,key_bits=128,key_exchange='RSA' WHERE sni='tls'";
+        command.ExecuteNonQuery();
+        cipherRule.MinimumTlsKeyBits = 256;
+        cipherRule.ProhibitedTlsCiphers = "47";
+        Check(CipherResult() is { Violations: 1, Issues.Count: 3 }, "Cipher, key bits and exchange fail independently");
+        command.CommandText = "UPDATE connections SET cipher_id=NULL,key_bits=NULL,key_exchange='' WHERE sni='tls'";
+        command.ExecuteNonQuery();
+        Check(CipherResult().Insufficient == 1, "Missing selections cannot satisfy cipher requirements");
+
         var scoped = policies[0].Clone();
         scoped.ProcessRole = PolicyEndpoint.Server;
         scoped.Process = "policy-client";

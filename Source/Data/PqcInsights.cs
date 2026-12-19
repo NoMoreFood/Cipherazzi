@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Cipherazzi.Data;
 
 using EvidenceKey = (string Json, string Certificates, string Exchange, string Authentication, int Tls, bool Ech,
-    string KeyContext);
+    string KeyContext, int CipherId, int KeyBits);
 using ProfileKey = (string Computer, string Client, string ClientPath, string Server, string ServerPath, string Peer,
     int Port, FlowEvidence Evidence);
 
@@ -33,6 +33,9 @@ public sealed record FlowEvidence
     public string EvidenceError { get; internal set; } = "";
     public string Transport { get; private set; } = "TCP";
     public int Tls { get; init; }
+    public int CipherId { get; init; } = -1;
+    public int KeyBits { get; internal set; } = -1;
+    public string Exchange { get; private set; } = "";
     public bool EchOffered { get; init; }
     public int GroupId { get; private set; } = -1;
     public string GroupName { get; init; } = "";
@@ -80,6 +83,9 @@ public sealed record FlowEvidence
         if (Protocol is not ("TLS" or "DTLS"))
             ProtocolEvidence = crypto.Clone();
         EvidenceSource = Text(crypto, "evidence_source") is { Length: > 0 } evidenceSource ? evidenceSource : "Packet";
+        Exchange = keyExchange;
+        if (!compact && KeyBits < 0)
+            KeyBits = Text(crypto, "encryption") == "NULL" ? 0 : Number(crypto, "symmetric_key_bits");
         GroupId = Number(crypto, "selected_group_id");
         GroupStatus = Text(crypto, "group_standardization");
         RuleVersion = Text(crypto, "classification_rule_version") is { Length: > 0 } version ? version : "Not recorded";
@@ -736,7 +742,7 @@ public static class PqcInsights
                 "source_path", "destination_process", "destination_path",
                 "sni", "destination_address", "destination_port", "tls_version",
                 "group_name", "key_exchange", "authentication",
-                "crypto_profile", "certificate_facts", "ech_offered", "key_context" };
+                "crypto_profile", "certificate_facts", "ech_offered", "key_context", "cipher_id", "key_bits" };
 
             // Aggregate complete remote scans in one pass and use indexed certificate lookups for scoped reads.
             var local = source.Provider == DatabaseProvider.Sqlite;
@@ -782,7 +788,8 @@ public static class PqcInsights
                     WHEN c.state='server_hello_only' THEN 'Incomplete Handshake' ELSE '' END
                 """;
             var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered," +
-                $"{keyContext} AS key_context";
+                $"{keyContext} AS key_context,c.cipher_id," +
+                "CASE WHEN c.encryption='NULL' THEN 0 ELSE c.key_bits END AS key_bits";
             var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
             var grouped = string.Join(',', fields);
             command.CommandText = sqlServer ? SqlServerReadinessSql(sqlChains, from, where, projection, grouped) : $"""
@@ -810,7 +817,8 @@ public static class PqcInsights
                     string Text(int ordinal) => reader.IsDBNull(ordinal) ? "" : reader.GetString(ordinal);
                     EvidenceKey evidenceKey = (Text(14), Text(15), Text(12), Text(13),
                         reader.IsDBNull(10) ? 0 : Convert.ToInt32(reader[10]), Convert.ToInt32(reader[16]) != 0,
-                        Text(17));
+                        Text(17), reader.IsDBNull(18) ? -1 : Convert.ToInt32(reader[18]),
+                        reader.IsDBNull(19) ? -1 : Convert.ToInt32(reader[19]));
                     if (!evidenceCache.TryGetValue(evidenceKey, out var evidence))
                     {
                         var bytes = 2L * (evidenceKey.Json.Length + (long)evidenceKey.Certificates.Length +
@@ -825,7 +833,11 @@ public static class PqcInsights
                         }
                         try
                         {
-                            evidence = new FlowEvidence { Tls = evidenceKey.Tls, EchOffered = evidenceKey.Ech }
+                            evidence = new FlowEvidence
+                            {
+                                Tls = evidenceKey.Tls, EchOffered = evidenceKey.Ech,
+                                CipherId = evidenceKey.CipherId, KeyBits = evidenceKey.KeyBits
+                            }
                                 .Decode(evidenceKey.Json, evidenceKey.Certificates, evidenceKey.Exchange,
                                     evidenceKey.Authentication, compact: true, keyContext: evidenceKey.KeyContext);
                         }
@@ -865,9 +877,9 @@ public static class PqcInsights
                         }, key.Evidence, key.Port);
                         profiles.Add(key, profile);
                     }
-                    profile.Count += Convert.ToInt64(reader[18]);
+                    profile.Count += Convert.ToInt64(reader[20]);
                     profile.FirstUs = Math.Min(profile.FirstUs, Convert.ToInt64(reader[1]));
-                    profile.LastUs = Math.Max(profile.LastUs, Convert.ToInt64(reader[19]));
+                    profile.LastUs = Math.Max(profile.LastUs, Convert.ToInt64(reader[21]));
                 }
             }
             catch (DbException error) when (sqlServer && cancellation.IsCancellationRequested)
@@ -950,6 +962,7 @@ public static class PqcInsights
                 s.computer_name AS computer,
                     {ObservationSql.ProcessColumns},c.sni,
                     c.destination_address,c.destination_port,c.tls_version,c.group_name,c.key_exchange,c.authentication,
+                    c.cipher_id,c.key_bits,c.encryption,
                     c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
                     '' AS policy_certificate_facts,c.crypto_json AS metadata_json
                 FROM {ConnectionsWithSessions(source)}
