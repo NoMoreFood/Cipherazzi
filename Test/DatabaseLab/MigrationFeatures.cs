@@ -91,6 +91,12 @@ internal static class MigrationFeatures
         var loaded = MigrationBaseline.Load(Path.Combine(output, "baseline.json"));
         Check(loaded.Compare(snapshot, 0, 5).Count == 0, "Baseline round-trip preserves the complete evidence scope");
 
+        var degraded = snapshot with { Coverage = snapshot.Coverage.Select(row =>
+            row with { Losses = row.Losses + 1 }).ToList() };
+        Check(loaded.Coverage.Count > 0 && loaded.Compare(degraded, 0, 5)
+            .Any(change => change.Change.StartsWith("Coverage warning", StringComparison.Ordinal)),
+            "Session loss changes survive baseline persistence independently of readiness");
+
         // Exercise real empty and long-filter scopes through persistence and comparison.
         var empty = PqcInsights.Read(source, query, snapshot.Rows.Max(row => row.LastUs) + 1, long.MaxValue,
             "Client application", [policy, authPolicy], deadline.Token);

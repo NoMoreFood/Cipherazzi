@@ -9,7 +9,8 @@ public sealed record MigrationChange(string Key, string Computer, string Applica
 public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, string DatabaseId, string ScopeKey,
     int WindowMinutes, List<string> ClassificationRules, List<ReadinessRow> Rows)
 {
-    public const int CurrentSchemaVersion = 1;
+    public List<CoverageRow> Coverage { get; init; } = [];
+    public const int CurrentSchemaVersion = 2;
     public const int MaximumRows = 20000;
     public const int MaximumWindowMinutes = 525600;
     private const long MaximumFileBytes = 32 * 1024 * 1024;
@@ -31,7 +32,7 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
 
     public static MigrationBaseline Capture(PqcSnapshot snapshot, int windowMinutes) =>
         new(CurrentSchemaVersion, DateTimeOffset.UtcNow, snapshot.DatabaseId, snapshot.ScopeKey,
-            windowMinutes, snapshot.RuleVersions, snapshot.Rows);
+            windowMinutes, snapshot.RuleVersions, snapshot.Rows) { Coverage = [.. snapshot.Coverage] };
 
     public void Save(string path) => SaveAsync(path).GetAwaiter().GetResult();
 
@@ -67,6 +68,11 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
 
         // Comparison categories are exclusive per observation; decimal sums also reject overflowing input.
         if (Schema != CurrentSchemaVersion || Rows is null || Rows.Count > MaximumRows ||
+            Coverage is null || Coverage.Count > MaximumRows ||
+            Coverage.Any(row => row is null || InvalidField(row.Computer) || InvalidField(row.Status) ||
+                row.Sessions < 0 || row.Packets < 0 || row.Losses < 0 || row.Truncated < 0 ||
+                row.InspectionLimits < 0 || row.LastUpdatedUs is < 0 or > DatabaseSource.MaximumTimeUs) ||
+            Coverage.DistinctBy(row => row.Computer, StringComparer.Ordinal).Count() != Coverage.Count ||
             ClassificationRules is null || ClassificationRules.Count > MaximumRules ||
             ScopeKey is null || ScopeKey.Length > MaximumScopeKeyLength ||
             string.IsNullOrEmpty(DatabaseId) || DatabaseId.Length > MaximumDatabaseIdLength ||
@@ -97,6 +103,30 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
                 "Classification rules differ. Capture a baseline using the current classification rules.");
         var before = Rows.ToDictionary(row => row.Key, StringComparer.OrdinalIgnoreCase);
         var changes = new List<MigrationChange>();
+        // Session counters include traffic outside filters. Keep capture warnings separate from protocol changes.
+        var previousHealth = Coverage.ToDictionary(row => row.Computer, StringComparer.Ordinal);
+        foreach (var row in current.Coverage)
+        {
+            if (!previousHealth.Remove(row.Computer, out var old))
+            {
+                Warn(row.Computer, "No baseline capture health");
+                continue;
+            }
+            if (old.Losses != row.Losses || old.Truncated != row.Truncated ||
+                old.InspectionLimits != row.InspectionLimits)
+                Warn(row.Computer, $"Session losses {old.Losses:N0} → {row.Losses:N0}, " +
+                    $"truncated {old.Truncated:N0} → {row.Truncated:N0}, " +
+                    $"limited {old.InspectionLimits:N0} → {row.InspectionLimits:N0}");
+        }
+        foreach (var name in previousHealth.Keys)
+            Warn(name, "No current capture health");
+        void Warn(string computer, string reason)
+        {
+            if (Rows.Count > 0 && current.Rows.Count > 0)
+                changes.Add(new("coverage:" + computer, computer, "", "", "Coverage warning – " + reason,
+                    0, 0, null, null));
+        }
+
         foreach (var row in current.Rows)
         {
             if (!before.Remove(row.Key, out var baseline))
@@ -126,6 +156,8 @@ public sealed record MigrationBaseline(int Schema, DateTimeOffset CapturedUtc, s
             }
             CompareShare("PQ key-selection share decreased", baseline.PqKeys, row.PqKeys,
                 PqKeyDecreaseThresholdPercent, decrease: true);
+            CompareShare("Endpoint outcome coverage decreased", baseline.Complete + baseline.Failures,
+                row.Complete + row.Failures, UnknownAuthIncreaseThresholdPercent, decrease: true);
             CompareShare("Unknown server-authentication share increased", baseline.UnknownAuth, row.UnknownAuth,
                 UnknownAuthIncreaseThresholdPercent);
             CompareShare("Endpoint-reported failure share increased", baseline.Failures, row.Failures,

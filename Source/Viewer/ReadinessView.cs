@@ -274,6 +274,8 @@ internal sealed class ReadinessView : JournalView
         UpdateRows(coverage, Snapshot.Coverage, row => row.Computer, row =>
             [row.Computer, row.Sessions, row.Packets, row.Losses, row.Truncated, row.InspectionLimits,
                 CertificateInventory.At(row.LastUpdatedUs), row.Status]);
+        if (baseline is not null)
+            UpdateComparison();
     }
 
     private static void UpdateRows<T>(ResultGrid table, IEnumerable<T> items, Func<T, string> key,
@@ -530,7 +532,9 @@ internal sealed class ReadinessView : JournalView
                 row => [row.Computer, row.Application, row.Peer, row.Change, row.BaselineObservations,
                     row.CurrentObservations, row.BeforePercent?.ToString("N1") ?? EvidenceLabels.NotApplicable,
                     row.AfterPercent?.ToString("N1") ?? EvidenceLabels.NotApplicable]);
-            baselineLabel.Text = $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} changes · " +
+            var warning = comparison.Any(change => change.Change.StartsWith("Coverage warning", StringComparison.Ordinal)
+                || change.Change == "Endpoint outcome coverage decreased") ? "Check capture coverage. " : "";
+            baselineLabel.Text = warning + $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} changes · " +
                 (baseline.DatabaseId == Snapshot.DatabaseId ? "Same journal. " : "Different journal. ") +
                 "Traffic composition can affect comparisons; observed changes do not establish an attack.";
             changes.SetEmptyState("No Qualifying Baseline Changes",
