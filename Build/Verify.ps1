@@ -42,6 +42,12 @@ Check $python @((Join-Path $cipherRoot 'Test/Integration/ServerIdentity.py'),
     (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'identity'))
 Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpMonitoring.py'),
     '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', (Join-Path $output 'http'))
+if ((& $python -c "import importlib.util; print(int(importlib.util.find_spec('hpack') is not None))") -eq '1')
+{
+    Check $python @((Join-Path $cipherRoot 'Test/Integration/Http2Monitoring.py'),
+        '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', (Join-Path $output 'http2'))
+}
+else { Write-Host 'HTTP/2 replay requires the Python hpack package. Skipping.' }
 $httpSpy = Join-Path $output 'httpspy'
 Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpSpy.py'),
     '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', $httpSpy)
