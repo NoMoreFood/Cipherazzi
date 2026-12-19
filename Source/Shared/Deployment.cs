@@ -50,7 +50,8 @@ internal static class Deployment
             {
                 if (!names.Add(property.Name) || property.Name.Length == 0 ||
                     property.Name.Any(value => !char.IsAsciiLetterOrDigit(value) && value != '-') ||
-                    property.Name is "config" or "service" or "help" or "unregister" or "register-event-source" or
+                    property.Name is "config" or "service" or "help" or "unregister" or "discard-pending" or
+                        "register-event-source" or
                         "protect-connection" or "local-system" or "credential-service")
                     throw new InvalidDataException("Configuration contains an invalid or duplicate option.");
                 if (property.Value.ValueKind == JsonValueKind.False)

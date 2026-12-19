@@ -15,6 +15,8 @@ public static class Replication
         CREATE TABLE IF NOT EXISTS replication_consumers (
             target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
             updated_us INTEGER NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS delivery_names (
+            target_id TEXT PRIMARY KEY, display_name TEXT NOT NULL) STRICT;
         """;
 
     private const int TempCacheKilobytes = 4096;
@@ -43,8 +45,7 @@ public static class Replication
         }
     }
 
-    private static async Task WriteAcknowledgmentAsync(string path, DatabaseSource target, long? revision,
-        CancellationToken cancellation, string? databaseId, long minimumRevision)
+    private static string TargetId(DatabaseSource target)
     {
         // Credentials are excluded: rotation must not create another permanently stalled consumer.
         string identity;
@@ -60,7 +61,54 @@ public static class Replication
         }
         else
             throw new ArgumentException("Replication requires SQL Server or PostgreSQL.");
-        var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+    }
+
+    public static FileStream LockDestination(string path, DatabaseSource target)
+    {
+        // Exclude competing transfers and retirement for this journal and destination only.
+        var file = Path.GetFullPath(path) + ".relay-" + TargetId(target) + ".lock";
+        try
+        {
+            return new FileStream(file, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1,
+                FileOptions.DeleteOnClose);
+        }
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 80 or 183)
+        {
+            throw new IOException("A relay is already using this journal and destination.", error);
+        }
+    }
+
+    public static void Unregister(string path, DatabaseSource target, bool discardPending,
+        CancellationToken cancellation)
+    {
+        using var exclusive = LockDestination(path, target);
+        using var connection = (SqliteConnection)DatabaseSource.Sqlite(path, write: true).OpenValidated(cancellation);
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = CreateConsumersSql;
+        command.ExecuteNonQuery();
+
+        // Acknowledge no new work. Remove only this exact consumer under the same writer lock as the backlog check.
+        command.Parameters.AddWithValue("@target", TargetId(target));
+        command.CommandText = "SELECT revision-acknowledged_revision FROM metadata CROSS JOIN replication_consumers " +
+            "WHERE metadata.id=1 AND target_id=@target";
+        if (command.ExecuteScalar() is not long pending)
+            throw new InvalidOperationException("This relay destination is not registered.");
+        if (pending > 0 && !discardPending)
+            throw new InvalidOperationException("This destination has pending revisions. Catch up first or use " +
+                "--discard-pending with --unregister to release their retention protection.");
+        command.CommandText = "DELETE FROM replication_consumers WHERE target_id=@target; " +
+            "DELETE FROM delivery_names WHERE target_id=@target";
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    private static async Task WriteAcknowledgmentAsync(string path, DatabaseSource target, long? revision,
+        CancellationToken cancellation, string? databaseId, long minimumRevision)
+    {
+        var id = TargetId(target);
         var source = DatabaseSource.Sqlite(path, write: true);
         using var connection = (SqliteConnection)await source.OpenConnectionAsync(cancellation);
         source.Validate(connection, cancellation);
@@ -101,12 +149,14 @@ public static class Replication
         // A restore can replace or roll back the source; protect its pending history before failing.
         command.CommandText = $"""
             {CreateConsumersSql}
+            INSERT OR IGNORE INTO delivery_names VALUES(@target,@name);
             INSERT INTO replication_consumers VALUES(@target,@revision,@time)
             ON CONFLICT(target_id) DO UPDATE SET
                 acknowledged_revision=excluded.acknowledged_revision,
                 updated_us=excluded.updated_us
             WHERE replication_consumers.acknowledged_revision<>excluded.acknowledged_revision;
             """;
+        command.Parameters.AddWithValue("@name", target.DisplayName);
         command.Parameters.AddWithValue("@target", id);
         command.Parameters.AddWithValue("@revision", changed ? 0L : revision ?? 0);
         command.Parameters.AddWithValue("@time", DatabaseSource.UtcNowUs);

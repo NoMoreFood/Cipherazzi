@@ -21,6 +21,8 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
         string? provider = null;
         string? credentialFile = null;
         var once = false;
+        var unregister = false;
+        var discardPending = false;
         for (var index = 0; index < args.Length; ++index)
         {
             string Value() => ++index < args.Length ? args[index] :
@@ -32,6 +34,8 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
                 case "--connection-file": credentialFile = Value(); break;
                 case "--connection-env":
                     throw new ArgumentException("Use --connection-file with an account-protected connection.");
+                case "--unregister": unregister = true; break;
+                case "--discard-pending": discardPending = true; break;
                 case "--once": once = true; break;
                 case "--help":
                     Console.WriteLine("""
@@ -48,6 +52,8 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
                         The destination database must already exist. The relay creates its tables in the
                         cipherazzi schema.
                         Leave running to stream committed metadata; --once catches up and exits.
+                        Stop the relay and use --unregister with the same destination to release retention.
+                        Add --discard-pending only to abandon pending uploads. Remote history is preserved.
                         A durable destination cursor resumes interrupted transfers without duplicate flows.
                         The relay needs write access to the local journal to register its durable acknowledgement.
                         Automatic retention preserves pending uploads for every registered destination.
@@ -61,6 +67,15 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
         if (source is null || provider is null || credentialFile is null)
             throw new ArgumentException("Supply --source, --provider, and --connection-file. Use --help for details.");
         var target = ConnectionCredentials.Load(credentialFile, provider);
+        if ((discardPending && !unregister) || (unregister && once))
+            throw new ArgumentException("Use --discard-pending only with --unregister and omit --once.");
+        if (unregister)
+        {
+            Replication.Unregister(source, target, discardPending, shutdown.Token);
+            Console.WriteLine("Retired relay destination " + target.DisplayName);
+            return 0;
+        }
+        using var exclusive = Replication.LockDestination(source, target);
         var initialized = false;
         var retry = false;
         long transferred = 0;

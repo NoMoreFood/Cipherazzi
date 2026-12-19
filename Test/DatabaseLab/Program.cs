@@ -15,6 +15,24 @@ if (args.FirstOrDefault() == "--verify-offline")
     var outputDir = args[3];
     Directory.CreateDirectory(outputDir);
 
+    // Exercise local retention and destination retirement without contacting a remote server.
+    var journal = Path.Combine(outputDir, "delivery.db");
+    using (LabDatabase.CopySqlite(endpointDb, journal)) { }
+    var target = new DatabaseSource(DatabaseProvider.SqlServer, "Server=lab.example;Database=capture;Integrated Security=true");
+    await Replication.RegisterAsync(journal, target, default);
+    if (!Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Diagnostics.Contains("lab.example"))
+        throw new Exception("The delivery backlog was not displayed.");
+    using (Replication.LockDestination(journal, target))
+    {
+        try { Replication.Unregister(journal, target, true, default); throw new Exception("Active relay retired."); }
+        catch (IOException) { }
+    }
+    try { Replication.Unregister(journal, target, false, default); throw new Exception("Pending uploads lost."); }
+    catch (InvalidOperationException error) when (error.Message.Contains("--discard-pending")) { }
+    Replication.Unregister(journal, target, true, default);
+    if (Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Diagnostics.Contains("lab.example"))
+        throw new Exception("Retired destination remains registered.");
+
     // The native importer supplies a standalone endpoint report without inventing TLS readiness observations.
     var vpn = Path.Combine(outputDir, "vpn.db");
     if (File.Exists(vpn))

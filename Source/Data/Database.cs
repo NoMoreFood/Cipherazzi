@@ -371,6 +371,43 @@ public static class Database
                 if (blocked)
                     health += "  •  Retention blocked";
             }
+            reader.Close();
+
+            // A quiet destination with no backlog is healthy regardless of its last acknowledgement time.
+            using var delivery = connection.ReadCommand(DatabaseSource.SqliteTimeoutSeconds);
+            delivery.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='delivery_names'";
+            var named = Convert.ToInt32(delivery.ExecuteScalar()) != 0;
+            var label = named ? "COALESCE(n.display_name, r.target_id)" : "r.target_id";
+            var join = named ? "LEFT JOIN delivery_names n ON n.target_id=r.target_id" : "";
+            delivery.CommandText = $"""
+                SELECT {label},r.acknowledged_revision,m.revision,r.updated_us
+                FROM replication_consumers r CROSS JOIN metadata m {join}
+                WHERE m.id=1 ORDER BY r.acknowledged_revision,r.target_id LIMIT 129
+                """;
+            using var destinations = delivery.ExecuteReader(cancellation);
+            var count = 0;
+            var stalled = false;
+            while (destinations.Read(cancellation))
+            {
+                if (++count > 128)
+                {
+                    diagnostics += "\nMore destinations registered. Showing the 128 furthest behind.";
+                    break;
+                }
+                var acknowledged = destinations.GetInt64(1);
+                var latest = destinations.GetInt64(2);
+                var updated = destinations.GetInt64(3);
+                var backlog = Math.Max(0, latest - acknowledged);
+                var late = backlog > 0 && updated < DatabaseSource.UtcNowUs - 300L * DatabaseSource.MicrosecondsPerSecond;
+                stalled |= late;
+                var name = destinations.GetString(0);
+                name = name[..Math.Min(name.Length, 256)].Replace('\n', ' ').Replace('\r', ' ');
+                diagnostics += $"\n\n{name}  •  {(late ? "No progress for 5+ minutes" :
+                    backlog == 0 ? "Caught up" : "Pending")}\nAcknowledged revision {acknowledged:N0} of {latest:N0}" +
+                    $"  •  {backlog:N0} pending revisions\nLast progress: {CertificateInventory.At(updated)}";
+            }
+            if (stalled)
+                health += "  •  Delivery stalled";
         }
         return new(health, diagnostics);
     }

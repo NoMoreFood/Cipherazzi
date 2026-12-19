@@ -135,6 +135,7 @@ internal sealed class Journal(string path, string destination,
             CREATE TABLE IF NOT EXISTS publishing_cursors (
                 target_id TEXT PRIMARY KEY, database_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND {KindComplete}), event_key TEXT NOT NULL) STRICT;
+            INSERT OR IGNORE INTO delivery_names VALUES(@target,@name);
             INSERT OR IGNORE INTO publishing_cursors
                 SELECT @target,database_id,CASE WHEN @now THEN revision ELSE 0 END,
                     CASE WHEN @now THEN {KindComplete} ELSE 0 END,'' FROM metadata WHERE id=1;
@@ -143,6 +144,7 @@ internal sealed class Journal(string path, string destination,
                 FROM publishing_cursors WHERE target_id=@target;
             """;
         command.Parameters.AddWithValue("@target", target);
+        command.Parameters.AddWithValue("@name", destination.Replace('|', ' '));
         command.Parameters.AddWithValue("@now", startNow);
         command.Parameters.AddWithValue("@time", DatabaseSource.UtcNowUs);
         command.ExecuteNonQuery();
@@ -169,7 +171,9 @@ internal sealed class Journal(string path, string destination,
             command.CommandText = "DELETE FROM publishing_cursors WHERE target_id=@target";
             command.Parameters.AddWithValue("@target", target);
             command.ExecuteNonQuery();
-            command.CommandText = "DELETE FROM replication_consumers WHERE target_id=@target";
+            command.CommandText = Replication.CreateConsumersSql +
+                "DELETE FROM replication_consumers WHERE target_id=@target; " +
+                "DELETE FROM delivery_names WHERE target_id=@target";
             command.ExecuteNonQuery();
         }
         transaction.Commit();
