@@ -198,6 +198,13 @@ internal static class HttpSpyUi
                 await Until(() => !request.Text.Contains("q = 1") && request.Text.StartsWith("GET /first?q=1"));
                 checks.Add("Payload views re-render the selected message");
 
+                // A decoded DNS response identifies DoH even on an ordinary HTTPS path.
+                grid.CurrentCell = Find(row => Cell(row, "Path") == "/resolver").Cells["Method"];
+                await Until(() => response.Text.Contains("DNS over HTTPS (DoH) media type observed"));
+                checks.Add("Decoded DNS messages on HTTPS retain their transport evidence");
+                grid.CurrentCell = get.Cells["Method"];
+                await Until(() => request.Text.StartsWith("GET /first?q=1"));
+
                 // A picture can be previewed and any binary body saved; text and bodiless messages offer neither.
                 Button BodyButton(string name) => Descendants(view).OfType<Button>().Single(control =>
                     control.AccessibleName == name);
@@ -784,11 +791,13 @@ internal static class HttpSpyUi
         var number = 0;
         byte[] blob = Enumerable.Range(0, 300).Select(value => (byte)value).ToArray();
         foreach (var (target, type, body) in new[] { ("/logo.png", "image/png", logo),
-            ("/download.bin", "application/octet-stream", blob) })
+            ("/download.bin", "application/octet-stream", blob),
+            ("/resolver", "application/dns-message", new byte[12]) })
         {
             using var command = connection.CreateCommand();
             command.CommandText = """
-                CREATE TEMP TABLE pick AS SELECT * FROM exchanges WHERE method='GET' AND status=200 LIMIT 1;
+                CREATE TEMP TABLE pick AS SELECT * FROM exchanges WHERE method='GET' AND status=200
+                    AND (@target<>'/resolver' OR scheme='https') LIMIT 1;
                 UPDATE pick SET id=(SELECT max(id)+1 FROM exchanges), sequence=@sequence,
                     started_us=(SELECT max(started_us)+1000 FROM exchanges),
                     ended_us=(SELECT max(ended_us)+2000 FROM exchanges),
