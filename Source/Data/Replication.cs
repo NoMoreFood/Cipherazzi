@@ -224,6 +224,28 @@ public static class Replication
             "IF SCHEMA_ID('cipherazzi') IS NULL EXEC('CREATE SCHEMA cipherazzi');" :
             "CREATE SCHEMA IF NOT EXISTS cipherazzi;";
         await command.ExecuteNonQueryAsync(cancellation);
+
+        // Malformed evidence must stay local to its row, including on servers without pg_input_is_valid.
+        if (target.NeedsInputValidator)
+        {
+            command.CommandText = """
+                CREATE OR REPLACE FUNCTION cipherazzi.input_is_valid(value text, kind text)
+                RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $$
+                BEGIN
+                    CASE kind
+                        WHEN 'jsonb' THEN PERFORM value::jsonb;
+                        WHEN 'bigint' THEN PERFORM value::bigint;
+                        ELSE RETURN false;
+                    END CASE;
+                    RETURN true;
+                EXCEPTION WHEN data_exception THEN
+                    RETURN false;
+                END;
+                $$;
+                """;
+            await command.ExecuteNonQueryAsync(cancellation);
+        }
+
         string TextType(string name) => sqlServer ? name switch
         {
             "id" or "run_id" or "event_id" or "sha256" => "nvarchar(128)",

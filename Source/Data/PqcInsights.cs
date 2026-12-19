@@ -545,13 +545,14 @@ public static class PqcInsights
             "(SELECT c.crypto_profile AS profile))";
     }
 
-    private static (string Profile, string Join) PostgresCryptoProfile()
+    private static (string Profile, string Join) PostgresCryptoProfile(DatabaseSource source)
     {
         var projected = ProfileFields[..^1];
         var maximumBytes = DatabaseSource.MaximumJsonEvidenceBytes;
         var schema = string.Join(',', projected.Select(field => field + " TEXT")) + ",endpoint_confirmations JSONB";
         var document = $"CASE WHEN octet_length(c.crypto_json)<={maximumBytes} THEN CASE WHEN " +
-            "c.crypto_json ~ '^[[:space:]]*[{]' AND pg_input_is_valid(c.crypto_json,'jsonb') " +
+            "c.crypto_json ~ '^[[:space:]]*[{]' AND " +
+            $"{source.PostgresInputValidator}(c.crypto_json,'jsonb') " +
             "THEN c.crypto_json::jsonb END END";
         var profileJoin = $" LEFT JOIN LATERAL (SELECT {document} AS evidence OFFSET 0) d ON true" +
             $" LEFT JOIN LATERAL JSONB_TO_RECORD(d.evidence) x({schema}) ON true";
@@ -775,7 +776,7 @@ public static class PqcInsights
             var streamed = local ? " LIMIT -1" : "";
             var selected = fields.Select(field => local && field == "crypto_profile" ? "JSON(crypto_profile)" : field);
             var (cryptoProfile, cryptoJoin) = sqlServer ? ("", "") : local ?
-                (SqliteCryptoProfile(), "") : PostgresCryptoProfile();
+                (SqliteCryptoProfile(), "") : PostgresCryptoProfile(source);
             var aggregateChains = !local && scope == "1=1";
             var lookup = !local ? CertificateLookup.Direct :
                 scope == "1=1" ? CertificateLookup.Catalog : CertificateLookup.Cached;

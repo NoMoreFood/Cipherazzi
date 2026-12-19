@@ -321,11 +321,15 @@ public sealed record DatabaseSource
         _ => $"json_extract({column},'$.{key}')"
     };
 
+    internal bool NeedsInputValidator { get; private set; }
+    internal string PostgresInputValidator => NeedsInputValidator ?
+        "cipherazzi.input_is_valid" : "pg_catalog.pg_input_is_valid";
+
     internal string SafeJson(string column) => Provider switch
     {
         DatabaseProvider.SqlServer => $"CASE WHEN ISJSON({column})=1 AND " +
             $"LEFT(TRIM(NCHAR(9)+NCHAR(10)+NCHAR(13)+N' ' FROM {column}),1)=N'{{' THEN {column} END",
-        DatabaseProvider.PostgreSql => $"CASE WHEN pg_input_is_valid({column},'jsonb') " +
+        DatabaseProvider.PostgreSql => $"CASE WHEN {PostgresInputValidator}({column},'jsonb') " +
             $"THEN CASE WHEN jsonb_typeof(({column})::jsonb)='object' THEN {column} END END",
         _ => $"CASE WHEN json_valid({column}) THEN CASE WHEN json_type({column})='object' " +
             $"THEN {column} END END"
@@ -357,7 +361,7 @@ public sealed record DatabaseSource
                 $"(({document})::json#>'{{{parent.Replace('.', ',')}}}')";
             container = $"CASE WHEN json_typeof({container})='object' THEN {container} ELSE '{{}}'::json END";
             var number = "(value::text)::bigint";
-            var value = integer ? $"CASE WHEN pg_input_is_valid(value::text,'bigint') " +
+            var value = integer ? $"CASE WHEN {PostgresInputValidator}(value::text,'bigint') " +
                 $"THEN {number} END" : "(value#>>'{}')";
             var condition = integer ? $"json_typeof(value)='number' AND {value} BETWEEN {bounds}" :
                 "json_typeof(value)='string'";
@@ -397,7 +401,9 @@ public sealed record DatabaseSource
         {
             opening = connection.OpenAsync(cancellation);
             await opening.WaitAsync(cancellation).ConfigureAwait(false);
-            if (connection is SqliteConnection sqlite)
+            if (connection is NpgsqlConnection postgres)
+                NeedsInputValidator = postgres.PostgreSqlVersion.Major < 16;
+            else if (connection is SqliteConnection sqlite)
             {
                 // Apply the same invariant text matching to Unicode process and provider names.
                 sqlite.CreateFunction<string?, string?>("cipherazzi_lower", value => value?.ToLowerInvariant(),
