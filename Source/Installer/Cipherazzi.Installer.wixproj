@@ -31,11 +31,13 @@
   <Target Name="PreparePayload" BeforeTargets="CoreCompile" Condition="'$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
       <PackageScript>$(CipherazziRoot)Build\Package.ps1</PackageScript>
+      <HelpScript>$(CipherazziRoot)Build\Help.ps1</HelpScript>
       <PackageCommand>$(PowerShellCommand) &quot;$(PackageScript)&quot; -Configuration $(Configuration)</PackageCommand>
       <PackageCommand>$(PackageCommand) -ProductVersion $(ProductVersion)</PackageCommand>
       <PackageCommand>$(PackageCommand) -SignArtifacts $(SignArtifacts)</PackageCommand>
     </PropertyGroup>
     <Exec Command="$(PackageCommand)" />
+    <Exec Command="$(PowerShellCommand) &quot;$(HelpScript)&quot; -OutputDirectory &quot;$(PayloadDirectory)&quot;" />
   </Target>
   <Target Name="SignInstaller" AfterTargets="Build" Condition="'$(SignArtifacts)' == 'true'">
     <PropertyGroup>

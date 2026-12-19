@@ -1,0 +1,92 @@
+@page {
+    size: letter;
+    margin: .74in .72in .70in;
+
+    @top-left {
+        content: "CIPHERAZZI";
+        font: bold 9pt "Segoe UI";
+        letter-spacing: 1.5pt;
+        color: #20618a;
+    }
+    @top-right {
+        content: "CRYPTOGRAPHY GUIDE";
+        font: 8.5pt "Segoe UI";
+        letter-spacing: 1pt;
+        color: #476375;
+    }
+    @bottom-left {
+        content: "Cipherazzi Viewer    /    Help";
+        font: 9pt "Segoe UI";
+        color: #476375;
+    }
+    @bottom-right {
+        content: counter(page) "   /   " counter(pages);
+        font: bold 9pt "Segoe UI";
+        color: #20618a;
+    }
+}
+
+body {
+    margin: 0;
+    font: 11pt/1.4 "Segoe UI", sans-serif;
+    color: #20394b;
+    print-color-adjust: exact;
+}
+h1, h2, h3, th, strong {
+    color: #143852;
+    font-weight: 650;
+}
+h1, h2 {
+    margin: 0 0 12pt;
+    padding-top: 10pt;
+    border-top: 3pt solid #199f95;
+    font-size: 22pt;
+    line-height: 1.15;
+}
+h1 { font-size: 26pt; }
+h2 { break-before: page; }
+h3 {
+    margin: 13pt 0 5pt;
+    font-size: 13pt;
+    break-after: avoid;
+}
+p { margin: 0 0 8pt; }
+a { color: #125f8c; text-underline-offset: 2pt; }
+code {
+    font: 95% Consolas, monospace;
+    color: #075e62;
+    overflow-wrap: anywhere;
+}
+table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 10.5pt;
+    line-height: 1.32;
+    margin: 9pt 0 11pt;
+}
+th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 4pt 8pt;
+    border-bottom: .5pt solid #cfdee5;
+}
+th {
+    color: white;
+    background: #143852;
+}
+th:first-child { width: 28%; }
+td:first-child {
+    color: #143852;
+    font-weight: 600;
+}
+tr { break-inside: avoid; }
+tbody tr:nth-child(even) { background: #eff6f9; }
+blockquote {
+    margin: 12pt 0;
+    padding: 8pt 12pt;
+    background: #e9f7f5;
+    border-left: 3pt solid #199f95;
+    break-inside: avoid;
+}
+blockquote p:last-child { margin-bottom: 0; }

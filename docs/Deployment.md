@@ -17,12 +17,15 @@ Network-interface capture requires Windows Packet Monitor streaming. Where it is
 
 Open `Cipherazzi-win-x64.msi`, choose the features you need, and finish setup with administrator approval. If you select **Collector**, its service starts automatically. With **Viewer** installed, open **Cipherazzi Viewer** from the Start menu and use **Connect** to browse to the default journal at `C:\ProgramData\Cipherazzi\capture.db`. [Get the installer from GitHub Releases](https://github.com/NoMoreFood/Cipherazzi/releases).
 
+By default, **Help** and F1 open the [Cipherazzi wiki](https://github.com/NoMoreFood/Cipherazzi/wiki). To use the guide offline, select **Offline Help (PDF)** under **Viewer**. Setup installs `Cipherazzi.Help.pdf` beside the Viewer. You can add or remove this option later by running setup and choosing **Change**.
+
 For unattended installation, run one of these commands from an elevated PowerShell window in the directory containing the MSI. The first installs both Collector and Viewer.
 
 ```powershell
 msiexec.exe /i .\Cipherazzi-win-x64.msi /qn /norestart
 msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Collector /qn /norestart
 msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Viewer /qn /norestart
+msiexec.exe /i .\Cipherazzi-win-x64.msi ADDLOCAL=Viewer,OfflineHelp /qn /norestart
 ```
 
 The default application directory is `%ProgramFiles%\Cipherazzi`. The Collector runs as LocalSystem under the service name `Cipherazzi`, writes its log to `%ProgramData%\Cipherazzi\service.log`, and registers the `Cipherazzi` source in the Windows Application log. In Windows **Services**, start or stop **Cipherazzi Network Cryptography Monitor** as needed.

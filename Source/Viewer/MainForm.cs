@@ -336,7 +336,7 @@ internal sealed partial class MainForm : Form
             (collect, "Start the collector in its own window with the options you choose. Shown only while no " +
                 "collector is running."),
             (health, "Show collector status, capture losses, inspection limits, and retention."),
-            (help, "Open Cipherazzi help on GitHub in your default browser (F1)."),
+            (help, "Open the installed PDF or the Cipherazzi wiki on GitHub (F1)."),
             (search, "Search observations in the current view (Ctrl+F). Press Escape to clear the search."),
             (protocol, "Filter observations by the observed protocol."),
             (incomplete, "Show only partial exchanges where the full negotiation was not observed."),
@@ -364,13 +364,12 @@ internal sealed partial class MainForm : Form
         details.CertificateRequested += async hash => await TrackAsync(OpenCertificateAsync(hash));
         help.Click += (_, _) =>
         {
-            // Open product help in the configured browser.
+            // Pick up changes to the optional help feature without restarting the Viewer.
             try
             {
-                Process.Start(new ProcessStartInfo("https://github.com/NoMoreFood/Cipherazzi")
-                {
-                    UseShellExecute = true
-                });
+                var pdf = Path.Combine(AppContext.BaseDirectory, "Cipherazzi.Help.pdf");
+                var target = File.Exists(pdf) ? pdf : "https://github.com/NoMoreFood/Cipherazzi/wiki";
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
             }
             catch (Exception error)
             {

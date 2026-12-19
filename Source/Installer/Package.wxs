@@ -86,13 +86,17 @@
       <ComponentRef Id="SqlClientSniLibrary" />
       <ComponentRef Id="CaptureDirectory" />
     </Feature>
-    <Feature Id="Viewer" Title="Viewer" Level="1" AllowAdvertise="no"
+    <Feature Id="Viewer" Title="Viewer" Level="1" AllowAdvertise="no" Display="expand"
              Description="Browse local or remote capture data. Includes the desktop runtime and Start menu shortcut."
              ConfigurableDirectory="INSTALLFOLDER">
       <ComponentRef Id="ViewerApplication" />
       <ComponentRef Id="ViewerDefaults" />
       <ComponentRef Id="SqliteLibrary" />
       <ComponentRef Id="SqlClientSniLibrary" />
+      <Feature Id="OfflineHelp" Title="Offline Help (PDF)" Level="1000" AllowAdvertise="no"
+               Description="Installs the cryptography guide so Viewer Help and F1 work offline.">
+        <ComponentRef Id="ViewerHelp" />
+      </Feature>
     </Feature>
 
     <Component Id="CollectorService" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
@@ -204,6 +208,9 @@
     </Component>
     <Component Id="ViewerDefaults" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
       <File Source="$(var.PayloadDirectory)/Cipherazzi.Viewer.config" />
+    </Component>
+    <Component Id="ViewerHelp" Directory="INSTALLFOLDER" Guid="*" Bitness="always64">
+      <File Source="$(var.PayloadDirectory)/Cipherazzi.Help.pdf" />
     </Component>
 
     <Property Id="OSBUILD" Secure="yes">

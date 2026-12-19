@@ -128,8 +128,8 @@ def verify(package, payload, output):
     report = {"package": str(package), "feature_combinations": [], "icons": {}}
     with opened(open_database, str(package), None) as database:
         features = {row[0] for row in rows(database, "SELECT `Feature` FROM `Feature`")}
-        assert_true(features == {"Collector", "Viewer", "Relay", "Publisher"},
-                    "The installer must expose capture, viewer, and optional output services")
+        assert_true(features == {"Collector", "Viewer", "OfflineHelp", "Relay", "Publisher"},
+                    "The installer must expose capture, viewer, offline help, and optional output services")
         components = list(rows(database, "SELECT `Feature_`, `Component_` FROM `FeatureComponents`"))
         assert_true({"EndpointSchema", "RawEndpointSchema", "LoopbackLibrary", "LoopbackDriver", "LoopbackLicense"}
                     <= {component for feature, component in components if feature == "Collector"},
@@ -213,6 +213,13 @@ def verify(package, payload, output):
         assert_true(locations.get("WinDivert.dll") == "CipherazziLoopback/WinDivert.dll" and
                     locations.get("WinDivert64.sys") == "CipherazziLoopback/WinDivert64.sys",
                     "The loopback backend is outside the collector's expected directory")
+        guide = "Cipherazzi.Help.pdf"
+        owners = [component for name, _, component in files if name.split("|")[-1] == guide]
+        assert_true(locations.get(guide) == guide and len(owners) == 1 and
+                    [feature for feature, component in components if component in owners] == ["OfflineHelp"],
+                    "Only Offline Help should install the guide beside the Viewer")
+        pdf = (payload / guide).read_bytes()
+        assert_true(pdf.startswith(b"%PDF-") and pdf.rstrip().endswith(b"%%EOF"), "Incomplete help PDF")
         for library in ("e_sqlite3.dll", "Microsoft.Data.SqlClient.SNI.dll"):
             owners = [component for name, _, component in files if name.split("|")[-1] == library]
             assert_true(locations.get(library) == library and len(owners) == 1 and
@@ -231,11 +238,16 @@ def verify(package, payload, output):
 
     previous_ui = set_internal_ui(2, None)
     try:
-        choices = [set(combination) for count in range(1, 5)
+        choices = [set(combination) for count in range(len(features) + 1)
                    for combination in itertools.combinations(sorted(features), count)]
-        for chosen in choices:
+        for selection in choices:
             with opened(open_package, str(package), 1) as session:
-                check(set_property(session, "ADDLOCAL", ",".join(sorted(chosen))), "Select installer features")
+                # The optional guide requires its parent Viewer. Without ADDLOCAL, only Collector and Viewer install.
+                chosen = selection.copy() or {"Collector", "Viewer"}
+                if "OfflineHelp" in selection:
+                    chosen.add("Viewer")
+                if selection:
+                    check(set_property(session, "ADDLOCAL", ",".join(sorted(selection))), "Select installer features")
                 check(set_property(session, "INSTALLFOLDER", str(output / "cost") + "\\"), "Set target directory")
                 for action in ["FindRelatedProducts", "AppSearch", "LaunchConditions", "CostInitialize",
                                "FileCost", "CostFinalize"]:
@@ -247,7 +259,7 @@ def verify(package, payload, output):
                           "Read feature state")
                     states[feature] = "install" if requested.value == 3 else "excluded"
                     assert_true(requested.value == 3 if feature in chosen else requested.value in {-1, 0, 2},
-                                f"Wrong action for {feature} when selecting {sorted(chosen)}: {requested.value}")
+                                f"Wrong action for {feature} when selecting {sorted(selection)}: {requested.value}")
                 selected_components = {component for feature, component in components if feature in chosen}
                 for action, component in [("PrepareJournalDirectory", "CaptureDirectory"),
                                           ("SetResetJournalFolder", "CollectorService"),

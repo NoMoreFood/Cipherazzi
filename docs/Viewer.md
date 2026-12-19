@@ -10,7 +10,9 @@ For TLS connections, the source is the client and the destination is the server.
 
 Use **Filters…** to set a UTC date range, add field conditions, or save a search. Connections and endpoint telemetry have separate filter scopes. Press Ctrl+F to focus **Search** and Escape in that field to clear the query while keeping other filters.
 
-The newest observations appear first, with 250 rows per page by default. Use **Older** and **Newer** to move between pages. **Live** follows new observations and pauses on older connection pages. Use **Refresh** (F5) for a manual update. **Help** (F1) opens the documentation. [Cipherazzi on GitHub](https://github.com/NoMoreFood/Cipherazzi).
+The newest observations appear first, with 250 rows per page by default. Use **Older** and **Newer** to move between pages. **Live** follows new observations and pauses on older connection pages. Use **Refresh** (F5) for a manual update.
+
+Choose **Help** or press F1 to look up cryptographic settings, status messages, and abbreviations in the [Cipherazzi wiki](https://github.com/NoMoreFood/Cipherazzi/wiki). If you installed [Offline Help (PDF)](Deployment.md#msi), the Viewer opens the local guide in your default PDF reader.
 
 ## Start or replay a capture
 

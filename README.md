@@ -20,6 +20,7 @@ Ordinary capture stores connection metadata and public certificates. You can ena
 ## Common tasks
 
 - [Investigate connections, view certificates, and export results](docs/Viewer.md)
+- [Look up cryptographic settings, status messages, and abbreviations](https://github.com/NoMoreFood/Cipherazzi/wiki)
 - [Compare post-quantum readiness before and after a change](docs/Viewer.md#post-quantum-readiness-and-baselines)
 - [Check traffic against a policy](docs/Viewer.md#policies-and-findings)
 - [Deploy continuous capture and share results across computers](docs/Deployment.md)
