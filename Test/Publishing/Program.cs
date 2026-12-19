@@ -338,6 +338,26 @@ try
 
     // Policy delivery uses the actual publisher, parser journal, and receiver across updates and restarts.
     var policyFile = Path.Combine(output, "background-policies.config");
+    var identityIndex = Array.IndexOf(args, "--identity");
+    if (identityIndex >= 0)
+    {
+        var identityRule = new CryptoPolicy
+        {
+            Name = "Key changes", Protocol = PolicyProtocol.Identity, ExpiryWarningDays = 0
+        };
+        new XDocument(new XElement("cipherazzi", new XElement("policies", identityRule.ToXml()))).Save(policyFile);
+        var before = plain.Messages.Count;
+        var sent = await Run(publisher, "--source", args[identityIndex + 1], "--syslog", tcp,
+            "--allow-plaintext-syslog", "--events", "policies", "--policies", policyFile,
+            "--policy-results", "violations", "--once");
+        await plain.Until(() => plain.Messages.Count >= before + 2);
+        var alerts = plain.Messages.Skip(before).Select(Receiver.Envelope)
+            .Select(value => value.GetProperty("payload")).ToArray();
+        Check(sent.Exit == 0 && alerts.Length == 2 &&
+            alerts.Select(value => value.GetProperty("protocol").GetString()).ToHashSet().SetEquals(["TLS", "SSH"]) &&
+            alerts.All(value => value.GetProperty("issues").ToString().Contains("Server public key changed")),
+            "Only changed SSH and TLS keys trigger server identity violation events");
+    }
     var policies = new[]
     {
         new CryptoPolicy { Name = "Migration" },

@@ -14,6 +14,8 @@ public sealed record CertificateEvidence(string Role, string KeyOid, string Sign
 [Flags]
 internal enum ApplicationEvidence { Tds = 1, Rdp = 2, Ntlm = 4, Kerberos = 8, Cleartext = 16 }
 
+internal sealed record ServerIdentity(string Status, string Key, bool IssuerChanged, long ExpiresUs);
+
 public sealed record FlowEvidence
 {
     public long Id { get; init; }
@@ -56,6 +58,7 @@ public sealed record FlowEvidence
     public HashSet<int> ClientSignatureIds { get; } = [];
     public List<CertificateEvidence> Certificates { get; } = [];
     public List<string> MissingEvidence { get; } = [];
+    internal ServerIdentity? ServerIdentity { get; private set; }
     internal ApplicationEvidence Application { get; set; }
     internal List<(ApplicationEvidence Kind, PolicyIssue Issue)> ApplicationIssues { get; } = [];
     internal JsonElement ProtocolEvidence { get; private set; }
@@ -88,7 +91,13 @@ public sealed record FlowEvidence
         if (Protocol is not ("TLS" or "DTLS"))
             ProtocolEvidence = crypto.Clone();
         if (!compact)
+        {
             ObservationDetails.AssessApplication(this, crypto, json);
+            if (crypto.TryGetProperty("server_identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
+                ServerIdentity = new(Text(identity, "key_status"), Text(identity, "key_sha256"),
+                    Text(identity, "issuer_changed") == "True", long.TryParse(Text(identity, "expires_us"),
+                        out var expires) ? expires : 0);
+        }
         EvidenceSource = Text(crypto, "evidence_source") is { Length: > 0 } evidenceSource ? evidenceSource : "Packet";
         Exchange = keyExchange;
         if (!compact && KeyBits < 0)
@@ -630,7 +639,8 @@ public static class PqcInsights
         var compiled = policies.Where(policy => policy.Enabled).Select(policy => new CompiledPolicy(policy)).ToArray();
         var readTls = includeReadiness || compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Tls);
         // Application evidence can precede an upgrade on a TLS row. Read each such row only once.
-        var application = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application);
+        var application = compiled.Any(policy => policy.Policy.Protocol is
+            PolicyProtocol.Application or PolicyProtocol.Identity);
         var summaries = compiled.Select(policy => new PolicySummary { Name = policy.Policy.Name }).ToList();
         var assets = new Dictionary<string, ReadinessRow>(StringComparer.OrdinalIgnoreCase);
         var evidenceCache = new Dictionary<EvidenceKey, FlowEvidence>();

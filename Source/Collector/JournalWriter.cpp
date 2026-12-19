@@ -230,6 +230,11 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             WHERE source_pid IS NOT NULL;
         CREATE INDEX IF NOT EXISTS connections_owner_destination ON connections(run_id,destination_pid,last_us,id)
             WHERE destination_pid IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS connections_leaf_history ON connections(
+            coalesce(nullif(sni,''),destination_address) COLLATE NOCASE,destination_port,transport,first_us,id)
+            WHERE certificate_sha256<>'';
+        CREATE INDEX IF NOT EXISTS connections_ssh_history ON connections(
+            destination_address,destination_port,first_us,id) WHERE tls_name='SSH 2.0';
         CREATE TABLE IF NOT EXISTS certificates (
             sha256 TEXT PRIMARY KEY, metadata_json TEXT NOT NULL, der BLOB NOT NULL,
             change_revision INTEGER NOT NULL
@@ -329,6 +334,30 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             observations=?,storage_lost=?,process_events_lost=?,active_flows=?,buffered_bytes=?,telemetry_lost=?,
             change_revision=(SELECT revision FROM metadata) WHERE id=?
     )SQL");
+    // Compare with the latest earlier presentation in retained history, excluding updates of this flow.
+    priorCertificate_ = Sqlite::prepare(database, R"SQL(
+        SELECT certificate_sha256 FROM connections
+        WHERE certificate_sha256<>'' AND coalesce(nullif(sni,''),destination_address)=?1 COLLATE NOCASE
+            AND destination_port=?2 AND transport=?6 AND (first_us,id)<(?3,coalesce(
+                (SELECT id FROM connections WHERE run_id=?4 AND flow_id=?5),9223372036854775807))
+        ORDER BY first_us DESC,id DESC LIMIT 1
+    )SQL");
+    priorHostKey_ = Sqlite::prepare(database, R"SQL(
+        SELECT json_extract(crypto_json,'$.ssh_host_key_sha256') AS fingerprint FROM connections
+        WHERE tls_name='SSH 2.0' AND destination_address=?1 AND destination_port=?2
+            AND (first_us,id)<(?3,coalesce(
+                (SELECT id FROM connections WHERE run_id=?4 AND flow_id=?5),9223372036854775807))
+            AND CASE WHEN json_valid(crypto_json) THEN
+                json_extract(crypto_json,'$.ssh_roles_known')=1 AND length(fingerprint)=64 END
+        ORDER BY first_us DESC,id DESC LIMIT 1
+    )SQL");
+    certificateIdentity_ = Sqlite::prepare(database, R"SQL(
+        SELECT json_extract(c.metadata_json,'$.spki_sha256'),json_extract(c.metadata_json,'$.not_after_us'),
+            json_extract(p.metadata_json,'$.spki_sha256'),
+            nullif(json_extract(c.metadata_json,'$.issuer'),'')<>nullif(json_extract(p.metadata_json,'$.issuer'),'')
+        FROM certificates c LEFT JOIN certificates p ON p.sha256=?2 AND json_valid(p.metadata_json)
+        WHERE c.sha256=?1 AND json_valid(c.metadata_json)
+    )SQL");
     certificates_ = Sqlite::prepare(database,
         "INSERT OR IGNORE INTO certificates VALUES(?,?,?,(SELECT revision FROM metadata))");
     certificateLinks_ = Sqlite::prepare(database, R"SQL(
@@ -417,6 +446,56 @@ CryptoSummary JournalWriter::summarize(const Observation& observation)
     });
 }
 
+void JournalWriter::recordIdentity(const Observation& o, const std::string& destination, CryptoSummary& crypto)
+{
+    Json identity = Json::object();
+    std::string key, previous;
+    bool first{};
+    if (!crypto.certificate.empty())
+    {
+        const auto& service = o.sni.empty() ? destination : o.sni;
+        const auto leaf = Sqlite::readText(priorCertificate_, service, o.destination.port, o.firstUs, runId_,
+            o.flowId, crypto.indexed.transport);
+        first = !leaf;
+        auto* query = Sqlite::bind(certificateIdentity_, crypto.certificate, leaf);
+        const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_reset)> reset(query, sqlite3_reset);
+        if (!Sqlite::next(query))
+            return;
+
+        // Compare public keys independently of certificate reissuance or a change of issuer.
+        if (const auto* current = Sqlite::text(query, 0))
+            key = current;
+        if (sqlite3_column_type(query, 1) == SQLITE_INTEGER)
+            identity["expires_us"] = sqlite3_column_int64(query, 1);
+        if (const auto* prior = Sqlite::text(query, 2))
+            previous = prior;
+        if (sqlite3_column_int(query, 3))
+            identity["issuer_changed"] = true;
+        if (leaf && *leaf != crypto.certificate)
+            identity["previous_certificate_sha256"] = *leaf;
+    }
+    else if (o.protocol == Observation::Protocol::Ssh && o.ssh->rolesKnown && !o.ssh->hostKeySha256.empty())
+    {
+        key = o.ssh->hostKeySha256;
+        previous = Sqlite::readText(priorHostKey_, destination, o.destination.port, o.firstUs,
+            runId_, o.flowId).value_or("");
+        first = previous.empty();
+    }
+    else
+        return;
+
+    identity["key_status"] = key.empty() || (!first && previous.empty()) ? "Unavailable" :
+        first ? "First seen" : previous == key ? "Unchanged" : "Changed";
+    if (!key.empty())
+        identity["key_sha256"] = key;
+    if (!previous.empty() && previous != key)
+        identity["previous_key_sha256"] = previous;
+
+    // Keep the original serialized evidence intact and attach the comparison to this observation.
+    crypto.json.pop_back();
+    crypto.json += ",\"server_identity\":" + identity.dump(true) + "}";
+}
+
 void JournalWriter::write(const Observation& o)
 {
     if (o.lifecycleOnly)
@@ -433,7 +512,7 @@ void JournalWriter::write(const Observation& o)
             maximum : o.ownershipUntilUs - o.lastUs;
         maximumOwnershipDelayUs_ = std::max(maximumOwnershipDelayUs_, delay);
     }
-    const auto crypto = summarize(o);
+    auto crypto = summarize(o);
     const bool tls = o.protocol == Observation::Protocol::Tls;
     const auto protocol = tls ? versionName(o.dtlsVersion ? o.dtlsVersion : o.version) : protocolName(o.protocol);
     const auto cipher = o.protocol == Observation::Protocol::Ssh ?
@@ -442,6 +521,8 @@ void JournalWriter::write(const Observation& o)
     // The observation, its summary, and these locals outlive the step, so their text is bound without copies.
     using Text = Sqlite::Unchanged;
     const auto source = o.source.text(), destination = o.destination.text(), alert = alertName(o.crypto.alertCode);
+    if (!crypto.certificate.empty() || o.protocol == Observation::Protocol::Ssh)
+        recordIdentity(o, destination, crypto);
     auto* statement = Sqlite::bind(insert_);
     int index = Sqlite::bindAt(statement, 1, Text{runId_}, o.flowId, o.firstUs, o.lastUs, Text{source},
         o.source.port, Text{destination}, o.destination.port, o.source.family,

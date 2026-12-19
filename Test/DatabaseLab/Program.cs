@@ -33,6 +33,42 @@ if (args.FirstOrDefault() == "--verify-offline")
     if (Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Diagnostics.Contains("lab.example"))
         throw new Exception("Retired destination remains registered.");
 
+    // Evaluate both key types on the collector's replay, including configured first use and approved rotations.
+    var identity = Path.Combine(outputDir, "identity", "identity.db");
+    if (File.Exists(identity))
+    {
+        var changes = new CryptoPolicy
+        {
+            Name = "Changes", Protocol = PolicyProtocol.Identity, ExpiryWarningDays = 0, FlagIssuerChanges = false
+        };
+        var first = changes.Clone();
+        first.Name = "First";
+        first.FlagKeyChanges = false;
+        first.FlagFirstKey = true;
+        var issuer = changes.Clone();
+        issuer.Name = "Issuer";
+        issuer.FlagKeyChanges = false;
+        issuer.FlagIssuerChanges = true;
+        var expiry = changes.Clone();
+        expiry.Name = "Expiration";
+        expiry.FlagKeyChanges = false;
+        expiry.ExpiryWarningDays = 36500;
+        var expected = changes.Clone();
+        expected.Name = "Rotation";
+        using var db = new SqliteConnection($"Data Source={identity};Mode=ReadOnly");
+        db.Open();
+        using var keys = db.CreateCommand();
+        keys.CommandText = "SELECT group_concat(DISTINCT json_extract(crypto_json,'$.server_identity.key_sha256')) " +
+            "FROM connections";
+        expected.ExpectedServerKeys = (string)keys.ExecuteScalar()!;
+        var report = PqcInsights.Read(DatabaseSource.Sqlite(identity), new("", "", false, PageCursor.Newest),
+            0, long.MaxValue, "Client application", [changes, first, issuer, expiry, expected], default);
+        if (report.Total != 4 || report.PolicyObservations != 8 ||
+            !report.Policies.Select(rule => rule.Violations).SequenceEqual([2L, 4L, 1L, 4L, 0L]) ||
+            report.Policies[^1].Pass != 8)
+            throw new InvalidDataException("Unexpected TLS or SSH server identity results.");
+    }
+
     // The native importer supplies a standalone endpoint report without inventing TLS readiness observations.
     var vpn = Path.Combine(outputDir, "vpn.db");
     if (File.Exists(vpn))

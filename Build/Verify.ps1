@@ -38,6 +38,8 @@ Check $python @((Join-Path $cipherRoot 'Test/Integration/MigrationFixture.py'), 
     '--certificate-source', $negotiation, '--count', '1000')
 Check $python @((Join-Path $cipherRoot 'Test/Integration/Applications.py'),
     (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'applications'))
+Check $python @((Join-Path $cipherRoot 'Test/Integration/ServerIdentity.py'),
+    (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'identity'))
 Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpMonitoring.py'),
     '--collector', (Join-Path $native 'Cipherazzi.Collector.exe'), '--output', (Join-Path $output 'http'))
 $httpSpy = Join-Path $output 'httpspy'
@@ -51,7 +53,8 @@ $database = Join-Path $managed "DatabaseLab/$configurationFolder/DatabaseLab.exe
 Check $database @('--verify-offline', $endpoint, $migration, $output)
 Check (Join-Path $managed "Publishing/$configurationFolder/Publishing.exe") @(
     (Join-Path $managed "Cipherazzi.Publisher/$configurationFolder/Cipherazzi.Publisher.exe"),
-    (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'publishing'))
+    (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'publishing'),
+    '--identity', (Join-Path $output 'identity/identity.db'))
 
 # Exercise live refresh, protocol rendering, and scaled layouts without touching user settings or live capture.
 if ($UiTests)

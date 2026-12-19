@@ -9,7 +9,7 @@ namespace Cipherazzi.Data;
 public enum PolicyEndpoint { Either, Client, Server }
 public enum PolicyCertificateRole { Server, Client, Both }
 [TypeConverter(typeof(PolicyProtocolConverter))]
-public enum PolicyProtocol { Tls, Ssh, Smb, WireGuard, IkeV2, OpenVpn, Ldap, Application }
+public enum PolicyProtocol { Tls, Ssh, Smb, WireGuard, IkeV2, OpenVpn, Ldap, Application, Identity }
 
 public sealed class CryptoPolicy : ICustomTypeDescriptor
 {
@@ -107,6 +107,22 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Evidence"), DisplayName("Verify Peer"),
         Description("Require the reporting endpoint to state that peer verification succeeded.")]
     public bool RequirePeerVerification { get; set; }
+    [Category("Server Identity"), DisplayName("Flag First Use"),
+        Description("Flag the first visible TLS or SSH key for a service in retained collector history.")]
+    public bool FlagFirstKey { get; set; }
+    [Category("Server Identity"), DisplayName("Flag Key Changes"),
+        Description("Compare TLS public keys and SSH host keys with the previous presentation on this service.")]
+    public bool FlagKeyChanges { get; set; } = true;
+    [Category("Server Identity"), DisplayName("Expected Keys"),
+        Description("Comma-separated SHA-256 hashes of TLS SPKIs or SSH host keys. Expected rotations are allowed.")]
+    public string ExpectedServerKeys { get; set; } = "";
+    [Category("Server Identity"), DisplayName("Flag Issuer Changes"),
+        Description("Flag a change of the TLS leaf certificate issuer name, including same-key renewals.")]
+    public bool FlagIssuerChanges { get; set; } = true;
+    [Category("Server Identity"), DisplayName("Expiration Warning (Days)"),
+        Description("Flag leaf certificates expiring within this many days of observation. Zero disables the check.")]
+    public int ExpiryWarningDays { get; set; } = 30;
+
     [Category("Application"), DisplayName("Full TDS Encryption"),
         Description("Require SQL Server PRELOGIN to select encryption for the entire session.")]
     public bool RequireFullTdsEncryption { get; set; } = true;
@@ -200,6 +216,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             {
                 PolicyProtocol.Tls => property.Category is "Key Establishment" or "Protocol" or "Authentication" or
                     "Certificates" or "Evidence",
+                PolicyProtocol.Identity => property.Category == "Server Identity",
                 PolicyProtocol.Application => property.Category == "Application",
                 PolicyProtocol.Ssh => property.Category == "SSH",
                 PolicyProtocol.Smb => property.Category == "SMB",
@@ -235,9 +252,11 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             _ = Oids(value);
         foreach (var value in NamedAlgorithmLists())
             _ = Names(value);
-        if (Names(AllowedSshHostKeyFingerprints).Any(value =>
+        if (ExpiryWarningDays is < 0 or > 36500)
+            throw new InvalidDataException("Choose an expiration warning between 0 and 36500 days.");
+        if (Names(AllowedSshHostKeyFingerprints).Concat(Names(ExpectedServerKeys)).Any(value =>
             value.Length != Sha256HexLength || value.Any(c => !Uri.IsHexDigit(c))))
-            throw new InvalidDataException("SSH fingerprints must be hexadecimal SHA-256 values.");
+            throw new InvalidDataException("Server key fingerprints must be hexadecimal SHA-256 values.");
     }
 
     internal static int AlgorithmId(string text)
@@ -311,6 +330,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             PolicyProtocol.WireGuard => flow.Protocol == "WireGuard",
             PolicyProtocol.IkeV2 => flow.Protocol == "IKEv2",
             PolicyProtocol.Ldap => flow.Protocol == "LDAP",
+            PolicyProtocol.Identity => flow.ServerIdentity != null,
             PolicyProtocol.Application => (flow.Application & ApplicationRules) != 0,
             _ => flow.Protocol == "OpenVPN"
         };
@@ -353,7 +373,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
 public sealed class PolicyProtocolConverter : EnumConverter
 {
     private static readonly string[] Names = ["TLS / DTLS", "SSH", "SMB", "WireGuard", "IKEv2", "OpenVPN", "LDAP",
-        "Application Security"];
+        "Application Security", "Server Identity"];
     public PolicyProtocolConverter() : base(typeof(PolicyProtocol)) { }
     public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) =>
         value is string name && Array.IndexOf(Names, name) is >= 0 and var index ?
@@ -400,7 +420,7 @@ internal sealed class CompiledPolicy
     public CryptoPolicy Policy { get; }
     private readonly HashSet<int> groups, serverSignatures, clientSignatures;
     private readonly HashSet<int> allowedCiphers, prohibitedCiphers;
-    private readonly HashSet<string> certificateKeys, certificateSignatures;
+    private readonly HashSet<string> certificateKeys, certificateSignatures, expectedKeys;
     private readonly Dictionary<string, HashSet<string>> protocolNames;
     private readonly Dictionary<string, HashSet<int>> protocolIds;
 
@@ -413,6 +433,7 @@ internal sealed class CompiledPolicy
         groups = CryptoPolicy.Ids(Policy.AllowedGroups);
         serverSignatures = CryptoPolicy.Ids(Policy.AllowedServerSignatures);
         clientSignatures = CryptoPolicy.Ids(Policy.AllowedClientSignatures);
+        expectedKeys = CryptoPolicy.Names(Policy.ExpectedServerKeys);
         certificateKeys = CryptoPolicy.Oids(Policy.AllowedCertificateKeys);
         certificateSignatures = CryptoPolicy.Oids(Policy.AllowedCertificateSignatures);
         protocolNames = Policy.NamedAlgorithmLists().Append(Policy.AllowedSshHostKeyFingerprints).Distinct()
@@ -426,6 +447,30 @@ internal sealed class CompiledPolicy
         var issues = new List<PolicyIssue>();
         if (flow.EvidenceError.Length > 0)
             issues.Add(new(PolicyResult.Insufficient, flow.EvidenceError));
+        if (Policy.Protocol == PolicyProtocol.Identity && flow.ServerIdentity is { } identity)
+        {
+            // Approved keys support planned rotations and load-balanced services.
+            if (expectedKeys.Count > 0)
+                Require(issues, identity.Key.Length > 0, expectedKeys.Contains(identity.Key),
+                    "Server key unavailable", "Server key outside the expected set");
+            else if (identity.Status == "First seen" && Policy.FlagFirstKey)
+                issues.Add(new(PolicyResult.Violation, "First server key observed in retained history"));
+            else if (identity.Status == "Changed" && Policy.FlagKeyChanges)
+                issues.Add(new(PolicyResult.Violation, "Server public key changed"));
+            else if (identity.Status == "Unavailable" && (Policy.FlagFirstKey || Policy.FlagKeyChanges))
+                issues.Add(new(PolicyResult.Insufficient, "Server key comparison unavailable"));
+            if (identity.IssuerChanged && Policy.FlagIssuerChanges)
+                issues.Add(new(PolicyResult.Violation, "Server certificate issuer changed"));
+            if (Policy.ExpiryWarningDays > 0 && flow.Protocol is "TLS" or "DTLS")
+            {
+                var remaining = (decimal)identity.ExpiresUs - flow.FirstUs;
+                Require(issues, identity.ExpiresUs != 0 && flow.FirstUs > 0,
+                    remaining > Policy.ExpiryWarningDays * 86400L * DatabaseSource.MicrosecondsPerSecond,
+                    "Certificate expiration unavailable", remaining <= 0 ? "Server certificate expired" :
+                        $"Server certificate expires within {Policy.ExpiryWarningDays} days");
+            }
+            return Result(issues);
+        }
         if (Policy.Protocol == PolicyProtocol.Application)
         {
             foreach (var finding in flow.ApplicationIssues)

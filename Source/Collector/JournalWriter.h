@@ -46,12 +46,14 @@ private:
     CryptoSummary summarize(const Observation& observation);
     void begin(const std::stop_token& draining);
     void write(const Observation& observation);
+    void recordIdentity(const Observation& observation, const std::string& destination, CryptoSummary& crypto);
     void writeOwners(const Observation& observation);
     void heartbeat(std::string_view status, bool stopped);
     Sqlite::Database database_;
     std::filesystem::path journalDirectory_;
     bool checkWalSpace_{};
     Sqlite::Statement insert_, session_, owners_, certificates_, certificateLinks_, lifecycle_;
+    Sqlite::Statement priorCertificate_, priorHostKey_, certificateIdentity_;
     Sqlite::Statement ownerQueries_[5], clearOwners_;
     static constexpr size_t OwnerBatchLimit = 256;
     static constexpr size_t OwnerQueryVisitLimit = 256;

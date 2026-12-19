@@ -460,6 +460,17 @@ public static class ObservationDetails
                     "Visible server selection; authentication and media use are not established."));
         }
 
+        // Compare visible public identities within the retained journal, independently of trust verification.
+        if (crypto.TryGetProperty("server_identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
+            foreach (var field in identity.EnumerateObject())
+            {
+                var expires = field.Name == "expires_us" && field.Value.ValueKind == JsonValueKind.Number;
+                properties.Add(new("Server Identity", expires ? "Certificate Expires" : Insights.Label(field.Name),
+                    expires && field.Value.TryGetInt64(out var time) ? CertificateInventory.At(time) :
+                        field.Value.ToString(),
+                    "Previous presentation by service name or address, transport and port in retained capture history."));
+            }
+
         // Display both initial SSH preference lists and directional selections with their role evidence.
         if (crypto.TryGetProperty("ssh_peers", out var peers) && peers.ValueKind == JsonValueKind.Array)
         {
