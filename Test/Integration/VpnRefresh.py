@@ -31,6 +31,14 @@ def main():
         listing = subprocess.check_output([args.collector, "--list-sources"])
         return set(re.findall(rb"^(\d+)\twireguard\.sys\t", listing, re.I | re.M))
 
+    context = ssl.create_default_context()
+    expected = set()
+
+    def handshake(address):
+        with socket.create_connection((str(address), args.port), timeout=4) as client:
+            with context.wrap_socket(client, server_hostname=str(address)) as channel:
+                expected.add((str(address), channel.getsockname()[1]))
+
     initial = adapters()
     if not initial:
         raise RuntimeError("Packet Monitor did not enumerate a WireGuard adapter")
@@ -54,16 +62,18 @@ def main():
                             "Restart-Service -InputObject $s"],
                            env={**os.environ, "CIPHERAZZI_TEST_SERVICE": "WireGuardTunnel$" + args.tunnel},
                            check=True, timeout=15)
-            time.sleep(11)
+
+            # A capture gap during refresh can lose entire handshakes without incrementing any loss counter.
+            until = time.monotonic() + 11
+            while time.monotonic() < until and capture.poll() is None:
+                handshake(args.outside)
+                time.sleep(0.04)
             if capture.poll() is not None or not adapters() - initial:
                 raise RuntimeError("Adapter refresh failed: " + log.read_text(errors="replace"))
 
             # Only the new adapter can observe the inner TLS handshake.
-            context = ssl.create_default_context()
-            for address in (args.inside, args.outside):
-                with socket.create_connection((str(address), args.port), timeout=4) as client:
-                    with context.wrap_socket(client, server_hostname=str(address)):
-                        pass
+            handshake(args.inside)
+            handshake(args.outside)
             if capture.wait(timeout=35):
                 raise RuntimeError(log.read_text(errors="replace"))
         finally:
@@ -71,13 +81,13 @@ def main():
                 capture.terminate()
 
     with sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True) as journal:
-        peers = {row[0] for row in journal.execute(
-            "SELECT destination_address FROM connections WHERE destination_port=? AND state='hellos_observed'",
-            (args.port,))}
-        assert {str(args.inside), str(args.outside)} <= peers, peers
+        observed = set(journal.execute(
+            "SELECT destination_address,source_port FROM connections WHERE destination_port=? "
+            "AND state='hellos_observed'", (args.port,)))
+        assert expected <= observed, sorted(expected - observed)
         assert journal.execute("SELECT capture_lost,queue_lost,storage_lost FROM capture_sessions").fetchall() == [
             (0, 0, 0)]
-    print("TLS observed inside and outside the replacement WireGuard tunnel.")
+    print(f"Observed all {len(expected)} TLS handshakes inside and outside the replacement WireGuard tunnel.")
 
 
 if __name__ == "__main__":
