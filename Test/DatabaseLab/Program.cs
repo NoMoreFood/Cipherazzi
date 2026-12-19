@@ -331,12 +331,25 @@ foreach (var target in targets)
         copy.Open();
         using var a = original.CreateCommand();
         using var b = copy.CreateCommand();
-        a.CommandText = "SELECT der FROM certificates";
-        b.CommandText = "SELECT der FROM cipherazzi.certificates";
-        Require(((byte[])a.ExecuteScalar()!).SequenceEqual((byte[])b.ExecuteScalar()!),
-            "Replication changed the original DER certificate bytes.");
-        b.CommandText = "SELECT count(*) FROM cipherazzi.connection_certificates";
-        Require(Convert.ToInt64(b.ExecuteScalar()) == 1, "Certificate links were not replicated.");
+
+        // Match every certificate by fingerprint independently of each provider's storage order.
+        a.CommandText = "SELECT sha256,der FROM certificates ORDER BY sha256";
+        b.CommandText = "SELECT sha256,der FROM cipherazzi.certificates ORDER BY sha256";
+        using (var expected = a.ExecuteReader())
+        using (var actual = b.ExecuteReader())
+        {
+            Require(expected.HasRows, "The certificate fixture is empty.");
+            while (expected.Read())
+                Require(actual.Read() && expected.GetString(0) == actual.GetString(0) &&
+                    ((byte[])expected[1]).AsSpan().SequenceEqual((byte[])actual[1]),
+                    "A replicated certificate is missing or its DER bytes changed.");
+            Require(!actual.Read(), "Unexpected certificates were replicated.");
+        }
+        a.CommandText = "SELECT sha256 FROM connection_certificates";
+        b.CommandText = "SELECT sha256 FROM cipherazzi.connection_certificates";
+        using (var links = b.ExecuteReader())
+            Require(links.Read() && links.GetString(0) == (string?)a.ExecuteScalar() && !links.Read(),
+                "Replication changed the certificate link.");
         Require(Insights.ReadEvents(target, new Query("telemetry", "", false, PageCursor.Newest), long.MaxValue,
             "\uffff", 0, deadline.Token).Rows.Count == 1,
             "Endpoint telemetry was not replicated.");
