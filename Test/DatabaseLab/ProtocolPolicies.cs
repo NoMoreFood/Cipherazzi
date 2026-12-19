@@ -269,4 +269,76 @@ internal static class ProtocolPolicies
             new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine($"Protocol policies: {checks.Count} checks passed.");
     }
+    // Use a lab journal with successful peer reports and independent handshakes for each VPN protocol.
+    public static async Task VerifyVpnAsync(string[] args)
+    {
+        var output = Path.GetFullPath(args[1]);
+        Directory.CreateDirectory(output);
+        var path = Path.Combine(output, "vpn.db");
+        LabDatabase.CopySqlite(args[0], path).Dispose();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var results = new List<object>();
+        var policies = new[]
+        {
+            new CryptoPolicy { Name = "WireGuard", Protocol = PolicyProtocol.WireGuard },
+            new CryptoPolicy { Name = "IKEv2", Protocol = PolicyProtocol.IkeV2 },
+            new CryptoPolicy { Name = "OpenVPN", Protocol = PolicyProtocol.OpenVpn }
+        };
+        foreach (var policy in policies)
+        {
+            policy.RequireVpnAuthentication = true;
+            policy.MinimumVpnKeyBits = 128;
+        }
+
+        // Every packet remains unverified, including when the same peer has an authenticated endpoint report.
+        string[] Verify(DatabaseSource source)
+        {
+            var evidence = new List<string>();
+            foreach (var policy in policies)
+            {
+                var query = new Query("", policy.Name, false, PageCursor.Newest);
+                var packets = Database.Read(source, query, deadline.Token);
+                var reports = Insights.ReadEvents(source, query, long.MaxValue, "\uffff", 0, deadline.Token);
+                LabDatabase.Require(!packets.HasMore && packets.Rows.Count > 0 && !reports.HasMore &&
+                    reports.Rows.Count > 0 && reports.Rows.All(row => row.Kind == "VPN endpoint"),
+                    $"Supply one page of {policy.Name} handshakes and endpoint reports.");
+                var snapshot = PqcInsights.Read(source, query, 0, long.MaxValue, "Client application",
+                    policies, deadline.Token);
+                var summary = snapshot.Policies.Single(item => item.Name == policy.Name);
+                LabDatabase.Require(snapshot.Total == 0 && snapshot.PolicyObservations == summary.Applicable &&
+                    summary.Pass == reports.Rows.Count && summary.Insufficient == packets.Rows.Count &&
+                    summary.Violations == 0 && summary.Examples.All(item => item.EndpointEventId.Length == 0),
+                    $"{source.Provider} lost the distinction between {policy.Name} packets and peer assertions.");
+                evidence.AddRange(packets.Rows.Select(row =>
+                    $"{policy.Name}|{row.Value("Transport")}|{row.Value("State")}"));
+                evidence.AddRange(reports.Rows.Select(row => $"{policy.Name}|{row.Id}|{row.Cipher}"));
+                results.Add(new { provider = source.Provider.ToString(), protocol = policy.Name,
+                    summary.Applicable, summary.Pass, summary.Insufficient });
+            }
+            return evidence.Order(StringComparer.Ordinal).ToArray();
+        }
+
+        // Compare the same journal through each live provider, including the identities of unassociated reports.
+        var expected = Verify(DatabaseSource.Sqlite(path));
+        foreach (var (provider, variable) in new[] { ("sqlserver", "CIPHERAZZI_SQLSERVER"),
+            ("postgresql", "CIPHERAZZI_POSTGRESQL") })
+        {
+            var target = LabDatabase.CreateServerDatabase(DatabaseSource.FromEnvironment(provider, variable),
+                "CipherazziVpn_" + Guid.NewGuid().ToString("N")[..10]);
+            try
+            {
+                await Replication.InitializeAsync(target, deadline.Token);
+                while ((await Replication.SyncAsync(path, target, deadline.Token)).More) { }
+                LabDatabase.Require(Verify(target).SequenceEqual(expected),
+                    $"{provider} changed the captured VPN evidence.");
+            }
+            finally
+            {
+                LabDatabase.DropServerDatabase(target);
+            }
+        }
+        File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(results,
+            new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine("VPN packet and endpoint policies passed for SQLite, SQL Server, and PostgreSQL.");
+    }
 }

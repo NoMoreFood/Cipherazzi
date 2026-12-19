@@ -142,6 +142,11 @@ if (args.FirstOrDefault() == "--protocol-policies")
     ProtocolPolicies.Run(args[1..]);
     return;
 }
+if (args.FirstOrDefault() == "--vpn-evidence")
+{
+    await ProtocolPolicies.VerifyVpnAsync(args[1..]);
+    return;
+}
 if (args.FirstOrDefault() == "--endpoint-evidence")
 {
     await EndpointFeatures.RunAsync(args[1..]);
