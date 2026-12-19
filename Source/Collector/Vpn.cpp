@@ -35,6 +35,10 @@ std::string protocolName(Observation::Protocol protocol)
     case Observation::Protocol::Ftp: return "FTP";
     case Observation::Protocol::PostgreSql: return "PostgreSQL";
     case Observation::Protocol::MySql: return "MySQL";
+    case Observation::Protocol::Redis: return "Redis";
+    case Observation::Protocol::MongoDb: return "MongoDB";
+    case Observation::Protocol::Mqtt: return "MQTT";
+    case Observation::Protocol::Amqp: return "AMQP";
     case Observation::Protocol::Dns: return "DNS";
     case Observation::Protocol::Radius: return "RADIUS";
     case Observation::Protocol::Ipsec: return "IPsec";

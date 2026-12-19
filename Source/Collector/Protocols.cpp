@@ -498,7 +498,9 @@ CryptoSummary summarizeProtocol(const Observation& observation)
         data["evidence_source"] = "Packet";
         data["handshake_confirmation"] = "Protocol framing observed; authentication and completion unverified";
 
-        if (observation.protocol == Observation::Protocol::Dns)
+        if (observation.protocol == Observation::Protocol::Dns || observation.protocol == Observation::Protocol::Redis ||
+            observation.protocol == Observation::Protocol::MongoDb || observation.protocol == Observation::Protocol::Mqtt ||
+            (observation.protocol == Observation::Protocol::Amqp && data.value("amqp_client_layer", "") == "AMQP"))
             summary.encryption = "Unencrypted";
         if (observation.protocol == Observation::Protocol::Http)
         {

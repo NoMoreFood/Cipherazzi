@@ -513,6 +513,22 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         return valid;
     };
 
+    // Stop at the startup envelope. An AMQP TLS header hands the remaining stream to the TLS inspector.
+    if (mode_ == Mode::Probe && startupPort_ && startupPort_ != 53 &&
+        !(buffer_.size() >= 3 && isTlsRecordType(buffer_[0]) && buffer_[1] == 3))
+    {
+        FramedMessage message;
+        const auto result = parseStartup(buffer_, startupPort_, startupServer_, message);
+        if (result == Startup::Incomplete)
+            return true;
+        if (result != Startup::Unknown)
+        {
+            mode_ = result == Startup::Upgrade ? Mode::Direct : Mode::Finished;
+            return releaseBuffer(sink(message) && (mode_ == Mode::Finished || buffer_.size() == 8 ||
+                sink({FramedMessage::Kind::Tls, Bytes(buffer_).subspan(8), {}})));
+        }
+    }
+
     // Inspect the first complete TCP DNS message on each side. Leave direct TLS to its own parser.
     if (mode_ == Mode::Probe && startupPort_ == 53)
     {

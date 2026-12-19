@@ -555,6 +555,23 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     if (!observation.dtlsVersion && observation.destination.port == 853 && !data.contains("dns_transport"))
         data.text("dns_transport", observation.quic ? "Possible DoQ (port only)" : "Possible DoT (port only)");
 
+    if (!observation.udp && !observation.quic)
+    {
+        const auto port = observation.destination.port;
+        if (observation.offeredAlpn == "mqtt" || observation.selectedAlpn == "mqtt")
+            data.text("mqtt_tls_evidence", observation.selectedAlpn == "mqtt" ? "ALPN selected" : "ALPN offered");
+        else if (port == 8883 || port == 1883)
+            data.text("mqtt_tls_evidence", "Possible MQTT (port only)");
+        if (observation.offeredAlpn == "amqp" || observation.selectedAlpn == "amqp")
+            data.text("amqp_tls_evidence", observation.selectedAlpn == "amqp" ? "ALPN selected" : "ALPN offered");
+        else if (port == 5671 || port == 5672)
+            data.text("amqp_tls_evidence", "Possible AMQP (port only)");
+        if (port == 6379 || port == 6380)
+            data.text("redis_tls_evidence", "Possible Redis (port only)");
+        if (port == 27017)
+            data.text("mongodb_tls_evidence", "Possible MongoDB (port only)");
+    }
+
     // Store transport-specific metadata with the observations to which it applies.
     if (observation.dtlsVersion)
     {

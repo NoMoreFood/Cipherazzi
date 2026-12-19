@@ -257,6 +257,7 @@ public static class Database
                     "http_authentication" => "HTTP authentication",
                     "http_observed" => "HTTP — unencrypted",
                     "http_tunnel" => "HTTP CONNECT tunnel",
+                    "application_startup" => "Application startup",
                     "dns_observed" => "DNS message",
                     "radius_observed" => "RADIUS message",
                     "eap_tls_observed" => "RADIUS EAP-TLS",

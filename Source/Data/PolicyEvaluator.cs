@@ -101,7 +101,8 @@ public sealed class PolicyEvaluator
     private static readonly HashSet<string> RecordedNonTlsProtocols = new(StringComparer.Ordinal)
     {
         "SSH 2.0", "Unknown", "WireGuard", "IKEv1", "IKEv2", "OpenVPN", "SMB", "RDP", "TDS", "Kerberos", "LDAP",
-        "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3", "FTP", "PostgreSQL", "MySQL", "IPsec", "DNS", "RADIUS"
+        "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3", "FTP", "PostgreSQL", "MySQL", "IPsec", "DNS", "RADIUS",
+        "Redis", "MongoDB", "MQTT", "AMQP"
     };
     internal static string NonTlsProtocolNamesSql { get; } =
         string.Join(',', RecordedNonTlsProtocols.Select(name => $"'{name}'"));

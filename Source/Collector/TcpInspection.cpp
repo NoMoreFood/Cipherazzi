@@ -166,7 +166,11 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 Observation::Protocol::Ftp : framed.kind == FramedMessage::Kind::PostgreSql ?
                 Observation::Protocol::PostgreSql : framed.kind == FramedMessage::Kind::MySql ?
                 Observation::Protocol::MySql : framed.kind == FramedMessage::Kind::Dns ?
-                Observation::Protocol::Dns : Observation::Protocol::Tds;
+                Observation::Protocol::Dns : framed.kind == FramedMessage::Kind::Redis ?
+                Observation::Protocol::Redis : framed.kind == FramedMessage::Kind::MongoDb ?
+                Observation::Protocol::MongoDb : framed.kind == FramedMessage::Kind::Mqtt ?
+                Observation::Protocol::Mqtt : framed.kind == FramedMessage::Kind::Amqp ?
+                Observation::Protocol::Amqp : Observation::Protocol::Tds;
         updated = true;
     }
     return true;

@@ -1,5 +1,7 @@
 #include "ApplicationProtocols.h"
 #include "Tls.h"
+#include <charconv>
+#include <cctype>
 
 namespace Cipherazzi
 {
@@ -74,6 +76,241 @@ bool parseRadius(Bytes bytes, bool client, Json& fields)
         fields["eap_tls_selected_cipher"] = cipherName(hello.cipher);
     }
     return true;
+}
+
+// Inspect the initial command only. Application identifiers, documents and credential values stay on the wire.
+Startup parseStartup(Bytes bytes, uint16_t port, bool server, FramedMessage& message)
+{
+    if (bytes.size() < 4)
+        return Startup::Incomplete;
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    auto& fields = message.fields;
+    if (port == 5672 || port == 5671)
+    {
+        if (!text.starts_with("AMQP"))
+            return Startup::Unknown;
+        if (bytes.size() < 8)
+            return Startup::Incomplete;
+        const auto header = be32(bytes, 4);
+        if (header != 0x00000901 && header != 0x00010000 && header != 0x02010000 && header != 0x03010000)
+            return Startup::Unknown;
+        message.kind = FramedMessage::Kind::Amqp;
+        fields["amqp_version"] = header == 0x00000901 ? "0-9-1" : "1.0";
+        fields[server ? "amqp_server_layer" : "amqp_client_layer"] = bytes[4] == 2 ? "TLS" :
+            bytes[4] == 3 ? "SASL" : "AMQP";
+        return bytes[4] == 2 ? Startup::Upgrade : Startup::Observed;
+    }
+    if (server)
+        return Startup::Unknown;
+    if (port == 1883 || port == 8883)
+    {
+        // Validate CONNECT framing and its length-delimited fields without storing the payload.
+        if (bytes[0] != 0x10)
+            return Startup::Unknown;
+        size_t cursor = 1, length = 0;
+        auto variable = [&](size_t& value, size_t end)
+        {
+            for (unsigned shift = 0; shift < 28 && cursor < end; shift += 7)
+            {
+                const auto byte = bytes[cursor++];
+                value |= static_cast<size_t>(byte & 127) << shift;
+                if (!(byte & 128))
+                    return true;
+            }
+            return false;
+        };
+        if (!variable(length, bytes.size()))
+            return bytes.size() < 5 ? Startup::Incomplete : Startup::Unknown;
+        if (length < 12 || length > MaximumStreamInspectionBytes - cursor)
+            return Startup::Unknown;
+        const auto end = cursor + length;
+        if (end > bytes.size())
+            return Startup::Incomplete;
+        if (be16(bytes, cursor) != 4 || text.substr(cursor + 2, 4) != "MQTT")
+            return Startup::Unknown;
+        const auto level = bytes[cursor + 6], flags = bytes[cursor + 7];
+        if ((level != 4 && level != 5) || (flags & 1) || (flags & 24) == 24 ||
+            (!(flags & 4) && (flags & 56)) || (level == 4 && (flags & 64) && !(flags & 128)))
+            return Startup::Unknown;
+        cursor += 10;
+        auto skip = [&]
+        {
+            if (cursor + 2 > end)
+                return false;
+            cursor += 2 + be16(bytes, cursor);
+            return cursor <= end;
+        };
+        auto properties = [&]
+        {
+            size_t size = 0;
+            if (level != 5)
+                return true;
+            if (!variable(size, end) || size > end - cursor)
+                return false;
+            cursor += size;
+            return true;
+        };
+        if (!properties() || !skip() || ((flags & 4) && (!properties() || !skip() || !skip())) ||
+            ((flags & 128) && !skip()) || ((flags & 64) && !skip()) || cursor != end)
+            return Startup::Unknown;
+        message.kind = FramedMessage::Kind::Mqtt;
+        fields["mqtt_version"] = level == 4 ? "3.1.1" : "5.0";
+        fields["mqtt_password_field_observed"] = (flags & 64) != 0;
+        return Startup::Observed;
+    }
+    if (port == 6379 || port == 6380)
+    {
+        // RESP command arrays are binary safe. Skip argument lengths without interpreting their contents.
+        if (text.front() != '*')
+            return Startup::Unknown;
+        size_t cursor = 0, count = 0;
+        auto number = [&](char marker, size_t& value)
+        {
+            if (cursor >= text.size() || text[cursor] != marker)
+                return false;
+            const auto end = text.find("\r\n", cursor);
+            if (end == text.npos)
+                return false;
+            const auto result = std::from_chars(text.data() + cursor + 1, text.data() + end, value);
+            cursor = end + 2;
+            return result.ec == std::errc{} && result.ptr == text.data() + end;
+        };
+        if (!number('*', count))
+            return text.size() < 12 && !text.contains("\r\n") ? Startup::Incomplete : Startup::Unknown;
+        if (count == 0 || count > 32)
+            return Startup::Unknown;
+        std::string command;
+        bool auth = false;
+        for (size_t index = 0; index < count; ++index)
+        {
+            size_t length = 0;
+            if (!number('Bytes bytes, bool client, Json& fields)
+{
+    // Validate a standard question and skip names and records without retaining their contents.
+    if (bytes.size() < 17 || (bytes[2] & 0x78) || (bytes[3] & 0x40) || be16(bytes, 4) != 1 ||
+        client != ((bytes[2] & 0x80) == 0))
+        return false;
+    size_t cursor = 12;
+    const auto records = be16(bytes, 6) + be16(bytes, 8) + be16(bytes, 10);
+    for (int record = 0; record <= records; ++record)
+    {
+        const auto start = cursor;
+        for (;;)
+        {
+            if (cursor >= bytes.size() || cursor - start >= 255)
+                return false;
+            const auto length = bytes[cursor++];
+            if (!length)
+                break;
+            if (length >= 192 && cursor < bytes.size())
+            {
+                const size_t target = be16(bytes, cursor - 1) & 0x3fff;
+                if (target < 12 || target >= start)
+                    return false;
+                ++cursor;
+                break;
+            }
+            if (length > 63)
+                return false;
+            cursor += length;
+        }
+        if (cursor + (record ? 10 : 4) > bytes.size())
+            return false;
+        if (!record)
+        {
+            if (!be16(bytes, cursor) || !be16(bytes, cursor + 2))
+                return false;
+            fields["dns_question_type"] = be16(bytes, cursor);
+            cursor += 4;
+        }
+        else
+            cursor += 10 + be16(bytes, cursor + 8);
+    }
+    if (cursor != bytes.size())
+        return false;
+    fields["dns_transport"] = "Plain DNS";
+    fields[client ? "dns_query_observed" : "dns_response_observed"] = true;
+    if (!client)
+        fields["dns_response_code"] = bytes[3] & 15;
+    return true;
+}
+}
+, length))
+                return text.size() - cursor < 12 ? Startup::Incomplete : Startup::Unknown;
+            if (length > MaximumStreamInspectionBytes)
+                return Startup::Unknown;
+            if (cursor + length + 2 > text.size())
+                return Startup::Incomplete;
+            if (text.substr(cursor + length, 2) != "\r\n")
+                return Startup::Unknown;
+            if (!index || (command == "HELLO" && length == 4 && index + 2 < count))
+            {
+                if (length > 16)
+                    return Startup::Unknown;
+                std::string token(text.substr(cursor, length));
+                for (auto& ch : token)
+                    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+                if (!index)
+                    command = token;
+                else if (token == "AUTH")
+                    auth = true;
+            }
+            cursor += length + 2;
+        }
+        if (command != "HELLO" && command != "PING" && command != "CLIENT" && command != "SELECT" &&
+            !(command == "AUTH" && (count == 2 || count == 3)))
+            return Startup::Unknown;
+        message.kind = FramedMessage::Kind::Redis;
+        fields["redis_command"] = command;
+        fields["redis_auth_observed"] = auth || command == "AUTH";
+        return Startup::Observed;
+    }
+    if (port == 27017)
+    {
+        // OP_MSG section zero and legacy OP_QUERY command documents carry the startup command first.
+        auto little = [&](size_t offset)
+        {
+            return static_cast<size_t>(bytes[offset]) | (static_cast<size_t>(bytes[offset + 1]) << 8) |
+                (static_cast<size_t>(bytes[offset + 2]) << 16) | (static_cast<size_t>(bytes[offset + 3]) << 24);
+        };
+        const auto size = little(0);
+        if (size < 28 || size > MaximumStreamInspectionBytes)
+            return Startup::Unknown;
+        if (bytes.size() < 16)
+            return Startup::Incomplete;
+        const auto opcode = little(12);
+        if ((opcode != 2013 && opcode != 2004) || little(8))
+            return Startup::Unknown;
+        if (size > bytes.size())
+            return Startup::Incomplete;
+        size_t cursor = 21;
+        if (opcode == 2004)
+        {
+            const auto end = text.find('\0', 20);
+            if (end >= size || !text.substr(20, end - 20).ends_with(".$cmd"))
+                return Startup::Unknown;
+            cursor = end + 9;
+        }
+        else if (bytes[20])
+            return Startup::Unknown;
+        if (cursor + 7 > size)
+            return Startup::Unknown;
+        const auto document = little(cursor);
+        if (document < 7 || document > size - cursor || bytes[cursor + document - 1])
+            return Startup::Unknown;
+        const auto end = text.find('\0', cursor + 5);
+        if (end >= cursor + document - 1)
+            return Startup::Unknown;
+        const auto command = text.substr(cursor + 5, end - cursor - 5);
+        if (command != "hello" && command != "ismaster" && command != "isMaster" &&
+            command != "saslStart" && command != "saslContinue" && command != "authenticate")
+            return Startup::Unknown;
+        message.kind = FramedMessage::Kind::MongoDb;
+        fields["mongodb_command"] = command;
+        fields["mongodb_framing"] = opcode == 2013 ? "OP_MSG" : "OP_QUERY";
+        return Startup::Observed;
+    }
+    return Startup::Unknown;
 }
 
 bool parseDns(Bytes bytes, bool client, Json& fields)

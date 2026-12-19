@@ -199,7 +199,7 @@ struct Observation
     enum class Protocol : uint8_t
     {
         Tls, Ssh, Unknown, WireGuard, Ike, OpenVpn, Smb, Rdp, Tds, Kerberos, Ldap, IkeV1, Http, Rpc, Smtp, Imap,
-        Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius
+        Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius, Redis, MongoDb, Mqtt, Amqp
     };
     Protocol protocol{Protocol::Tls};
     bool udp{};

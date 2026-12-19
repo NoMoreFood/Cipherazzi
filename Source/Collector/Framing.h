@@ -31,7 +31,7 @@ struct FramedMessage
         Imap,
         Pop3,
         Ftp,
-        Dns,
+        Redis, MongoDb, Mqtt, Amqp, Dns,
         PostgreSql,
         MySql
     };
@@ -71,8 +71,13 @@ private:
         databaseState_(&database), databaseDirection_(direction), http_(&http), httpDirection_(direction),
         smbPipes_(&pipes), smbDirection_(direction), upgrade_(&upgrade), server_(isCleartextServicePort(sourcePort))
     {
-        startupPort_ = sourcePort == 53 ? sourcePort : destinationPort;
-        startupServer_ = sourcePort == 53;
+        auto startup = [](uint16_t port)
+        {
+            return port == 53 || port == 1883 || port == 8883 || port == 5672 || port == 5671 ||
+                port == 6379 || port == 6380 || port == 27017;
+        };
+        startupServer_ = startup(sourcePort);
+        startupPort_ = startupServer_ ? sourcePort : startup(destinationPort) ? destinationPort : 0;
         for (const auto port : {sourcePort, destinationPort})
             if (isCleartextServicePort(port))
                 servicePort_ = port;

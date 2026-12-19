@@ -45,6 +45,20 @@ def main():
     capture.udp(server, client, 1812, 41104, radius[:-1])
     capture.udp(client, server, 41105, 53, question[:-1])
 
+    # Split the startup frame before its length is known and include a private value in each payload.
+    marker = b'private-marker'
+    redis = b'*2\r\n$4\r\nAUTH\r\n$14\r\n' + marker + b'\r\n'
+    mqtt = b'\x00\x04MQTT\x04\xc2\x00\x3c\x00\x01a\x00\x01b\x00\x0e' + marker
+    mqtt = bytes([16, len(mqtt)]) + mqtt
+    bson = b'\x10hello\0\x01\0\0\0\x02client\0' + struct.pack('<I', len(marker) + 1) + marker + b'\0\0'
+    mongo = struct.pack('<IIIIIBI', 25 + len(bson), 1, 0, 2013, 0, 0, 4 + len(bson)) + bson
+    amqp = b'AMQP\x02\x01\x00\x00'
+    for index, (port, frame) in enumerate([(6379, redis), (1883, mqtt), (27017, mongo), (5672, amqp)]):
+        capture.tcp(client, server, 41200 + index, port, [(True, frame[:3]), (True, frame[3:])])
+        capture.tcp(client, server, 41210 + index, port, [(True, frame[:-1])])
+    capture.tcp(client, server, 41220, 5672, [(True, amqp), (False, amqp), (True, hello), (False, reply)])
+    capture.tcp(client, server, 41221, 8883, [(True, hello), (False, reply)])
+
     capture.write(output / 'apps.pcap')
     subprocess.run([str(Path(sys.argv[1]).resolve()), '--replay', str(output / 'apps.pcap'),
                     '--db', str(output / 'apps.db')], check=True, timeout=30)
@@ -63,6 +77,12 @@ def main():
         assert rows[41102][1]['dns_transport'] == 'Possible DoT (port only)'
         assert rows[41103][0] == 'RADIUS' and rows[41103][1]['eap_tls_selected_version'] == 'TLS 1.0'
         assert 41104 not in rows and 41105 not in rows
+        for index, protocol in enumerate(['Redis', 'MQTT', 'MongoDB', 'AMQP']):
+            assert rows[41200 + index][0] == protocol and 41210 + index not in rows
+        assert rows[41200][1]['redis_auth_observed'] and rows[41201][1]['mqtt_password_field_observed']
+        assert rows[41202][1]['mongodb_command'] == 'hello'
+        assert rows[41220][0] == 'TLS 1.0' and rows[41220][1]['amqp_server_layer'] == 'TLS'
+        assert rows[41221][1]['mqtt_tls_evidence'] == 'Possible MQTT (port only)'
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 

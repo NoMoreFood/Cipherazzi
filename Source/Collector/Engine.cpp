@@ -125,6 +125,11 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
         return fields.contains("ldap_bind_response") ? "ldap_bind_response" :
             fields.contains("ldap_bind_request") ? "ldap_bind_request" :
             fields.contains("ldap_datagram_observed") ? "ldap_datagram" : "ldap_starttls";
+    case Protocol::Redis:
+    case Protocol::MongoDb:
+    case Protocol::Mqtt:
+    case Protocol::Amqp:
+        return "application_startup";
     case Protocol::Dns: return "dns_observed";
     case Protocol::Radius: return fields.contains("eap_method") ? "eap_tls_observed" : "radius_observed";
     case Protocol::Ipsec:

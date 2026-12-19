@@ -45,6 +45,8 @@ public static class ObservationDetails
         [RdpProtocolTls, RdpProtocolHybrid, RdpProtocolRdsTls, RdpProtocolHybridEx, RdpProtocolRdsAad];
     private static readonly (string Column, string Field, string Finding)[] CleartextAuth =
     [
+        ("RedisLogin", "redis_auth_observed", "Redis authentication sent in clear"),
+        ("MqttLogin", "mqtt_password_field_observed", "MQTT password field sent in clear"),
         ("HttpBasic", "http_basic_auth_observed", "HTTP Basic credentials sent in clear"),
         ("PostgresqlPassword", "postgresql_cleartext_password_observed", "Plaintext PostgreSQL password observed"),
         ("MysqlPassword", "mysql_cleartext_password_observed", "Plaintext MySQL password observed"),
@@ -549,6 +551,10 @@ public static class ObservationDetails
                 field.Name.StartsWith("ftp_", StringComparison.Ordinal) ? "FTP Login" :
                 field.Name.StartsWith("postgresql_", StringComparison.Ordinal) ? "PostgreSQL Negotiation" :
                 field.Name.StartsWith("mysql_", StringComparison.Ordinal) ? "MySQL Negotiation" :
+                field.Name.StartsWith("redis_", StringComparison.Ordinal) ? "Redis Startup" :
+                field.Name.StartsWith("mongodb_", StringComparison.Ordinal) ? "MongoDB Startup" :
+                field.Name.StartsWith("mqtt_", StringComparison.Ordinal) ? "MQTT Startup" :
+                field.Name.StartsWith("amqp_", StringComparison.Ordinal) ? "AMQP Startup" :
                 field.Name.StartsWith("dns_", StringComparison.Ordinal) ? "DNS Transport" :
                 field.Name.StartsWith("radius_", StringComparison.Ordinal) ? "RADIUS" :
                 field.Name.StartsWith("eap_", StringComparison.Ordinal) ? "EAP Authentication" :
@@ -933,6 +939,7 @@ public static class ObservationDetails
         }
         if (values["TdsLogin"].Length > 0 || values["SmbPassword"] == "Plaintext" ||
             values["LdapPassword"] == "Plaintext" || values["HttpBasic"] == "Observed" ||
+            values["RedisLogin"] == "Observed" || values["MqttLogin"] == "Observed" ||
             values["PostgresqlPassword"] == "Observed" || values["MysqlPassword"] == "Observed" ||
             CleartextLogins.Any(login => values[login.Column] == "Observed"))
             Issue(ApplicationEvidence.Cleartext, "Cleartext login observed");
