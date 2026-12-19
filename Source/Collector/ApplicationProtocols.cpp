@@ -184,58 +184,7 @@ Startup parseStartup(Bytes bytes, uint16_t port, bool server, FramedMessage& mes
         for (size_t index = 0; index < count; ++index)
         {
             size_t length = 0;
-            if (!number('Bytes bytes, bool client, Json& fields)
-{
-    // Validate a standard question and skip names and records without retaining their contents.
-    if (bytes.size() < 17 || (bytes[2] & 0x78) || (bytes[3] & 0x40) || be16(bytes, 4) != 1 ||
-        client != ((bytes[2] & 0x80) == 0))
-        return false;
-    size_t cursor = 12;
-    const auto records = be16(bytes, 6) + be16(bytes, 8) + be16(bytes, 10);
-    for (int record = 0; record <= records; ++record)
-    {
-        const auto start = cursor;
-        for (;;)
-        {
-            if (cursor >= bytes.size() || cursor - start >= 255)
-                return false;
-            const auto length = bytes[cursor++];
-            if (!length)
-                break;
-            if (length >= 192 && cursor < bytes.size())
-            {
-                const size_t target = be16(bytes, cursor - 1) & 0x3fff;
-                if (target < 12 || target >= start)
-                    return false;
-                ++cursor;
-                break;
-            }
-            if (length > 63)
-                return false;
-            cursor += length;
-        }
-        if (cursor + (record ? 10 : 4) > bytes.size())
-            return false;
-        if (!record)
-        {
-            if (!be16(bytes, cursor) || !be16(bytes, cursor + 2))
-                return false;
-            fields["dns_question_type"] = be16(bytes, cursor);
-            cursor += 4;
-        }
-        else
-            cursor += 10 + be16(bytes, cursor + 8);
-    }
-    if (cursor != bytes.size())
-        return false;
-    fields["dns_transport"] = "Plain DNS";
-    fields[client ? "dns_query_observed" : "dns_response_observed"] = true;
-    if (!client)
-        fields["dns_response_code"] = bytes[3] & 15;
-    return true;
-}
-}
-, length))
+            if (!number('$', length))
                 return text.size() - cursor < 12 ? Startup::Incomplete : Startup::Unknown;
             if (length > MaximumStreamInspectionBytes)
                 return Startup::Unknown;
