@@ -66,6 +66,8 @@ private:
     int64_t maximumOwnershipDelayUs_{};
     CryptoCatalog catalog_;
     std::unordered_set<std::string> batchCertificates_;
+    std::string repeatedLeaf_, repeatedIdentity_, lastHostKey_;
+    uint64_t lastHostFlow_{};
     std::unique_ptr<Retention> retention_;
     Counters& counters_;
     std::string runId_;

@@ -343,12 +343,13 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         ORDER BY first_us DESC,id DESC LIMIT 1
     )SQL");
     priorHostKey_ = Sqlite::prepare(database, R"SQL(
-        SELECT json_extract(crypto_json,'$.ssh_host_key_sha256') AS fingerprint FROM connections
+        SELECT CASE WHEN run_id=?4 AND flow_id=?6 AND ?7<>'' THEN ?7
+            WHEN json_valid(crypto_json) THEN CASE WHEN json_extract(crypto_json,'$.ssh_roles_known')=1
+                THEN json_extract(crypto_json,'$.ssh_host_key_sha256') END END AS fingerprint FROM connections
         WHERE tls_name='SSH 2.0' AND destination_address=?1 AND destination_port=?2
             AND (first_us,id)<(?3,coalesce(
                 (SELECT id FROM connections WHERE run_id=?4 AND flow_id=?5),9223372036854775807))
-            AND CASE WHEN json_valid(crypto_json) THEN
-                json_extract(crypto_json,'$.ssh_roles_known')=1 AND length(fingerprint)=64 END
+            AND length(fingerprint)=64
         ORDER BY first_us DESC,id DESC LIMIT 1
     )SQL");
     certificateIdentity_ = Sqlite::prepare(database, R"SQL(
@@ -450,13 +451,23 @@ void JournalWriter::recordIdentity(const Observation& o, const std::string& dest
 {
     Json identity = Json::object();
     std::string key, previous;
-    bool first{};
+    bool first{}, repeated{};
     if (!crypto.certificate.empty())
     {
         const auto& service = o.sni.empty() ? destination : o.sni;
         const auto leaf = Sqlite::readText(priorCertificate_, service, o.destination.port, o.firstUs, runId_,
             o.flowId, crypto.indexed.transport);
         first = !leaf;
+        repeated = leaf && *leaf == crypto.certificate;
+
+        // Only an exact match of both leaves can reuse an unchanged comparison. The indexed lookup still
+        // resolves service, time ordering, same-flow updates and retention independently on every presentation.
+        if (repeated && repeatedLeaf_ == crypto.certificate)
+        {
+            crypto.json.pop_back();
+            crypto.json += repeatedIdentity_;
+            return;
+        }
         auto* query = Sqlite::bind(certificateIdentity_, crypto.certificate, leaf);
         const std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_reset)> reset(query, sqlite3_reset);
         if (!Sqlite::next(query))
@@ -478,8 +489,10 @@ void JournalWriter::recordIdentity(const Observation& o, const std::string& dest
     {
         key = o.ssh->hostKeySha256;
         previous = Sqlite::readText(priorHostKey_, destination, o.destination.port, o.firstUs,
-            runId_, o.flowId).value_or("");
+            runId_, o.flowId, lastHostFlow_, lastHostKey_).value_or("");
         first = previous.empty();
+        lastHostKey_ = key;
+        lastHostFlow_ = o.flowId;
     }
     else
         return;
@@ -493,7 +506,13 @@ void JournalWriter::recordIdentity(const Observation& o, const std::string& dest
 
     // Keep the original serialized evidence intact and attach the comparison to this observation.
     crypto.json.pop_back();
-    crypto.json += ",\"server_identity\":" + identity.dump(true) + "}";
+    const auto suffix = ",\"server_identity\":" + identity.dump(true) + "}";
+    crypto.json += suffix;
+    if (repeated)
+    {
+        repeatedLeaf_ = crypto.certificate;
+        repeatedIdentity_ = suffix;
+    }
 }
 
 void JournalWriter::write(const Observation& o)
@@ -728,6 +747,8 @@ void JournalWriter::commit(JournalBatch& batch, std::string_view status, bool fi
     // One transaction publishes observations, owner refinements, correlations, health, and their durable cursor.
     begin(draining);
     batchCertificates_.clear();
+    repeatedLeaf_.clear();
+    lastHostKey_.clear();
     Sqlite::execute(database_.get(), "UPDATE metadata SET revision=revision+1 WHERE id=1");
     const auto changes = sqlite3_total_changes64(database_.get());
     for (const auto& observation : batch.observations)
