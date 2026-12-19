@@ -902,7 +902,8 @@ public static class ObservationDetails
             !encoded.Contains("_observed", StringComparison.Ordinal) &&
             !encoded.Contains("tds_", StringComparison.Ordinal) && !encoded.Contains("rdp_", StringComparison.Ordinal) &&
             !encoded.Contains("ntlm_", StringComparison.Ordinal) && !encoded.Contains("krb_", StringComparison.Ordinal) &&
-            !encoded.Contains("ldap_", StringComparison.Ordinal))
+            !encoded.Contains("ldap_", StringComparison.Ordinal) &&
+            !encoded.Contains("smb_legacy_", StringComparison.Ordinal))
             return;
         var fields = new FieldIndex();
         fields.Read(crypto);

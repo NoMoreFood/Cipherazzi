@@ -117,7 +117,7 @@ public sealed class PolicyEvaluator
         _ => "TLS"
     };
 
-    public static FlowEvidence ConnectionEvidence(IDataRecord record, string computer)
+    public static FlowEvidence ConnectionEvidence(IDataRecord record, string computer, string keyContext = "")
     {
         string Text(string name) => record[name] is DBNull ? "" : Convert.ToString(record[name]) ?? "";
 
@@ -149,7 +149,7 @@ public sealed class PolicyEvaluator
             if (json.Length > DatabaseSource.MaximumJsonEvidenceBytes)
                 throw new JsonException("Observation evidence exceeds the inspection bound.");
             return flow.Decode(json, Text("policy_certificate_facts"), Text("key_exchange"), Text("authentication"),
-                protocol: flow.Protocol);
+                protocol: flow.Protocol, keyContext: keyContext);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or
             FormatException or OverflowException)

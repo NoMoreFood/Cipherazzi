@@ -248,6 +248,13 @@ internal static class ProtocolPolicies
         Check(applicationResults is { Total: 1, PolicyObservations: 3 } &&
             applicationResults.Policies[0].Violations == 3 && applicationResults.Policies[1].Pass == 1,
             "Application policies include plaintext database passwords and TDS nested under TLS exactly once");
+        command.CommandText = "UPDATE connections SET state='client_hello_only' WHERE sni='tls'";
+        command.ExecuteNonQuery();
+        var partial = PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application",
+            [applicationPolicy], CancellationToken.None);
+        Check(partial.Rows.Single().UnknownKeyReasons().Single() == ("Incomplete Handshake", 1L),
+            "An application upgrade preserves the reason for missing TLS key evidence");
+
         var scoped = policies[0].Clone();
         scoped.ProcessRole = PolicyEndpoint.Server;
         scoped.Process = "policy-client";

@@ -78,6 +78,16 @@ if (args.Contains("--features"))
     Measure("policies_smb_only", () => PqcInsights.Read(source, query, 0, long.MaxValue,
         "Client application", [new CryptoPolicy { Protocol = PolicyProtocol.Smb }], deadline.Token,
         includeReadiness: false), 5);
+    var application = new CryptoPolicy { Name = "Application", Protocol = PolicyProtocol.Application };
+    var identity = new CryptoPolicy { Name = "Identity", Protocol = PolicyProtocol.Identity };
+    Measure("policies_application", () => PqcInsights.Read(source, query, 0, long.MaxValue,
+        "Client application", [application], deadline.Token, includeReadiness: false), 5);
+    Measure("policies_identity", () => PqcInsights.Read(source, query, 0, long.MaxValue,
+        "Client application", [identity], deadline.Token, includeReadiness: false), 5);
+    Measure("policies_mixed", () => PqcInsights.Read(source, query, 0, long.MaxValue,
+        "Client application", [application, identity, new CryptoPolicy { MinimumTlsKeyBits = 128,
+            RequireForwardSecrecy = true }], deadline.Token), 5);
+    Measure("delivery_health", () => Database.ReadHealth(source, deadline.Token));
     Measure("policies_none", () => PqcInsights.Read(source, query, 0, long.MaxValue,
         "Client application", [], deadline.Token, includeReadiness: false), 5);
     Measure("certificate_inventory", () => CertificateInventory.Read(source,

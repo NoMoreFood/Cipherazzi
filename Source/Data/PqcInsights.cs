@@ -638,9 +638,6 @@ public static class PqcInsights
                 $"Choose a supported readiness dimension and at most {PolicyEvaluator.MaximumPolicies} policies.");
         var compiled = policies.Where(policy => policy.Enabled).Select(policy => new CompiledPolicy(policy)).ToArray();
         var readTls = includeReadiness || compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Tls);
-        // Application evidence can precede an upgrade on a TLS row. Read each such row only once.
-        var application = compiled.Any(policy => policy.Policy.Protocol is
-            PolicyProtocol.Application or PolicyProtocol.Identity);
         var summaries = compiled.Select(policy => new PolicySummary { Name = policy.Policy.Name }).ToList();
         var assets = new Dictionary<string, ReadinessRow>(StringComparer.OrdinalIgnoreCase);
         var evidenceCache = new Dictionary<EvidenceKey, FlowEvidence>();
@@ -656,6 +653,7 @@ public static class PqcInsights
         var (databaseId, revision) = Database.ReadStamp(source, connection, transaction, cancellation);
 
         var scope = ObservationSql.Where(source, query, command, sinceUs, untilUs);
+        var details = PolicyDetails(connection, compiled);
 
         // Coalesce equivalent evidence and scope before evaluating policies and updating histograms.
         void Assess(Assessment profile)
@@ -756,11 +754,13 @@ public static class PqcInsights
             profiles.Clear();
         }
         using var registration = cancellation.Register(command.Cancel);
-        if (readTls && !application)
+        if (readTls && details != "1=1")
         {
             // TLS policies and certificate readiness apply to TLS and DTLS, including partial hellos.
             var where = scope +
                 $" AND c.tls_name NOT IN ({PolicyEvaluator.NonTlsProtocolNamesSql})";
+            if (details.Length > 0)
+                where += $" AND NOT ({details})";
             var fields = new[] { "computer_name", "source_process",
                 "source_path", "destination_process", "destination_path",
                 "sni", "destination_address", "destination_port", "tls_version",
@@ -799,17 +799,7 @@ public static class PqcInsights
                 "c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
                 "c.key_exchange,c.authentication";
 
-            // A selected PSK alone does not prove resumption. Check explicit session-ID evidence only for
-            // observations without a named group, keeping full documents out of the profile grouping.
-            var resumption = source.JsonValue(source.SafeJson("c.crypto_json"), "resumption");
-            var keyContext = $"""
-                CASE WHEN c.state IN ('client_hello_only','retry_only','dtls_cookie_only') THEN 'Incomplete Handshake'
-                    WHEN (CASE WHEN c.group_name='' THEN {resumption} END) IN
-                        ('Server echoed session ID; resumption selected',
-                         'Server reported a session-ID hit; resumption selected')
-                        THEN 'Session Resumed'
-                    WHEN c.state='server_hello_only' THEN 'Incomplete Handshake' ELSE '' END
-                """;
+            var keyContext = KeyContextSql(source);
             var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered," +
                 $"{keyContext} AS key_context,c.cipher_id," +
                 "CASE WHEN c.encryption='NULL' THEN 0 ELSE c.key_bits END AS key_bits";
@@ -918,7 +908,7 @@ public static class PqcInsights
         FlushProfiles();
 
         foreach (var profile in ReadAdditionalAssessments(source, command, query, sinceUs, untilUs, compiled,
-            readTls, application, cancellation))
+            readTls, details, cancellation))
             Assess(profile);
         // Resolve representative IDs inside this snapshot. A pruned SQLite row ID can later be reused.
         var examples = summaries.SelectMany(summary => summary.Examples).Where(example =>
@@ -977,8 +967,53 @@ public static class PqcInsights
         });
     }
 
+    private static string KeyContextSql(DatabaseSource source)
+    {
+        // A selected PSK alone does not prove resumption. Check explicit session-ID evidence only for
+        // observations without a named group, keeping full documents out of the profile grouping.
+        var resumption = source.JsonValue(source.SafeJson("c.crypto_json"), "resumption");
+        return $"""
+            CASE WHEN c.state IN ('client_hello_only','retry_only','dtls_cookie_only') THEN 'Incomplete Handshake'
+                WHEN (CASE WHEN c.group_name='' THEN {resumption} END) IN
+                    ('Server echoed session ID; resumption selected',
+                     'Server reported a session-ID hit; resumption selected')
+                    THEN 'Session Resumed'
+                WHEN c.state='server_hello_only' THEN 'Incomplete Handshake' ELSE '' END
+            """;
+    }
+
+    // Partition upgraded connections between compact TLS assessment and full application or identity evidence.
+    // Match public field names on SQLite's UTF-8 buffer before allocating strings or parsing entire documents.
+    private static string PolicyDetails(DbConnection connection, CompiledPolicy[] compiled)
+    {
+        var application = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application);
+        var identity = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Identity);
+        if (!application && !identity)
+            return "";
+        if (connection is not Microsoft.Data.Sqlite.SqliteConnection sqlite)
+            return "1=1";
+
+        const int applicationBit = 1, identityBit = 2;
+        var result = SQLitePCL.raw.sqlite3_create_function(sqlite.Handle, "cipherazzi_policy_fields", 1,
+            SQLitePCL.raw.SQLITE_DETERMINISTIC, null, static (context, _, arguments) =>
+            {
+                var bytes = SQLitePCL.raw.sqlite3_value_blob(arguments[0]);
+                var flags = bytes.IndexOf("\"server_identity\""u8) >= 0 ? identityBit : 0;
+                if (bytes.IndexOf("_observed\""u8) >= 0 || bytes.IndexOf("\"tds_"u8) >= 0 ||
+                    bytes.IndexOf("\"rdp_"u8) >= 0 || bytes.IndexOf("\"ntlm_"u8) >= 0 ||
+                    bytes.IndexOf("\"krb_"u8) >= 0 || bytes.IndexOf("\"ldap_"u8) >= 0 ||
+                    bytes.IndexOf("\"smb_legacy_"u8) >= 0)
+                    flags |= applicationBit;
+                SQLitePCL.raw.sqlite3_result_int(context, flags);
+            });
+        if (result != SQLitePCL.raw.SQLITE_OK)
+            return "1=1";
+        var mask = (application ? applicationBit : 0) | (identity ? identityBit : 0);
+        return $"(cipherazzi_policy_fields(c.crypto_json) & {mask})<>0";
+    }
+
     private static IEnumerable<Assessment> ReadAdditionalAssessments(DatabaseSource source, DbCommand command,
-        Query query, long sinceUs, long untilUs, CompiledPolicy[] compiled, bool readTls, bool application,
+        Query query, long sinceUs, long untilUs, CompiledPolicy[] compiled, bool readTls, string details,
         CancellationToken cancellation)
     {
         // Protocol policy observations remain outside the TLS readiness denominator.
@@ -986,7 +1021,8 @@ public static class PqcInsights
         {
             command.Parameters.Clear();
             var protocols = compiled.Select(policy => policy.Policy.Protocol).Distinct()
-                .Where(protocol => protocol != PolicyProtocol.Tls).Select(protocol => protocol switch
+                .Where(protocol => protocol is not (PolicyProtocol.Tls or PolicyProtocol.Identity or
+                    PolicyProtocol.Application)).Select(protocol => protocol switch
                 {
                     PolicyProtocol.Ssh => "SSH 2.0",
                     PolicyProtocol.Smb => "SMB",
@@ -994,11 +1030,16 @@ public static class PqcInsights
                     PolicyProtocol.WireGuard => "WireGuard",
                     PolicyProtocol.OpenVpn => "OpenVPN",
                     _ => "LDAP"
-                });
+                }).ToList();
+            if (compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application))
+                protocols.AddRange(["RDP", "TDS"]);
             var protocolWhere = ObservationSql.Where(source, query, command, sinceUs, untilUs);
-            if (!application)
-                protocolWhere +=
-                $" AND c.tls_name IN ({string.Join(',', protocols.Select(protocol => "'" + protocol + "'"))})";
+            var predicates = new List<string>();
+            if (protocols.Count > 0)
+                predicates.Add($"c.tls_name IN ({string.Join(',', protocols.Select(name => "'" + name + "'"))})");
+            if (details.Length > 0)
+                predicates.Add(details);
+            protocolWhere += $" AND ({string.Join(" OR ", predicates)})";
             command.CommandText = $"""
                 SELECT c.id AS policy_observation_id,c.run_id,c.flow_id,c.first_us,c.last_us,
                 s.computer_name AS computer,
@@ -1006,8 +1047,9 @@ public static class PqcInsights
                     c.destination_address,c.destination_port,c.tls_version,c.group_name,c.key_exchange,c.authentication,
                     c.cipher_id,c.key_bits,c.encryption,
                     c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
-                    {(application && readTls ? CertificateFacts(source) : "''")} AS policy_certificate_facts,
-                    c.crypto_json AS metadata_json
+                    {(details.Length > 0 && readTls ? CertificateFacts(source) : "''")} AS policy_certificate_facts,
+                    c.crypto_json AS metadata_json,
+                    {(details.Length > 0 && readTls ? KeyContextSql(source) : "''")} AS key_context
                 FROM {ConnectionsWithSessions(source)}
                 WHERE {protocolWhere}
                 """;
@@ -1015,7 +1057,8 @@ public static class PqcInsights
             while (reader.Read(cancellation))
             {
                 cancellation.ThrowIfCancellationRequested();
-                var flow = PolicyEvaluator.ConnectionEvidence(reader, reader.GetString(reader.GetOrdinal("computer")));
+                var flow = PolicyEvaluator.ConnectionEvidence(reader, reader.GetString(reader.GetOrdinal("computer")),
+                    reader.GetString(reader.GetOrdinal("key_context")));
                 yield return new Assessment(flow, flow, Convert.ToInt32(reader["destination_port"]))
                 {
                     Count = 1,
