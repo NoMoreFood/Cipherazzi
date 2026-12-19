@@ -504,6 +504,17 @@ internal static class RefreshUi
                         }
                         var table = Field<DataGridView>(view, view is ReadinessView ? "grid" : "examples");
                         Check(table.RowCount == 1, $"{view.GetType().Name} loads the {server}:{port} observation");
+                        if (view is PoliciesView policies)
+                        {
+                            PolicyExample? selected = null;
+                            void Open(PolicyExample example) => selected = example;
+                            policies.ExampleRequested += Open;
+                            try { clicked.Invoke(table, [new DataGridViewCellEventArgs(0, 0)]); }
+                            finally { policies.ExampleRequested -= Open; }
+                            Check(selected is { RunId.Length: > 0, FlowId: > 0 } && selected.ServerName == server,
+                                $"Policy examples navigate by capture and flow for {server}:{port}");
+                            continue;
+                        }
                         string? filtered = null;
                         void Selected(string value) => filtered = value;
                         view.FilterRequested += Selected;

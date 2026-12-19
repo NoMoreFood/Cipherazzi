@@ -247,6 +247,21 @@ internal static class MigrationUi
                         "Applied policy configuration reloads correctly");
                 }
                 Save("policies.png");
+                if (!performance)
+                {
+                    // All example peers have repeated observations in the fixture.
+                    var examples = controls.OfType<DataGridView>().Single(table => table.Name == "PolicyExamplesGrid");
+                    await Until(() => examples.RowCount > 0);
+                    var example = (PolicyExample)examples.Rows[0].Tag!;
+                    var click = typeof(DataGridView).GetMethod("OnCellDoubleClick",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                    click.Invoke(examples, [new DataGridViewCellEventArgs(0, 0)]);
+                    await Until(() => tabs.SelectedIndex == 0 && connections.RowCount == 1 && refresh.Enabled);
+                    var rows = (List<ConnectionRow>)typeof(MainForm).GetField("rows",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+                    Check(rows.Single().Id == example.Id,
+                        "Policy example opens exactly one matching flow on a shared peer");
+                }
                 Check(errors.Count == 0, "Investigation workflows raise no UI thread exceptions");
                 stopProbe.Cancel();
                 await probeTask;
