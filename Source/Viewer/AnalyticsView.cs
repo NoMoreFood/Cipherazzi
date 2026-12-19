@@ -6,7 +6,7 @@ namespace Cipherazzi.Viewer;
 internal sealed class AnalyticsView : JournalView
 {
     private readonly ComboBox window;
-    private readonly Label timeLabel = new() { Text = "&Time Range", AutoSize = true, Anchor = AnchorStyles.Left };
+    private readonly Label timeLabel;
     private readonly ChoiceBox dimension = KeyChoice(Insights.Dimensions.Keys);
     private readonly Label summary = new()
     {
@@ -42,22 +42,22 @@ internal sealed class AnalyticsView : JournalView
         root.Margin = Padding.Empty;
         var tools = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6 };
         tools.StretchColumns(4);
+        timeLabel = Hints.FieldLabel("&Time Range", window, WindowHint);
+        timeLabel.Margin = new Padding(3);
         tools.Controls.Add(timeLabel, 0, 0);
         window.AccessibleName = "Analytics Time Window";
         dimension.SelectedItem = "Server name";
         dimension.AccessibleName = "Analytics Grouping";
         tools.Controls.Add(window, 1, 0);
         window.Anchor = AnchorStyles.Left;
-        tools.Controls.Add(new Label
-        {
-            Text = "&Group By",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(8, 3, 3, 3)
-        }, 2, 0);
+        var grouping = Hints.FieldLabel("&Group By", dimension,
+            "Choose the field used to group matching observations in the breakdown and CSV export.");
+        grouping.Margin = new Padding(8, 3, 3, 3);
+        tools.Controls.Add(grouping, 2, 0);
         tools.Controls.Add(dimension, 3, 0);
         dimension.Anchor = AnchorStyles.Left;
         tools.Controls.Add(export, 5, 0);
+        Hints.SetHints((export, "Save the current breakdown, counts and handshake timing statistics as CSV."));
         root.Controls.Add(tools, 0, 0);
         summary.Text = "No database connected.";
         root.Controls.Add(summary, 0, 1);

@@ -10,14 +10,12 @@ internal sealed class FilterDialog : Form
     private Query loaded;
     private readonly ChoiceBox saved = new()
     {
-        Dock = DockStyle.Fill,
         AutoSize = true,
         AccessibleName = "Saved Searches"
     };
 
     private readonly InputTextBox search = new()
     {
-        Dock = DockStyle.Fill,
         MaxLength = Query.MaximumSearchLength,
         AccessibleName = "Filter Search Text"
     };
@@ -34,7 +32,7 @@ internal sealed class FilterDialog : Form
     private readonly DataGridView conditions = new()
     { Name = "FieldConditions", AccessibleName = "All Matching Conditions" };
     private readonly InputTextBox name = new()
-    { Dock = DockStyle.Fill, MaxLength = SavedSearch.MaximumNameLength, AccessibleName = "Saved Search Name" };
+    { MaxLength = SavedSearch.MaximumNameLength, AccessibleName = "Saved Search Name" };
     private readonly Label message = new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false };
     private readonly CommandButton delete = new() { Text = "&Delete Search", AutoSize = true, Visible = false };
     private readonly CommandButton remove = new() { Text = "Re&move Condition", AutoSize = true, Visible = false };
@@ -56,43 +54,70 @@ internal sealed class FilterDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
 
-        // Larger text needs a larger dialog, because only the display's scaling resizes it otherwise.
-        var scale = font.SizeInPoints / UiTheme.BaseFontSize;
-        ClientSize = new Size((int)(780 * scale), (int)(610 * scale));
-        MinimumSize = new Size((int)(720 * scale), (int)(550 * scale));
+        ClientSize = new Size(760, 550);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
+        ShowInTaskbar = false;
+        var hints = UiLayout.DialogHints(this);
         var root = new TableLayoutPanel
-        { Dock = DockStyle.Fill, Padding = new Padding(10), ColumnCount = 1, RowCount = 8 };
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(12), ColumnCount = 1, RowCount = 7
+        };
         root.ColumnStyles.Add(new(SizeType.Percent, 100));
-        root.StretchRow(3);
-        var savedRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
-        savedRow.StretchColumns(1);
-        savedRow.Controls.Add(new Label { Text = "&Saved Search", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        savedRow.Controls.Add(saved, 1, 0);
-        savedRow.Controls.Add(delete, 2, 0);
-        root.Controls.Add(savedRow, 0, 0);
-        var textRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5 };
-        textRow.StretchColumns(1);
-        textRow.Controls.Add(new Label { Text = "Sea&rch", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        textRow.Controls.Add(search, 1, 0);
-        textRow.Controls.Add(new Label { Text = "&Protocol", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
+        root.StretchRow(2);
+
+        // Pair the search and protocol controls above the two inclusive UTC bounds.
+        var criteria = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, RowCount = 2, Margin = Padding.Empty
+        };
+        criteria.StretchColumns(1, 3);
+        criteria.AddField("Sea&rch", search, 0, hints, target == InvestigationTarget.Endpoints ?
+            "Find text in endpoint reports, including the provider, process, peer and result." :
+            "Find text in connections, including server names, addresses, processes, accounts and ciphers.");
+        var protocolLabel = hints.FieldLabel("&Protocol", protocol,
+            "Choose a protocol or type its exact recorded name. Select All Protocols to remove this restriction.");
+        protocolLabel.Margin = new Padding(14, 4, 10, 4);
+        criteria.Controls.Add(protocolLabel, 2, 0);
+        var choices = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty, WrapContents = false
+        };
         protocol.Items.AddRange(ProtocolNames);
-        textRow.Controls.Add(protocol, 3, 0);
+        protocol.Margin = new Padding(0, 3, 8, 3);
         partial.Visible = target == InvestigationTarget.Connections;
-        textRow.Controls.Add(partial, 4, 0);
-        root.Controls.Add(textRow, 0, 1);
-        var dates = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 4 };
-        dates.StretchColumns(1, 3);
-        dates.Controls.Add(new Label { Text = "&From (UTC)", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        dates.Controls.Add(from, 1, 0);
-        dates.Controls.Add(new Label { Text = "&To (UTC)", AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
-        dates.Controls.Add(to, 3, 0);
-        root.Controls.Add(dates, 0, 2);
+        partial.Anchor = AnchorStyles.Left;
+        choices.Controls.AddRange([protocol, partial]);
+        criteria.Controls.Add(choices, 3, 0);
+        const string dateHint = "Checking either date replaces the view's time range. " +
+            "Leave both unchecked to use the view's range.";
+        criteria.AddField("&From (UTC)", from, 1, hints,
+            "Include observations at or after this UTC time. " + dateHint);
+        var toLabel = hints.FieldLabel("&To (UTC)", to,
+            "Include observations through the selected UTC second. " + dateHint);
+        toLabel.Margin = protocolLabel.Margin;
+        criteria.Controls.Add(toLabel, 2, 1);
+        to.Margin = new Padding(0, 3, 0, 3);
+        criteria.Controls.Add(to, 3, 1);
+        root.Controls.Add(criteria, 0, 0);
+
+        var actions = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, 6, 0, 3)
+        };
+        actions.StretchColumns(2);
+        var heading = UiLayout.Heading(this, "Match All Conditions");
+        heading.Margin = new Padding(0, 0, 16, 0);
+        actions.Controls.Add(heading, 0, 0);
+        actions.Controls.Add(add, 1, 0);
+        actions.Controls.Add(remove, 2, 0);
+        root.Controls.Add(actions, 0, 1);
 
         // Named conditions intersect; socket roles remain client/server even on a reporting server endpoint.
         ResultGrid.Configure(conditions);
         conditions.ReadOnly = false;
+        conditions.Margin = Padding.Empty;
+        conditions.AccessibleDescription = "Add a condition for each field to test. Every condition must match.";
         conditions.EditMode = DataGridViewEditMode.EditOnEnter;
         conditions.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
         var fields = Enum.GetValues<ObservationField>().Where(field => target == InvestigationTarget.Endpoints ||
@@ -115,6 +140,8 @@ internal sealed class FilterDialog : Form
         {
             Name = "Field",
             HeaderText = "Field",
+            FlatStyle = FlatStyle.Flat,
+            ToolTipText = "Choose which property to test. Client and server refer to connection roles.",
             DataSource = fields,
             ValueMember = "Value",
             DisplayMember = "Caption",
@@ -125,6 +152,8 @@ internal sealed class FilterDialog : Form
         {
             Name = "Comparison",
             HeaderText = "Comparison",
+            FlatStyle = FlatStyle.Flat,
+            ToolTipText = "Choose how to match. Is Observed and Not Observed check whether a value was recorded.",
             ValueMember = "Value",
             DisplayMember = "Caption",
             FillWeight = 27,
@@ -134,36 +163,61 @@ internal sealed class FilterDialog : Form
         {
             Name = "Value",
             HeaderText = "Value",
+            ToolTipText = "Enter literal text, a port or a process ID. Presence checks need no value.",
             MaxInputLength = FieldFilter.MaximumValueLength,
             FillWeight = 41,
             MinimumWidth = 150
         });
-        root.Controls.Add(conditions, 0, 3);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        var clear = new CommandButton { Text = "C&lear Filters", AutoSize = true };
-        actions.Controls.AddRange([add, remove, clear]);
-        actions.Controls.Add(new Label
-        {
-            AutoSize = true,
-            Margin = new Padding(10, 7, 3, 3),
-            Text = "All conditions must match. Checked dates replace the view's time range."
-        });
-        root.Controls.Add(actions, 0, 4);
-        var saveRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3 };
-        saveRow.StretchColumns(1);
-        saveRow.Controls.Add(new Label { Text = "&Name", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
-        saveRow.Controls.Add(name, 1, 0);
+        root.Controls.Add(conditions, 0, 2);
+
+        // Keep saved searches and their immediate save and delete actions together.
+        root.Controls.Add(UiLayout.Heading(this, "Saved Searches"), 0, 3);
+        var searches = UiLayout.DialogFields(2, 3);
+        searches.AddField("&Select", saved, 0, hints,
+            "Load a saved search for this view. Current Filters restores the filters active when the dialog opened.");
+        searches.Controls.Add(delete, 2, 0);
+        searches.AddField("&Name", name, 1, hints,
+            $"Enter up to {SavedSearch.MaximumNameLength} characters. Reusing a name replaces that search " +
+            "for this type of observation.");
         var save = new CommandButton { Text = "Sa&ve Search", AutoSize = true };
-        saveRow.Controls.Add(save, 2, 0);
-        root.Controls.Add(saveRow, 0, 5);
-        root.Controls.Add(message, 0, 6);
+        delete.Anchor = save.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        delete.Margin = save.Margin = new Padding(8, 3, 0, 3);
+        searches.Controls.Add(save, 2, 1);
+        root.Controls.Add(searches, 0, 4);
+        root.Controls.Add(message, 0, 5);
+        var clear = new CommandButton { Text = "C&lear Filters", AutoSize = true };
         var apply = new CommandButton { Text = "&Apply Filters", AutoSize = true };
-        var buttons = UiLayout.DialogButtons(out var cancel, apply);
-        buttons.WrapContents = true;
-        root.Controls.Add(buttons, 0, 7);
+        root.Controls.Add(UiLayout.DialogButtons(out var cancel, apply, clear), 0, 6);
         Controls.Add(root);
         AcceptButton = apply;
         CancelButton = cancel;
+        hints.SetHints(
+            (partial, "Show only connections where the collector saw part of the negotiation."),
+            (heading, conditions.AccessibleDescription),
+            (add, "Add a field, comparison and value. All conditions must match. " +
+                $"You can add up to {Query.MaximumConditions} conditions."),
+            (remove, "Remove the selected condition from this filter. Other conditions stay in place."),
+            (clear, "Clear search text, protocol, dates and all conditions. Saved searches stay available."),
+            (save, "Save the filters under this name immediately. An existing search with the same name is replaced."),
+            (delete, "Delete the selected saved search immediately. The current filter fields stay as they are."),
+            (apply, "Apply these filters and show matching observations from the first page."),
+            (cancel, "Close without applying the filters. Searches already saved or deleted stay changed."));
+        hints.ExplainDisabled(actions);
+
+        // Keep the grid's cell-specific guidance while editing. Presence checks ignore any typed value.
+        conditions.CellFormatting += (_, e) =>
+        {
+            if (e.ColumnIndex != 2 || e.RowIndex < 0)
+                return;
+            var cell = conditions.Rows[e.RowIndex].Cells[e.ColumnIndex];
+            e.Value = cell.ReadOnly ? "No Value Needed" : cell.Value ?? "";
+            e.FormattingApplied = true;
+        };
+        conditions.EditingControlShowing += (_, e) =>
+        {
+            if (conditions.CurrentCell is { } cell)
+                hints.SetHints((e.Control, cell.ToolTipText));
+        };
         conditions.CellValueChanged += (_, e) => { if (!loading && e.RowIndex >= 0) UpdateRow(e.RowIndex); };
         conditions.CurrentCellDirtyStateChanged += (_, _) =>
         {
@@ -171,9 +225,11 @@ internal sealed class FilterDialog : Form
                 conditions.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
         conditions.CurrentCellChanged += (_, _) => remove.Visible = conditions.CurrentRow is not null;
-        conditions.DataError += (_,
-            e) =>
-        { e.ThrowException = false; Error("Choose a supported field and comparison."); };
+        conditions.DataError += (_, e) =>
+        {
+            e.ThrowException = false;
+            Error("Choose a supported field and comparison.");
+        };
         add.Click += (_, _) =>
         {
             if (conditions.RowCount == Query.MaximumConditions)
@@ -200,7 +256,10 @@ internal sealed class FilterDialog : Form
                 name.Text = item.Name;
             }
             else
+            {
                 SetScope(original);
+                name.Clear();
+            }
             delete.Visible = saved.SelectedItem is SavedSearch;
         };
         save.Click += (_, _) => Persist(false);
@@ -216,6 +275,7 @@ internal sealed class FilterDialog : Form
         void Metrics()
         {
             protocol.FitItems();
+            MinimumSize = new Size(UiLayout.DialogWidth(this, 680), LogicalToDeviceUnits(490));
             foreach (var picker in new[] { from, to })
             {
                 picker.MinimumSize = new Size(TextRenderer.MeasureText("2026-12-31 23:59:59", Font).Width +
@@ -223,9 +283,7 @@ internal sealed class FilterDialog : Form
                 picker.Width = picker.MinimumSize.Width;
             }
         }
-        FontChanged += (_, _) => Metrics();
-        DpiChanged += (_, _) => Metrics();
-        Metrics();
+        UiLayout.TrackTextMetrics(this, Metrics);
         UiTheme.Apply(this, settings.Theme);
     }
 
@@ -309,8 +367,31 @@ internal sealed class FilterDialog : Form
                     _ => "Not Observed"
                 })).ToArray();
         cell.Value = comparison;
-        row.Cells[2].ReadOnly = comparison is FilterComparison.Observed or FilterComparison.NotObserved;
-        row.Cells[2].Style.ForeColor = row.Cells[2].ReadOnly ? UiTheme.Muted : UiTheme.Foreground;
+        var value = row.Cells[2];
+        value.ReadOnly = comparison is FilterComparison.Observed or FilterComparison.NotObserved;
+        value.Style.ForeColor = value.ReadOnly ? UiTheme.Muted : UiTheme.Foreground;
+        row.Cells[0].ToolTipText = field switch
+        {
+            ObservationField.Process => "Match the executable name or path on either side of the connection.",
+            ObservationField.ServerName => "Match the server name or peer recorded for the observation.",
+            ObservationField.KeyClass => "Match the recorded key establishment classification.",
+            ObservationField.Provider => "Match the source that reported this endpoint event.",
+            _ => conditions.Columns[0].ToolTipText
+        };
+        cell.ToolTipText = comparison switch
+        {
+            FilterComparison.NotEquals => "Require a recorded value that differs from the entry. Missing values " +
+                "are excluded.",
+            FilterComparison.Observed => "Include observations with a recorded value for this field.",
+            FilterComparison.NotObserved => "Include observations where this field was missing or empty.",
+            FilterComparison.Contains => "Match the text anywhere in the selected field.",
+            FilterComparison.StartsWith => "Match the text at the beginning of the selected field.",
+            _ => "Match the whole field value."
+        };
+        value.ToolTipText = value.ReadOnly ? "This comparison only checks for a recorded value. Any entry is ignored." :
+            field == ObservationField.ProcessId ? "Enter a positive numeric process ID." :
+            numeric ? "Enter a port number from 1 to 65535." :
+                $"Enter up to {FieldFilter.MaximumValueLength} characters. Wildcards are treated as literal text.";
         loading = wasLoading;
     }
 
@@ -370,7 +451,7 @@ internal sealed class FilterDialog : Form
             if (deleting)
                 name.Clear();
             message.ForeColor = UiTheme.Foreground;
-            message.Text = deleting ? "Saved search deleted." : "Saved search saved.";
+            message.Text = deleting ? "Search deleted." : "Search saved.";
         }
         catch (Exception error) when (error is InvalidDataException or IOException or
             UnauthorizedAccessException or ArgumentException)

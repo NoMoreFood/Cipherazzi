@@ -52,7 +52,11 @@ internal sealed class CertificatesView : JournalView
         filter.SelectedIndex = 0;
         filter.AccessibleName = "Certificate Inventory Filter";
         var tools = Toolbar();
-        tools.Controls.Add(Choice("&Filter", filter));
+        tools.Controls.Add(Choice("&Filter", filter,
+            "Narrow matching certificates by expiration, public key type or reuse of the same public key."));
+        Hints.SetHints(
+            (export, "Save the selected public certificate in DER (.cer) or PEM (.pem) format."),
+            (inspect, "Open the selected public certificate in Windows Certificate Viewer."));
         tools.Controls.Add(export);
         tools.Controls.Add(inspect);
         var root = ResultsLayout(3, contentRow: 1);

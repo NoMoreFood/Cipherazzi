@@ -276,9 +276,61 @@ internal static class UiLayout
     {
         foreach (var (control, hint) in entries)
         {
-            hints.SetToolTip(control, hint);
+            // Separate sentences in longer hints while keeping continuous text for screen readers.
+            var text = hint.Length > 80 ? hint.Replace(". ", ".\r\n") : hint;
+            hints.SetToolTip(control, text);
             control.AccessibleDescription = hint;
+            if (control is NumericUpDown)
+                foreach (Control part in control.Controls)
+                    hints.SetToolTip(part, text);
         }
+    }
+
+    public static ToolTip DialogHints(Form owner)
+    {
+        var hints = new ToolTip { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs, ShowAlways = true };
+        owner.Disposed += (_, _) => hints.Dispose();
+        return hints;
+    }
+
+    // Disabled buttons and checkboxes send mouse input to their container.
+    public static void ExplainDisabled(this ToolTip hints, Control parent)
+    {
+        parent.MouseMove += (_, e) =>
+        {
+            var child = parent.GetChildAtPoint(e.Location, GetChildAtPointSkip.Invisible);
+            var text = child is { Enabled: false } ? hints.GetToolTip(child) : "";
+            if (hints.GetToolTip(parent) != text)
+                hints.SetToolTip(parent, text);
+        };
+        parent.MouseLeave += (_, _) => hints.SetToolTip(parent, null);
+    }
+
+    public static Label FieldLabel(this ToolTip hints, string caption, Control input, string hint)
+    {
+        var label = new Label
+        {
+            Text = caption,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 10, 4)
+        };
+        input.AccessibleName ??= caption.Replace("&", "");
+        hints.SetHints((label, hint), (input, hint));
+        return label;
+    }
+
+    public static Label Heading(Control owner, string text)
+    {
+        var label = new Label
+        {
+            Text = text,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 9, 0, 4)
+        };
+        UiTheme.BoldHeading(owner, label);
+        return label;
     }
 
     public static void TrackTextMetrics(Form form, Action update)
@@ -288,6 +340,13 @@ internal static class UiLayout
         update();
     }
 
+    public static int DialogWidth(Form dialog, int width)
+    {
+        var scale = Math.Max(1, dialog.Font.SizeInPoints / UiTheme.BaseFontSize);
+        var pixels = dialog.LogicalToDeviceUnits((int)Math.Round(width * scale));
+        return Math.Min(pixels, Screen.FromControl(dialog).WorkingArea.Width);
+    }
+
     public static void ConfigureDialog(Form dialog, int minimumWidth)
     {
         dialog.Font = new Font(UiTheme.BaseFontFamily, UiTheme.BaseFontSize);
@@ -295,33 +354,48 @@ internal static class UiLayout
         dialog.AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
         dialog.AutoSize = true;
         dialog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        dialog.MinimumSize = new Size(minimumWidth, 0);
         dialog.StartPosition = FormStartPosition.CenterParent;
+        dialog.ShowInTaskbar = false;
         dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
         dialog.MinimizeBox = dialog.MaximizeBox = false;
         dialog.Padding = new Padding(12);
+        dialog.AutoScroll = true;
+
+        // Keep expanded fields reachable on a short display.
+        TrackTextMetrics(dialog, () =>
+        {
+            dialog.MaximumSize = Screen.FromControl(dialog).WorkingArea.Size;
+            dialog.MinimumSize = new Size(DialogWidth(dialog, minimumWidth), 0);
+        });
+        dialog.SizeChanged += (_, _) =>
+        {
+            if (!dialog.Visible)
+                return;
+            var work = Screen.FromControl(dialog).WorkingArea;
+            if (work.Contains(dialog.Location) && dialog.Bottom > work.Bottom)
+                dialog.Top = work.Bottom - dialog.Height;
+        };
     }
 
-    public static TableLayoutPanel DialogFields(int rows)
+    public static TableLayoutPanel DialogFields(int rows, int columns = 2)
     {
-        var fields = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 2, RowCount = rows };
+        var fields = new TableLayoutPanel
+        {
+            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = columns, RowCount = rows, Margin = Padding.Empty
+        };
         fields.StretchColumns(1);
         for (var row = 0; row < rows; ++row)
             fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         return fields;
     }
 
-    public static void AddField(this TableLayoutPanel fields, string caption, Control control, int row)
+    public static void AddField(this TableLayoutPanel fields, string caption, Control input, int row,
+        ToolTip hints, string hint, Control? content = null)
     {
-        fields.Controls.Add(new Label
-        {
-            Text = caption,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 12, 4)
-        }, 0, row);
+        fields.Controls.Add(hints.FieldLabel(caption, input, hint), 0, row);
+        var control = content ?? input;
         control.Margin = new Padding(0, 3, 0, 3);
-        if (control is TextBox or ComboBox)
+        if (control is TextBox { Multiline: false } or ComboBox or DateTimePicker)
             control.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         else if (control is NumericUpDown)
             control.Anchor = AnchorStyles.Left;
@@ -330,40 +404,72 @@ internal static class UiLayout
         fields.Controls.Add(control, 1, row);
     }
 
-    public static FlowLayoutPanel DialogButtons(out CommandButton cancel, params CommandButton[] actions)
+    public static void AddWide(this TableLayoutPanel fields, Control control, int row)
     {
-        var panel = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false
-        };
-        cancel = new CommandButton { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        fields.Controls.Add(control, 0, row);
+        fields.SetColumnSpan(control, fields.ColumnCount);
+    }
 
-        // Add buttons from the right edge while keeping keyboard navigation in reading order.
-        cancel.TabIndex = actions.Length;
-        panel.Controls.Add(cancel);
-        for (var index = actions.Length - 1; index >= 0; --index)
+    public static TableLayoutPanel DialogButtons(out CommandButton cancel, CommandButton action,
+        params CommandButton[] secondary)
+    {
+        // Separate file and reset commands from the primary action and Cancel.
+        var panel = new TableLayoutPanel
         {
-            actions[index].TabIndex = index;
-            panel.Controls.Add(actions[index]);
+            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = secondary.Length + 3,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        panel.StretchColumns(secondary.Length);
+        cancel = new CommandButton { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        for (var index = 0; index < secondary.Length; ++index)
+        {
+            secondary[index].Margin = new Padding(0, 0, 6, 0);
+            panel.Controls.Add(secondary[index], index, 0);
         }
+        action.MinimumSize = cancel.MinimumSize = new Size(76, 0);
+        action.Margin = new Padding(6, 0, 6, 0);
+        cancel.Margin = Padding.Empty;
+        panel.Controls.Add(action, secondary.Length + 1, 0);
+        panel.Controls.Add(cancel, secondary.Length + 2, 0);
         return panel;
+    }
+
+    public static void ShowPreviewContent(Form dialog, Control content, string hint)
+    {
+        var close = new CommandButton
+        {
+            Text = "Close",
+            AutoSize = true,
+            MinimumSize = new Size(76, 0),
+            DialogResult = DialogResult.Cancel,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0, 8, 0, 0)
+        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.StretchRow(0);
+        layout.Controls.Add(content, 0, 0);
+        layout.Controls.Add(close, 0, 1);
+        dialog.Controls.Add(layout);
+        dialog.CancelButton = close;
+        DialogHints(dialog).SetHints((content, hint), (close, "Close this window and return to the viewer (Esc)."));
     }
 
     public const string DatabaseFilter = "SQLite Databases|*.db;*.sqlite;*.sqlite3|All Files|*.*";
 
-    public static Control FilePicker(Form owner, InputTextBox text, Func<FileDialog> create,
-        CommandButton? browse = null)
+    public static Control FilePicker(Form owner, InputTextBox text, ToolTip hints, string hint,
+        Func<FileDialog> create, string caption = "Browse…")
     {
         var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Dock = DockStyle.Fill };
         row.StretchColumns(0);
         text.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         text.Margin = new Padding(0, 3, 8, 3);
-        browse ??= new CommandButton { Text = "Browse…" };
-        browse.AutoSize = true;
-        browse.Margin = new Padding(0, 3, 0, 3);
+        var browse = new CommandButton
+        {
+            Text = caption, AccessibleName = "Browse for " + text.AccessibleName,
+            AutoSize = true, Margin = new Padding(0, 3, 0, 3)
+        };
+        hints.SetHints((browse, hint));
         browse.Click += (_, _) =>
         {
             using var dialog = create();

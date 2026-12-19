@@ -45,9 +45,15 @@ internal sealed class PoliciesView : JournalView
         candidates = settings.ScopedPolicies.Select(policy => policy.Clone()).ToList();
         window = WindowChoice();
         var tools = Toolbar();
-        tools.Controls.Add(Choice("&Time Range", window));
+        tools.Controls.Add(Choice("&Time Range", window, WindowHint));
         var add = new CommandButton { Text = "&Add Policy", AutoSize = true };
         var export = new CommandButton { Text = "&Export Configuration…", AutoSize = true };
+        Hints.SetHints(
+            (list, "Choose a policy to edit its scope and requirements. Select a property to see its description."),
+            (add, "Create a policy with the default requirements. Give each policy a unique name."),
+            (remove, "Remove the selected policy from the list. Apply Policies saves the removal."),
+            (apply, "Save the edited policies and evaluate enabled policies against matching observations."),
+            (export, "Save a configuration file including pending policy edits without applying them to the viewer."));
         tools.Controls.Add(add);
         tools.Controls.Add(remove);
         tools.Controls.Add(apply);

@@ -116,6 +116,23 @@ internal static class LayoutAudit
                         }
                     }
                     tabs.SelectedIndex = 0;
+
+                    // Exercise the read-only health dialog from its toolbar command.
+                    var show = UiLayout.ShowDialog;
+                    try
+                    {
+                        UiLayout.ShowDialog = (dialog, owner) =>
+                        {
+                            dialog.StartPosition = FormStartPosition.Manual;
+                            dialog.Location = new Point(-20000, -20000);
+                            dialog.ShowOwned(window);
+                            Capture(dialog, $"{theme.ToLowerInvariant()}-health", output, frames);
+                            dialog.Close();
+                            return DialogResult.Cancel;
+                        };
+                        controls.OfType<Button>().Single(button => button.Text == "Capture &Health").PerformClick();
+                    }
+                    finally { UiLayout.ShowDialog = show; }
                     foreach (var font in new[] { 9f, 12f })
                     {
                         using var options = new SettingsDialog(settings, grid)
@@ -215,17 +232,34 @@ internal static class LayoutAudit
                         await Task.Delay(80);
                         var launcherControls = Descendants(launcher).ToList();
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-live", output, frames);
+                        var schannel = launcherControls.OfType<CheckBox>().Single(control =>
+                            control.Text == "Collect Schannel E&vents");
+                        schannel.Checked = true;
+                        launcherControls.OfType<CheckBox>().Single(control =>
+                            control.Text == "&Endpoint Events Only").Checked = true;
+                        Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-endpoint", output, frames);
+                        schannel.Checked = false;
                         var decode = launcherControls.OfType<CheckBox>().Single(control =>
                             control.Text == "Decode &Web Traffic (HTTP Spy)");
                         decode.Checked = true;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-decode", output, frames);
+
+                        // A short work area must still let the user reach the expanded dialog's actions.
+                        var maximum = launcher.MaximumSize;
+                        launcher.MaximumSize = new Size(maximum.Width, launcher.Height * 2 / 3);
+                        var start = (Button)launcher.AcceptButton!;
+                        launcher.ScrollControlIntoView(start);
+                        Require(VisibleBounds(start).Height == start.ClientSize.Height,
+                            "The expanded collector cannot scroll to Start on a short display.");
+                        launcher.AutoScrollPosition = Point.Empty;
+                        launcher.MaximumSize = maximum;
                         launcherControls.OfType<ComboBox>().Single(control =>
                             control.AccessibleName == "Collector Mode").SelectedIndex = 1;
                         await Task.Delay(80);
                         Capture(launcher, $"{theme.ToLowerInvariant()}-collector-{font}-replay", output, frames);
 
-                        // Exercise a disabled checked option as well as the empty boxes in live mode.
+                        // Replay must collapse the entire group of decoding options.
                         launcherControls.OfType<CheckBox>().Single(control =>
                             control.Text == "Keep Cookies and C&redentials").Checked = true;
                         decode.Checked = false;
@@ -234,8 +268,10 @@ internal static class LayoutAudit
                         launcher.Close();
 
                         // The filter dialog shares the same field, label, and spacing rules.
-                        using var filters = new FilterDialog(settings, new Query("", "", false, PageCursor.Newest),
-                            InvestigationTarget.Connections, new Font("Segoe UI", font))
+                        using var filterFont = new Font("Segoe UI", font);
+                        var query = new Query("", "", false, PageCursor.Newest);
+                        using var filters = new FilterDialog(settings, query,
+                            InvestigationTarget.Connections, filterFont)
                         {
                             ShowInTaskbar = false,
                             StartPosition = FormStartPosition.Manual,
@@ -245,7 +281,40 @@ internal static class LayoutAudit
                         filters.ShowOwned(window);
                         await Task.Delay(80);
                         Capture(filters, $"{theme.ToLowerInvariant()}-filters-{font}", output, frames);
+                        var filterControls = Descendants(filters).ToList();
+                        filterControls.OfType<Button>().Single(button =>
+                            button.Text == "Add &Condition").PerformClick();
+                        var conditions = filterControls.OfType<DataGridView>().Single();
+                        var cells = conditions.Rows[0].Cells;
+                        var textHint = cells["Value"].ToolTipText;
+                        cells["Field"].Value = ObservationField.ServerPort;
+                        Require(cells["Value"].ToolTipText != textHint, "A numeric field still shows text guidance.");
+                        var portHint = cells["Value"].ToolTipText;
+                        cells["Comparison"].Value = FilterComparison.Observed;
+                        Require(cells["Value"].ReadOnly && cells["Value"].ToolTipText != portHint &&
+                            cells["Value"].FormattedValue?.ToString() != EvidenceLabels.NotObserved,
+                            "The presence check still asks for a port.");
+                        filters.Size = filters.MinimumSize;
+                        Capture(filters, $"{theme.ToLowerInvariant()}-conditions-{font}", output, frames);
                         filters.Close();
+
+                        // Check a saved endpoint search, including the optional Delete command.
+                        var endpoint = InvestigationTarget.Endpoints;
+                        var saved = settings.Copy();
+                        saved.SavedSearches = [new("Provider Events", endpoint, query with
+                        {
+                            Conditions = [new(ObservationField.Provider, FilterComparison.Contains, "Schannel")]
+                        })];
+                        using var endpoints = new FilterDialog(saved, query, endpoint, filterFont)
+                        {
+                            StartPosition = FormStartPosition.Manual, Location = new Point(-20000, -20000)
+                        };
+                        endpoints.ShowOwned(window);
+                        Descendants(endpoints).OfType<ComboBox>().Single(control =>
+                            control.AccessibleName == "Saved Searches").SelectedIndex = 1;
+                        endpoints.Size = endpoints.MinimumSize;
+                        Capture(endpoints, $"{theme.ToLowerInvariant()}-endpoints-{font}", output, frames);
+                        endpoints.Close();
                     }
 
                     // Check all tabs before a database is connected.
@@ -347,7 +416,7 @@ internal static class LayoutAudit
                 !keys.Add(char.ToUpperInvariant(control.Text[index + 1])))
                 issues.Add($"Duplicate access key: {control.Text}");
         }
-        var actions = controls.OfType<FlowLayoutPanel>().SingleOrDefault(panel => panel.Controls.OfType<Button>()
+        var actions = controls.OfType<TableLayoutPanel>().SingleOrDefault(panel => panel.Controls.OfType<Button>()
             .Any(button => button.DialogResult == DialogResult.Cancel));
         if (actions is not null)
         {
@@ -362,9 +431,27 @@ internal static class LayoutAudit
             }
         }
 
+        // Check guidance in each visible dialog state, including controls that cannot take focus.
+        foreach (var control in controls)
+        {
+            var option = control is ChoiceBox or CheckBox or NumericUpDown or InputTextBox;
+            if (form is not MainForm)
+                option |= control is ButtonBase or ComboBox or DateTimePicker or ListBox or DataGridView ||
+                    control is TextBoxBase && control.Parent is not NumericUpDown ||
+                    control is Label { UseMnemonic: true } && control.Text.Contains('&');
+            if (option && string.IsNullOrWhiteSpace(control.AccessibleDescription))
+                issues.Add($"Missing option guidance: {control.AccessibleName ?? control.Text}");
+        }
+        foreach (var table in controls.OfType<DataGridView>().Where(grid => grid.Name == "FieldConditions"))
+            if (table.Columns.Cast<DataGridViewColumn>().Any(column => column.ToolTipText.Length == 0) ||
+                table.Rows.Cast<DataGridViewRow>().Any(row =>
+                    row.Cells.Cast<DataGridViewCell>().Any(cell => cell.ToolTipText.Length == 0)))
+                issues.Add("A filter heading or condition has no tooltip.");
+
         // Check input bounds, complete command labels, and label/input alignment at each actual text scale.
         foreach (var control in controls.Where(control => control is Button or TextBox or ComboBox or CheckBox or
-            NumericUpDown || control is Label && control.Parent is TableLayoutPanel or FlowLayoutPanel))
+            NumericUpDown or DateTimePicker || control is Label &&
+            control.Parent is TableLayoutPanel or FlowLayoutPanel))
         {
             var bounds = form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
             var reachable = form.ClientRectangle.Contains(bounds);
@@ -406,7 +493,7 @@ internal static class LayoutAudit
             {
                 var input = children.FirstOrDefault(control => table.GetRow(control) == table.GetRow(label) &&
                     table.GetColumn(control) == table.GetColumn(label) + 1 &&
-                    control is TextBox or ComboBox or NumericUpDown);
+                    control is TextBox or ComboBox or NumericUpDown or DateTimePicker);
                 if (input is not null && Math.Abs(label.Top + label.Height / 2 - input.Top - input.Height / 2) > 3)
                     issues.Add($"Label/input vertical alignment: {label.Text}");
             }

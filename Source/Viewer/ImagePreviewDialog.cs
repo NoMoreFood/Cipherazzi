@@ -25,21 +25,8 @@ internal sealed class ImagePreviewDialog : Form
         ShowInTaskbar = false;
         Padding = new Padding(12);
         picture.Image = image;
-        var close = new CommandButton
-        {
-            Text = "Close",
-            AutoSize = true,
-            DialogResult = DialogResult.Cancel,
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(0, 8, 0, 0)
-        };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.StretchRow(0);
-        layout.Controls.Add(picture, 0, 0);
-        layout.Controls.Add(close, 0, 1);
-        Controls.Add(layout);
-        CancelButton = close;
+        UiLayout.ShowPreviewContent(this, picture,
+            "Resize the window to fit the image. Small images stay at their original size.");
         picture.Resize += (_, _) => Fit();
         Fit();
     }

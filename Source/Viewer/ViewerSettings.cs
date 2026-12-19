@@ -328,19 +328,22 @@ internal sealed class SettingsDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi);
         ClientSize = editor is null ? new Size(650, 650) : new Size(590, 510);
-        MinimumSize = editor is null ? new Size(570, 620) : new Size(490, 360);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = MaximizeBox = false;
+        ShowInTaskbar = false;
+        var hints = UiLayout.DialogHints(this);
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Padding = new Padding(10),
+            Padding = new Padding(12),
             ColumnCount = 2,
-            RowCount = 7
+            RowCount = 8
         };
         root.StretchColumns(0);
-        root.StretchRow(4);
-        var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        root.StretchRow(5);
+
+        // Keep each setting and its label together when larger text wraps the row.
+        var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
         var theme = new ChoiceBox
         {
             AutoSize = true,
@@ -366,39 +369,27 @@ internal sealed class SettingsDialog : Form
             AutoSize = true,
             AccessibleName = "Rows per Page"
         };
-        void AddField(string caption, Control control)
+        void AddField(string caption, Control control, string hint)
         {
-            var field = new TableLayoutPanel
-            {
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 2,
-                RowCount = 1,
-                Margin = new Padding(0, 0, 8, 2)
-            };
-            field.ColumnStyles.Add(new(SizeType.AutoSize));
-            field.ColumnStyles.Add(new(SizeType.AutoSize));
-            field.RowStyles.Add(new(SizeType.AutoSize));
-            field.Controls.Add(new Label
-            {
-                Text = caption,
-                AutoSize = true,
-                Anchor = AnchorStyles.Left,
-                Margin = new Padding(3, 3, 6, 3)
-            }, 0, 0);
-            control.Anchor = AnchorStyles.Left;
-            field.Controls.Add(control, 1, 0);
+            var field = UiLayout.DialogFields(1);
+            field.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            field.Dock = DockStyle.None;
+            field.Margin = new Padding(0, 0, 16, 2);
+            field.AddField(caption, control, 0, hints, hint);
             controls.Controls.Add(field);
         }
-        AddField("&Theme", theme);
-        AddField("&Refresh (ms)", poll);
-        AddField("Ro&ws / Page", page);
+        AddField("&Theme", theme, "Follow the Windows app theme with System, or always use Light or Dark.");
+        AddField("&Refresh (ms)", poll,
+            $"Check for updates every {poll.Minimum:N0} to {poll.Maximum:N0} milliseconds while Live is on. " +
+            "Shorter intervals query the database more often.");
+        AddField("Ro&ws per Page", page,
+            $"Choose between {page.Minimum:N0} and {page.Maximum:N0} rows per page. " +
+            "Larger pages show more results but can take longer to load.");
         controls.Visible = editor is null;
-        root.Controls.Add(controls, 0, 0);
-        root.SetColumnSpan(controls, 2);
+        root.AddWide(controls, 0);
 
         // Traffic visibility applies to every investigation view and its exported results.
-        var traffic = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        var traffic = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty };
         var showHttp = new CheckBox
         {
             Text = "Show &HTTP Traffic",
@@ -413,24 +404,23 @@ internal sealed class SettingsDialog : Form
             Checked = settings.ShowLoopback,
             AccessibleName = "Show Loopback Traffic"
         };
+        showHttp.Margin = new Padding(0, 4, 16, 4);
+        showLoopback.Margin = new Padding(0, 4, 0, 4);
         traffic.Controls.AddRange([showHttp, showLoopback]);
         traffic.Visible = editor is null;
-        root.Controls.Add(traffic, 0, 1);
-        root.SetColumnSpan(traffic, 2);
+        root.AddWide(traffic, 1);
+        if (editor is null)
+            root.AddWide(UiLayout.Heading(this, "Connection Columns"), 2);
         var help = new Label
         {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(3, 6, 3, 6),
-            Text = "Displayed columns and order. Column widths are adjustable in the results grid."
+            AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 6)
         };
-        root.Controls.Add(help, 0, 2);
-        root.SetColumnSpan(help, 2);
         var list = new ColumnList
         {
             Dock = DockStyle.Fill,
             CheckOnClick = true,
             IntegralHeight = false,
+            Margin = new Padding(0, 0, 6, 0),
             HorizontalScrollbar = true,
             AccessibleName = "Displayed Columns"
         };
@@ -457,29 +447,23 @@ internal sealed class SettingsDialog : Form
             PlaceholderText = grid.Name == "ConnectionsGrid" ? "Column Name or Category" : "Column Name",
             AccessibleName = "Find Columns"
         };
-        var search = new TableLayoutPanel
-        {
-            AutoSize = true,
-            Dock = DockStyle.Fill,
-            ColumnCount = 2,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        search.StretchColumns(1);
-        void AddInput(string caption, InputTextBox input, int row)
-        {
-            search.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
-            search.Controls.Add(input, 1, row);
-        }
+        var search = UiLayout.DialogFields(viewName is null ? 1 : 2);
         if (viewName is not null)
-            AddInput("View &Name", viewName, 0);
-        AddInput("&Find Columns", find, viewName is null ? 0 : 1);
-        root.Controls.Add(search, 0, 3);
-        root.SetColumnSpan(search, 2);
-        root.Controls.Add(list, 0, 4);
+            search.AddField("View &Name", viewName, 0, hints,
+                $"Enter a unique name for this table, up to {ColumnViews.MaximumNameLength} characters. " +
+                "Find the saved layout in the Views menu.");
+        search.AddField("&Find Columns", find, viewName is null ? 0 : 1, hints,
+            (grid.Name == "ConnectionsGrid" ? "Filter the list by column name or category. " :
+                "Filter the list by column name. ") +
+            "Filtering keeps your check marks. Clear the search to reorder columns.");
+        root.AddWide(search, 3);
+        root.AddWide(help, 4);
+        root.Controls.Add(list, 0, 5);
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
+            Margin = Padding.Empty,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false
         };
@@ -524,8 +508,8 @@ internal sealed class SettingsDialog : Form
             help.Text = find.Text.Length > 0 ?
                 $"{list.Items.Count:N0} matching columns. Clear the search to change column order." :
                 editor is not null && editName is null ?
-                    "Apply saves this layout as My Columns. Drag table headers to adjust widths." :
-                    "Choose displayed columns. Drag headers or use Move Up / Down to change their order.";
+                    "Apply saves the checked columns and their order as My Columns." :
+                    "Check columns to show them. Select a column to change its position.";
             if (grid.Name == "ReadinessGrid")
                 help.Text += " Group By controls when the application and server columns appear.";
         }
@@ -547,23 +531,62 @@ internal sealed class SettingsDialog : Form
             Populate();
         };
         buttons.Controls.AddRange([up, down, reset]);
-        root.Controls.Add(buttons, 1, 4);
+        root.Controls.Add(buttons, 1, 5);
         Populate();
         var remember = new CheckBox
         {
             Text = "&Save as User Defaults",
             Checked = true,
             AutoSize = true,
-            Margin = new Padding(3, 6, 3, 6)
+            Margin = new Padding(0, 9, 0, 2)
         };
-        root.Controls.Add(remember, 0, 5);
+        root.AddWide(remember, 6);
         remember.Visible = editor is null;
         var apply = new CommandButton { Text = editName is null ? "&Apply" : "&Save View", AutoSize = true };
         var export = new CommandButton { Text = "&Export Defaults…", AutoSize = true };
         export.Visible = editor is null;
-        var actions = UiLayout.DialogButtons(out var cancel, export, apply);
-        root.Controls.Add(actions, 0, 6);
-        root.SetColumnSpan(actions, 2);
+        var actions = UiLayout.DialogButtons(out var cancel, apply, export);
+        root.AddWide(actions, 7);
+
+        // Describe the effect of each command in the active editor.
+        const string columnHint = "Click a column or press Space to show or hide it. Keep at least one checked.\r\n" +
+            "Resize columns by dragging header dividers in the results table.";
+        hints.SetHints(
+            (showHttp, "Include plain HTTP in investigation results and exports. " +
+                "Clearing this leaves captured data in the database."),
+            (showLoopback, "Include connections between programs on the same computer in results and exports. " +
+                "This does not change what the collector records."),
+            (list, columnHint),
+            (up, "Move the selected column one place to the left in the table. Clear Find Columns to reorder."),
+            (down, "Move the selected column one place to the right in the table. Clear Find Columns to reorder."),
+            (reset, "Restore the default columns, order and widths for this table. " +
+                "Other viewer settings stay as they are."),
+            (remember, "Save these settings for future sessions under your Windows account. " +
+                "Clear to apply them without writing the settings file."),
+            (export, "Write a configuration file with these settings, saved searches, policies and column views. " +
+                "Exporting leaves this dialog open."),
+            (apply, editor is null ? "Apply the display settings and refresh the viewer. " +
+                "Save as User Defaults controls whether the settings are written to disk." :
+                editName is null ? "Save this table layout as My Columns and switch to it." :
+                editName.Length == 0 ? "Save the checked columns, order and widths as a new view and use it now." :
+                    "Replace this saved view with the edited name and layout and use it now."),
+            (cancel, "Close without applying the changes in this dialog."));
+        hints.ExplainDisabled(buttons);
+        list.MouseMove += (_, e) =>
+        {
+            // Include the full column name even when the list needs a horizontal scrollbar.
+            var index = list.IndexFromPoint(e.Location);
+            var text = columnHint;
+            if (index >= 0 && list.Items[index] is Item item)
+            {
+                var description = grid.Columns[item.Setting.Name]!.ToolTipText;
+                text = item.Caption + Environment.NewLine + (description.Length > 0 ? description : columnHint);
+            }
+            if (hints.GetToolTip(list) != text)
+                hints.SetToolTip(list, text);
+        };
+        list.MouseLeave += (_, _) => hints.SetToolTip(list, columnHint);
+
         List<ColumnSetting>? Selection()
         {
             if (columns.All(item => !item.Setting.Visible))
@@ -643,6 +666,7 @@ internal sealed class SettingsDialog : Form
         // Keep each option with its label and align column commands at every text and DPI scale.
         void UpdateTextMetrics()
         {
+            MinimumSize = new Size(UiLayout.DialogWidth(this, editor is null ? 570 : 490), MinimumSize.Height);
             if (editor is null)
             {
                 var padding = SystemInformation.VerticalScrollBarWidth + 12 * DeviceDpi / UiTheme.DefaultDpi;
@@ -661,14 +685,15 @@ internal sealed class SettingsDialog : Form
         var sizing = false;
         void UpdateMinimumHeight()
         {
-            if (sizing || !IsHandleCreated || root.GetRowHeights() is not { Length: 7 } heights)
+            if (sizing || !IsHandleCreated || root.GetRowHeights() is not { Length: 8 } heights)
                 return;
             sizing = true;
             try
             {
                 var commandHeight = buttons.GetPreferredSize(Size.Empty).Height + buttons.Margin.Vertical;
-                var listHeight = list.ItemHeight * 4 + list.Margin.Vertical;
-                var required = ClientSize.Height - heights[4] + Math.Max(commandHeight, listHeight);
+                var listHeight = list.ItemHeight * 4 + list.Margin.Vertical +
+                    SystemInformation.HorizontalScrollBarHeight;
+                var required = ClientSize.Height - heights[5] + Math.Max(commandHeight, listHeight);
                 MinimumSize = new(MinimumSize.Width, required + Height - ClientSize.Height);
             }
             finally { sizing = false; }

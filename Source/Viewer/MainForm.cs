@@ -211,7 +211,8 @@ internal sealed partial class MainForm : Form
             Margin = new Padding(0, 2, 0, 4)
         };
         filters.StretchColumns(1);
-        filters.Controls.Add(new Label { Text = "&Search", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        var searchLabel = new Label { Text = "&Search", AutoSize = true, Anchor = AnchorStyles.Left };
+        filters.Controls.Add(searchLabel, 0, 0);
         search.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         search.PlaceholderText = "SNI, Address, Process, Cipher, or Group";
         search.AccessibleName = "Search SNI, IP Address, or Process Name";
@@ -336,8 +337,11 @@ internal sealed partial class MainForm : Form
         grid.SetEmptyState("Checking for the Cipherazzi Service…", "Looking for an active capture journal.");
 
         // Explain viewer commands and expose the same guidance to assistive tools.
+        const string searchHint = "Search observations in the current view (Ctrl+F). Press Escape to clear the search.";
+        const string protocolHint = "Filter observations by the recorded protocol. Select All Protocols to clear it.";
         hints.SetHints(
             (open, "Open an existing capture journal or replicated server database (Ctrl+O)."),
+            (dismiss, "Hide the configuration warning for this session. The active settings stay in effect."),
             (refresh, "Reload the current view from the connected database (F5), including when Live is off."),
             (live, "Automatically update the current view as new observations arrive. " +
                 "Clear to pause viewer updates; collection continues. Older connection pages stay paused."),
@@ -347,8 +351,8 @@ internal sealed partial class MainForm : Form
             (collect, "Start the collector in its own window with the options you choose."),
             (health, "Show collector status, capture losses, inspection limits, and retention."),
             (help, "Open the installed PDF or the Cipherazzi wiki on GitHub (F1)."),
-            (search, "Search observations in the current view (Ctrl+F). Press Escape to clear the search."),
-            (protocol, "Filter observations by the observed protocol."),
+            (searchLabel, searchHint), (search, searchHint),
+            (protocolLabel, protocolHint), (protocol, protocolHint),
             (incomplete, "Show only partial exchanges where the full negotiation was not observed."),
             (previous, "Show newer connections. Live updates resume on the newest page if enabled."),
             (next, "Show the next page of older connections. Live updates pause while browsing older pages."));
@@ -803,6 +807,9 @@ internal sealed partial class MainForm : Form
         report.Text = exportCancellation is null ? har ? "&Export HAR…" : "&Bulk Export…" :
             har ? "Cancel HAR &Export" : "Cancel &Bulk Export";
         report.AccessibleName = har ? "Export Matching HTTP Spy Messages as HAR" : "Export Matching Evidence";
+        hints.SetHints((report, exportCancellation is not null ? "Cancel the export in progress." :
+            har ? "Save all matching decoded messages as a HAR file. It may contain sensitive headers and bodies." :
+            "Export all matching results across pages to a CSV or JSON Lines file."));
         UpdateFilterHint();
     }
 
@@ -1400,6 +1407,9 @@ internal sealed partial class MainForm : Form
         {
             Text = title,
             Font = Font,
+            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleDimensions = new SizeF(UiTheme.DefaultDpi, UiTheme.DefaultDpi),
+            ShowInTaskbar = false,
             ClientSize = new Size(820, 510),
             MinimumSize = new Size(600, 360),
             StartPosition = FormStartPosition.CenterParent,
@@ -1407,17 +1417,20 @@ internal sealed partial class MainForm : Form
             MinimizeBox = false,
             MaximizeBox = false
         };
-        dialog.Controls.Add(new TextBox
+        UiLayout.ShowPreviewContent(dialog, new TextBox
         {
+            AccessibleName = title,
             Text = text.ReplaceLineEndings(),
             Multiline = true,
             ReadOnly = true,
+            SelectionStart = 0,
             Dock = DockStyle.Fill,
             ScrollBars = ScrollBars.Vertical,
-            BackColor = SystemColors.Window
-        });
+            Margin = Padding.Empty
+        }, "Review collector status, packet losses, inspection limits and retention. " +
+            "Select text and press Ctrl+C to copy it.");
         UiTheme.Apply(dialog, settings.Theme);
-        dialog.ShowDialog(this);
+        UiLayout.ShowDialog(dialog, this);
     }
 
     protected override void Dispose(bool disposing)

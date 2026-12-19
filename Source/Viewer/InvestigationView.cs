@@ -22,6 +22,7 @@ internal static class ViewCancellation
 internal abstract class InvestigationView : UserControl
 {
     protected readonly ViewerSettings Settings;
+    protected readonly ToolTip Hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     internal List<ColumnViews> Tables { get; } = [];
     protected readonly Label Status = new()
     {
@@ -76,8 +77,11 @@ internal abstract class InvestigationView : UserControl
     protected static string JournalTime(long microseconds) => DatabaseSource.FromUnixMicroseconds(microseconds)
         .ToLocalTime().ToString("MM-dd HH:mm:ss.fff", CultureInfo.CurrentCulture);
 
-    protected TableLayoutPanel PageToolbar(params Control[] actions)
+    protected TableLayoutPanel PageToolbar(CommandButton previous, CommandButton next, params Control[] options)
     {
+        Control[] actions = [previous, next, .. options];
+        Hints.SetHints((previous, "Show the previous page of matching results."),
+            (next, "Show the next page of matching results."));
         var bar = new TableLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, ColumnCount = actions.Length + 1 };
         bar.StretchColumns(actions.Length);
         for (var column = 0; column < actions.Length; ++column)
@@ -286,6 +290,7 @@ internal abstract class InvestigationView : UserControl
     {
         if (disposing)
         {
+            Hints.Dispose();
             ViewCancellation.Release(ref detailCancellation);
             lifetime.Cancel();
             ViewCancellation.Release(ref cancellation);
@@ -340,12 +345,17 @@ internal abstract class JournalView(ViewerSettings settings) : InvestigationView
         Margin = Padding.Empty
     };
 
-    protected static Control Choice(string label, Control control)
+    protected const string WindowHint = "Limit results to a rolling time range or include all observations. " +
+        "Dates selected in Filters override this range.";
+
+    protected Control Choice(string label, Control control, string hint)
     {
         var group = new TableLayoutPanel { ColumnCount = 2, Margin = new Padding(0, 0, 8, 0) };
         group.ColumnStyles.Add(new(SizeType.AutoSize));
         group.ColumnStyles.Add(new(SizeType.AutoSize));
-        group.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        var caption = Hints.FieldLabel(label, control, hint);
+        caption.Margin = new Padding(3);
+        group.Controls.Add(caption, 0, 0);
         control.Anchor = AnchorStyles.Left;
         group.Controls.Add(control, 1, 0);
 

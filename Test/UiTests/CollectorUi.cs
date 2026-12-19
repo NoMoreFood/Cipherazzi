@@ -309,6 +309,7 @@ internal static class CollectorUi
         var controls = Descendants(dialog).ToArray();
         T Find<T>(Func<T, bool> match) where T : Control => controls.OfType<T>().Single(match);
         var mode = Find<ComboBox>(control => control.AccessibleName == "Collector Mode");
+        var traffic = Find<ComboBox>(control => control.AccessibleName == "Traffic to Capture");
         var journal = Find<TextBox>(control => control.AccessibleName == "Journal File");
         var capture = Find<TextBox>(control => control.AccessibleName == "Capture File to Replay");
         var keyLog = Find<TextBox>(control => control.AccessibleName == "TLS Key Log");
@@ -345,13 +346,16 @@ internal static class CollectorUi
             !command.Text.Contains("--replay"), "The live capture dialog is not ready to start: " +
             $"start {start.Enabled}, capture {capture.Visible}, processes {processes.Visible}, {command.Text}");
         Require(!endpoint.Enabled, "Endpoint-only collection is offered without Schannel events.");
+        traffic.SelectedIndex = 1;
         schannel.Checked = true;
         endpoint.Checked = true;
-        Require(!spy.Enabled && command.Text.Contains("--endpoint-only"),
-            "Endpoint-only collection can still be combined with HTTP Spy.");
+        Require(!spy.Enabled && command.Text.Contains("--endpoint-only") && !command.Text.Contains("--no-loopback"),
+            "Endpoint-only collection can still be combined with packet capture options.");
         schannel.Checked = false;
-        Require(!endpoint.Checked && spy.Enabled, "Clearing Schannel events left endpoint-only collection on.");
+        Require(!endpoint.Checked && spy.Enabled && command.Text.Contains("--no-loopback"),
+            "Leaving endpoint-only collection lost the live capture settings.");
         ToggleDecode(true);
+        var liveHint = keyLog.AccessibleDescription;
         keyLog.Text = Path.Combine(output, "new-live-keys.log");
         Require(keyLog.Visible && start.Enabled && command.Text.Contains("--keylog") &&
             Descendants(dialog).OfType<Button>().Any(button => button.Visible &&
@@ -367,7 +371,11 @@ internal static class CollectorUi
         Require(!start.Enabled && Descendants(dialog).OfType<Label>().Any(label =>
             label.Visible && label.Text.Contains("capture file")), "A missing capture file was accepted.");
         capture.Text = Path.Combine(fixtures, "httpspy.pcap");
+        Require(start.Enabled && !traffic.Visible && !command.Text.Contains("--no-loopback"),
+            "A hidden live traffic choice blocked replay or changed its arguments.");
         ToggleDecode(true);
+        Require(!string.IsNullOrWhiteSpace(keyLog.AccessibleDescription) && keyLog.AccessibleDescription != liveHint,
+            "The key log guidance did not change from live capture to replay.");
         ToggleDecode(false);
         ToggleDecode(true);
         checks.Add("HTTP Spy expands and collapses below the focused checkbox in one resize in live and replay modes");

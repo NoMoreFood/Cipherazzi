@@ -30,7 +30,6 @@ internal sealed class HttpSpyView : InvestigationView
         TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "Message Connection and Timings",
         Margin = new Padding(2, 0, 2, 2)
     };
-    private readonly ToolTip hints = new();
     private readonly FlowLayoutPanel findBar = new()
     {
         AutoSize = true, Dock = DockStyle.Fill, Visible = false, WrapContents = false
@@ -71,18 +70,23 @@ internal sealed class HttpSpyView : InvestigationView
         payload.FontChanged += (_, _) => FitPayload();
         payload.DpiChangedAfterParent += (_, _) => FitPayload();
         FitPayload();
-        var payloadLabel = new Label
-        {
-            Text = "&Payload",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(12, 0, 3, 0)
-        };
+        var payloadLabel = Hints.FieldLabel("&Payload", payload,
+            "Choose how to display request and response bodies. Automatic uses the message format. " +
+            "Changing the display leaves the stored bytes intact.");
+        payloadLabel.Margin = new Padding(12, 0, 3, 0);
         root.Controls.Add(PageToolbar(previous, next, payloadLabel, payload), 0, 2);
         var findNext = new CommandButton { Text = "Find Next", AutoSize = true };
         var closeFind = new CommandButton { Text = "Close", AutoSize = true };
-        findBar.Controls.AddRange([new Label { Text = "Find", AutoSize = true, Anchor = AnchorStyles.Left },
-            find, findNext, closeFind]);
+        var findLabel = Hints.FieldLabel("Find", find,
+            "Search the active request or response for text, ignoring case. Press Enter to find the next match.");
+        findBar.Controls.AddRange([findLabel, find, findNext, closeFind]);
+        Hints.SetHints(
+            (findNext, "Find the next match in this message, wrapping at the end (F3)."),
+            (closeFind, "Close the search bar and return to the message (Esc)."),
+            (previewRequest, "Open the captured request image in a resizable preview."),
+            (previewResponse, "Open the captured response image in a resizable preview."),
+            (saveRequest, "Save the captured request body to a file. A truncated capture contains only part of it."),
+            (saveResponse, "Save the captured response body to a file. A truncated capture contains only part of it."));
         root.Controls.Add(findBar, 0, 1);
         findNext.Click += (_, _) => FindNext();
         closeFind.Click += (_, _) => { findBar.Visible = false; findTarget?.Select(); };
@@ -344,7 +348,7 @@ internal sealed class HttpSpyView : InvestigationView
         detail = null;
         bodies = null;
         metadata.Text = "";
-        hints.SetToolTip(metadata, "");
+        Hints.SetToolTip(metadata, "");
         request.WordWrap = true;
         request.Text = message;
         response.Text = "";
@@ -493,7 +497,7 @@ internal sealed class HttpSpyView : InvestigationView
             $" → Server: {row.Server}" + (row.ServerServiceName.Length > 0 ? $" [{row.ServerServiceName}]" : "") +
             $" · Flow #{row.FlowId} (Seq {row.Sequence}) · Send: {row.SendMs:N1} ms | " +
             $"Wait (TTFB): {row.WaitMs:N1} ms | Receive: {row.ReceiveMs:N1} ms";
-        hints.SetToolTip(metadata, metadata.Text + (row.ClientPath.Length > 0 ? "\r\n" + row.ClientPath : "") +
+        Hints.SetToolTip(metadata, metadata.Text + (row.ClientPath.Length > 0 ? "\r\n" + row.ClientPath : "") +
             (row.Account.Length > 0 ? "\r\nAccount: " + row.Account : ""));
         ShowBodyActions(decoded.RequestFile, decoded.ResponseFile);
         if (summaryText.Length > 0)
@@ -617,12 +621,5 @@ internal sealed class HttpSpyView : InvestigationView
             grid.SetEmptyState(denied ? "Administrator Rights Are Needed" : "HTTP Spy Messages Are Unavailable",
                 denied ? "Start the viewer as an administrator to read decrypted traffic." :
                     "Refresh to try again.", "Refresh", RequestRefresh);
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            hints.Dispose();
-        base.Dispose(disposing);
     }
 }

@@ -25,11 +25,10 @@ internal sealed class ConnectionDialog : Form
         AutoSize = true
     };
     private readonly CheckBox trust = new() { Text = "&Trust Server Certificate", AutoSize = true };
-    private readonly Label message = new() { AutoSize = true, MaximumSize = new Size(550, 0), UseMnemonic = false };
+    private readonly Label message = new() { AutoSize = true, UseMnemonic = false };
     private readonly CommandButton connect = new() { Text = "&Connect", AutoSize = true };
     private readonly CommandButton load = new() { Text = "&Load Connection…", AutoSize = true };
     private readonly CommandButton save = new() { Text = "Sa&ve Connection…", AutoSize = true };
-    private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly TableLayoutPanel fields;
     private readonly CancellationTokenSource cancellation = new();
     private DatabaseSource? loaded;
@@ -39,85 +38,100 @@ internal sealed class ConnectionDialog : Form
     {
         Text = "Database Connection";
         UiLayout.ConfigureDialog(this, 580);
-        fields = UiLayout.DialogFields(11);
+        var hints = UiLayout.DialogHints(this);
+        fields = UiLayout.DialogFields(12);
+        fields.Dock = DockStyle.Top;
         provider.Items.AddRange(["SQLite", "SQL Server", "PostgreSQL"]);
-        fields.AddField("&Provider", provider, 0);
+        provider.AutoFitItems();
+        fields.AddField("&Provider", provider, 0, hints,
+            "Choose SQLite for a local journal or SQL Server or PostgreSQL for replicated observations.");
+        provider.Anchor = AnchorStyles.Left;
         file.AccessibleName = "SQLite Database Path";
-        var browse = new CommandButton { Text = "&Browse…" };
-        var fileRow = UiLayout.FilePicker(this, file, () => new OpenFileDialog
+        var fileRow = UiLayout.FilePicker(this, file, hints,
+            "Select an existing journal file (.db, .sqlite or .sqlite3).", () => new OpenFileDialog
         {
             Title = "Open Cipherazzi Database",
             Filter = UiLayout.DatabaseFilter,
             CheckFileExists = true
-        }, browse);
-        fields.AddField("&File", fileRow, 1);
-        fields.AddField("&Server", server, 2);
-        fields.AddField("P&ort", port, 3);
-        fields.AddField("&Database", database, 4);
-        fields.AddField("", integrated, 5);
-        fields.AddField("&User Name", user, 6);
-        fields.AddField("P&assword", password, 7);
+        }, "&Browse…");
+        fields.AddField("&File", file, 1, hints,
+            "Open an existing SQLite journal for reading. You can view it while collection runs.", fileRow);
+
+        // Keep the optional PostgreSQL port with its server.
+        var host = new TableLayoutPanel { AutoSize = true, ColumnCount = 3 };
+        host.StretchColumns(0);
+        server.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        server.Margin = Padding.Empty;
+        host.Controls.Add(server, 0, 0);
+        var portLabel = hints.FieldLabel("P&ort", port, "TCP port for PostgreSQL. The default is 5432.");
+        portLabel.Margin = new Padding(12, 0, 8, 0);
+        host.Controls.Add(portLabel, 1, 0);
+        port.Anchor = AnchorStyles.Left;
+        port.Margin = Padding.Empty;
+        host.Controls.Add(port, 2, 0);
+        fields.AddField("&Server", server, 2, hints,
+            @"Enter a host name or address. SQL Server also accepts a named instance such as server\instance.", host);
+        fields.AddField("&Database", database, 3, hints,
+            "Enter the name of the database that contains the replicated Cipherazzi observations.");
+
+        // Show authentication and transport settings only for server connections.
+        fields.AddWide(UiLayout.Heading(this, "Authentication"), 4);
+        integrated.Anchor = AnchorStyles.Left;
         integrated.Margin = new Padding(0, 3, 0, 3);
-        encryption.Margin = trust.Margin = new Padding(0, 3, 0, 3);
+        fields.AddWide(integrated, 5);
+        fields.AddField("&User Name", user, 6, hints, "Enter the database login for this server.");
+        fields.AddField("P&assword", password, 7, hints,
+            "Enter the password for the database login. Save Connection includes it in the encrypted file.");
+        fields.AddWide(UiLayout.Heading(this, "Connection Security"), 8);
         var security = new FlowLayoutPanel
         {
-            AutoSize = true,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false
+            AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false
         };
-        security.Controls.Add(encryption);
-        security.Controls.Add(trust);
-        fields.AddField("", security, 8);
-        fields.Controls.Add(message, 0, 9);
-        fields.SetColumnSpan(message, 2);
-        message.Margin = new Padding(0, 8, 0, 8);
-        message.Text = "View an existing capture journal or replicated server database. " +
-            "Saved connections are encrypted for your Windows account.";
-        var buttons = UiLayout.DialogButtons(out var cancel, load, save, connect);
-        fields.Controls.Add(buttons, 0, 10);
-        fields.SetColumnSpan(buttons, 2);
+        encryption.Margin = new Padding(0, 3, 0, 3);
+        trust.Margin = new Padding(18, 3, 0, 3);
+        security.Controls.AddRange([encryption, trust]);
+        fields.AddWide(security, 9);
+        message.Margin = new Padding(0, 8, 0, 4);
+        message.Text = "Connect opens an existing database. Collection runs separately.";
+        fields.AddWide(message, 10);
+        var buttons = UiLayout.DialogButtons(out var cancel, connect, load, save);
+        fields.AddWide(buttons, 11);
         Controls.Add(fields);
         AcceptButton = connect;
         CancelButton = cancel;
-
-        // Guide database selection and distinguish opening observations from starting collection.
         hints.SetHints(
-            (provider, "Choose SQLite for a local journal, or SQL Server or PostgreSQL for replicated captures."),
-            (file, "Path to an existing Cipherazzi journal. The viewer opens it read-only while collection runs."),
-            (browse, "Select an existing local capture journal (.db, .sqlite, or .sqlite3)."),
-            (server, "Host name or address of the database server. SQL Server also accepts a named instance."),
-            (port, "TCP port of the PostgreSQL server."),
-            (database, "Name of the server database containing replicated Cipherazzi observations."),
-            (integrated, "Connect to SQL Server using your current Windows account."),
-            (user, "Database login used to connect to the server."),
-            (password, "Password for the database login. Saved connections are encrypted for your Windows account."),
-            (encryption, "Require an encrypted connection to the database server."),
-            (trust, "Skip validation of the database server's certificate when encryption is required."),
-            (connect, "Open the database and display its captured observations."),
-            (load, "Load an encrypted connection saved by your Windows account on this computer."),
-            (save, "Save this server connection encrypted for your Windows account on this computer."));
+            (integrated, "Use your current Windows account for SQL Server. Clear to enter a database login instead."),
+            (encryption, "Require encryption in transit. Clearing this makes encryption optional for SQL Server " +
+                "and disables it for PostgreSQL."),
+            (trust, "Skip the server certificate check. The connection stays encrypted, but the server's identity " +
+                "is no longer verified. Leave this off to verify the server."),
+            (connect, "Check the connection and open the database in the viewer. This does not start collection."),
+            (load, "Fill in the fields from a protected connection file saved under your Windows account. " +
+                "Choose Connect to open it."),
+            (save, "Save the server settings, including any password, encrypted for your Windows account " +
+                "on this computer. This does not test the connection."),
+            (cancel, "Cancel any connection attempt and keep the current database open."));
 
         // Keep irrelevant authentication controls out of the tab order and the visible form.
         void UpdateFields()
         {
             var sqlite = provider.SelectedIndex == 0;
             var sqlServer = provider.SelectedIndex == 1;
-            for (var row = 1; row <= 8; ++row)
-            {
-                var visible = row switch
+            fields.SuspendLayout();
+            foreach (Control control in fields.Controls)
+                control.Visible = fields.GetRow(control) switch
                 {
                     1 => sqlite,
-                    3 => provider.SelectedIndex == 2,
                     5 => sqlServer,
                     6 or 7 => !sqlite && !(sqlServer && integrated.Checked),
-                    _ => !sqlite
+                    2 or 3 or 4 or 8 or 9 => !sqlite,
+                    _ => true
                 };
-                foreach (Control control in fields.Controls)
-                    if (fields.GetRow(control) == row)
-                        control.Visible = visible;
-            }
-            trust.Enabled = encryption.Checked;
+            portLabel.Visible = port.Visible = provider.SelectedIndex == 2;
+            trust.Visible = encryption.Checked;
             save.Visible = !sqlite;
+            fields.ResumeLayout();
         }
         provider.SelectedIndexChanged += (_, _) => UpdateFields();
         integrated.CheckedChanged += (_, _) => UpdateFields();
@@ -203,7 +217,7 @@ internal sealed class ConnectionDialog : Form
         {
             connect.Enabled = load.Enabled = save.Enabled = enabled;
             foreach (Control control in fields.Controls)
-                if (fields.GetColumn(control) == 1)
+                if (fields.GetColumn(control) == 1 || control == integrated || control == security)
                     control.Enabled = enabled;
         }
         connect.Click += async (_, _) =>
@@ -238,6 +252,7 @@ internal sealed class ConnectionDialog : Form
         };
         void UpdateTextMetrics()
         {
+            message.MaximumSize = new Size(MinimumSize.Width - LogicalToDeviceUnits(48), 0);
             port.Width = TextRenderer.MeasureText("65535", Font).Width +
                 SystemInformation.VerticalScrollBarWidth + 8 * DeviceDpi / UiTheme.DefaultDpi;
             fields.PerformLayout();
@@ -314,10 +329,7 @@ internal sealed class ConnectionDialog : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
-        {
-            hints.Dispose();
             cancellation.Dispose();
-        }
         base.Dispose(disposing);
     }
 }

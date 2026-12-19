@@ -73,11 +73,18 @@ internal sealed class ReadinessView : JournalView
         samples.AccessibleName = "Minimum Observations in Each Baseline Cohort";
         var load = new CommandButton { Text = "Lo&ad Baseline…", AutoSize = true };
         var tools = Toolbar();
-        tools.Controls.Add(Choice("&Time Range", window));
-        tools.Controls.Add(Choice("&Group By", dimension));
+        tools.Controls.Add(Choice("&Time Range", window, WindowHint));
+        tools.Controls.Add(Choice("&Group By", dimension,
+            "Choose how to group observations for readiness and baseline comparisons. " +
+            "The grouping determines which application and server columns appear."));
         tools.Controls.Add(capture);
         tools.Controls.Add(load);
-        tools.Controls.Add(Choice("&Min. Samples", samples));
+        tools.Controls.Add(Choice("&Min. Samples", samples,
+            "Require this many observations in both the baseline and current group to compare them. " +
+            "Smaller groups are marked as having insufficient samples."));
+        Hints.SetHints(
+            (capture, "Save the current readiness results as a JSON file and use them as the baseline."),
+            (load, "Compare current results with a saved baseline. Use the same grouping, filters and window length."));
         root = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
