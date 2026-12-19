@@ -364,6 +364,12 @@ internal static class Investigation
             "\uffff", 0, CancellationToken.None).Rows;
         Check(events.Count == 250 && events.All(row => row.Provider == "Investigation adapter"),
             "Typed endpoint filters preserve bounded paging and interpret client/server socket roles");
+        var exact = endpointQuery with
+        {
+            Conditions = [new(ObservationField.EventId, FilterComparison.Equals, events[^1].Id)]
+        };
+        Check(Insights.ReadEvents(database, exact, long.MaxValue, "\uffff", 0, default).Rows.Single().Id == events[^1].Id,
+            "A policy event ID opens one exact report within a repeated provider and server");
         var localhost = endpointQuery with
         {
             Conditions = [.. endpointQuery.Conditions, new(ObservationField.ClientAddress, FilterComparison.Equals,

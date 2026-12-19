@@ -16,7 +16,7 @@ public enum InvestigationTarget { Connections, Endpoints }
 public enum ObservationField
 {
     Computer, Process, ClientProcess, ServerProcess, ServerName, ClientAddress, ServerAddress,
-    ClientPort, ServerPort, ProcessId, Protocol, Transport, Cipher, Group, State, KeyClass, Provider
+    ClientPort, ServerPort, ProcessId, Protocol, Transport, Cipher, Group, State, KeyClass, Provider, CaptureId, FlowId, EventId
 }
 public enum FilterComparison { Contains, Equals, StartsWith, NotEquals, Observed, NotObserved }
 
@@ -26,7 +26,7 @@ public sealed record FieldFilter(ObservationField Field, FilterComparison Compar
     private const int MaximumPort = 65535;
 
     public bool Numeric => Field is ObservationField.ClientPort or ObservationField.ServerPort or
-        ObservationField.ProcessId;
+        ObservationField.ProcessId or ObservationField.FlowId;
     public bool NeedsValue => Comparison is not (FilterComparison.Observed or FilterComparison.NotObserved);
 
     internal void Validate()
@@ -37,9 +37,10 @@ public sealed record FieldFilter(ObservationField Field, FilterComparison Compar
                 $"Supply a supported filter and a value of at most {MaximumValueLength} characters.");
         if (Numeric && NeedsValue && (Comparison is not (FilterComparison.Equals or FilterComparison.NotEquals) ||
             !long.TryParse(Value, NumberStyles.None, CultureInfo.InvariantCulture, out var value) ||
-            value < 1 || value > (Field == ObservationField.ProcessId ? uint.MaxValue : MaximumPort)))
+            value < 1 || value > (Field == ObservationField.FlowId ? long.MaxValue :
+                Field == ObservationField.ProcessId ? uint.MaxValue : MaximumPort)))
             throw new InvalidDataException(
-                "Ports and process IDs require a positive number and an equality comparison.");
+                "Ports, flow IDs and process IDs require a positive number and an equality comparison.");
     }
 }
 
@@ -76,8 +77,8 @@ public sealed record Query(string Search, string Protocol, bool Incomplete, Page
         foreach (var condition in Conditions)
         {
             if (condition is null || target == InvestigationTarget.Connections &&
-                condition.Field == ObservationField.Provider)
-                throw new InvalidDataException("Provider conditions apply to endpoint reports.");
+                condition.Field is ObservationField.Provider or ObservationField.EventId)
+                throw new InvalidDataException("Provider and event ID conditions apply to endpoint reports.");
             condition.Validate();
         }
     }
@@ -198,6 +199,9 @@ internal static class InvestigationSql
             [ObservationSql.DestinationProcess, "c.destination_path"];
         string[] Fields(ObservationField field) => field switch
         {
+            ObservationField.CaptureId => [endpoint ? "e.run_id" : "c.run_id"],
+            ObservationField.FlowId => ["c.flow_id"],
+            ObservationField.EventId => ["e.id"],
             ObservationField.Computer => ["s.computer_name"],
             ObservationField.Process => endpoint ? [Json("assessment.process"), Json("assessment.path")] :
                 [ObservationSql.SourceProcess, "c.source_path",
@@ -245,6 +249,11 @@ internal static class InvestigationSql
         for (var index = 0; index < query.Conditions.Count; index++)
         {
             var condition = query.Conditions[index];
+            if (endpoint && condition.Field == ObservationField.FlowId)
+            {
+                predicates.Add("1=0");
+                continue;
+            }
             var fields = Fields(condition.Field);
             var httpHosts = !endpoint && condition.Field == ObservationField.ServerName;
             var empty = condition.Numeric ? "0" : "''";

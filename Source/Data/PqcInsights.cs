@@ -332,7 +332,11 @@ public sealed class PolicySummary
 }
 public sealed record PolicyExample(long Id, string Computer,
     string Application, string Peer, string Status, string Reasons,
-    string EndpointEventId = "", [property: System.Text.Json.Serialization.JsonIgnore] string ServerName = "");
+    string EndpointEventId = "", [property: System.Text.Json.Serialization.JsonIgnore] string ServerName = "")
+{
+    [System.Text.Json.Serialization.JsonIgnore] public string RunId { get; internal set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore] public long FlowId { get; internal set; }
+}
 public sealed record CoverageRow(string Computer, long Sessions, long Packets, long Losses, long Truncated,
     long InspectionLimits, long LastUpdatedUs, string Status);
 public sealed record PqcSnapshot(string DatabaseId, long Revision, string ScopeKey, long FromUs, long ToUs,
@@ -906,6 +910,23 @@ public static class PqcInsights
         foreach (var profile in ReadAdditionalAssessments(source, command, query, sinceUs, untilUs, compiled,
             readTls, application, cancellation))
             Assess(profile);
+        // Resolve representative IDs inside this snapshot. A pruned SQLite row ID can later be reused.
+        var examples = summaries.SelectMany(summary => summary.Examples).Where(example =>
+            example.EndpointEventId.Length == 0).ToLookup(example => example.Id);
+        foreach (var batch in examples.Select(group => group.Key).Chunk(MaximumPolicyExamples))
+        {
+            command.Parameters.Clear();
+            var ids = batch.Select(id => id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            command.CommandText = $"SELECT id,run_id,flow_id FROM {source.Prefix}connections " +
+                $"WHERE id IN ({string.Join(',', ids)})";
+            using var reader = command.ExecuteReader(cancellation);
+            while (reader.Read(cancellation))
+                foreach (var example in examples[Convert.ToInt64(reader[0])])
+                {
+                    example.RunId = reader.GetString(1);
+                    example.FlowId = Convert.ToInt64(reader[2]);
+                }
+        }
         var coverage = includeReadiness ? ReadCoverage(source, command, sinceUs, untilUs, cancellation) : [];
         transaction.Commit(cancellation);
         return new(databaseId, revision, query.ScopeKey + '\u001f' + dimension,

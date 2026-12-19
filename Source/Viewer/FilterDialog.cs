@@ -121,8 +121,8 @@ internal sealed class FilterDialog : Form
         conditions.AccessibleDescription = "Add a condition for each field to test. Every condition must match.";
         conditions.EditMode = DataGridViewEditMode.EditOnEnter;
         conditions.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        var fields = Enum.GetValues<ObservationField>().Where(field => target == InvestigationTarget.Endpoints ||
-            field != ObservationField.Provider).Select(field => new FieldChoice(field, field switch
+        var fields = Enum.GetValues<ObservationField>().Where(field => target == InvestigationTarget.Endpoints ?
+            field != ObservationField.FlowId : field is not (ObservationField.Provider or ObservationField.EventId)).Select(field => new FieldChoice(field, field switch
             {
                 ObservationField.ClientProcess => "Client Process",
                 ObservationField.ServerProcess => "Server Process",
@@ -131,6 +131,9 @@ internal sealed class FilterDialog : Form
                 ObservationField.ServerAddress => "Server Address",
                 ObservationField.ClientPort => "Client Port",
                 ObservationField.ServerPort => "Server Port",
+                ObservationField.EventId => "Event ID",
+                ObservationField.CaptureId => "Capture ID",
+                ObservationField.FlowId => "Flow ID",
                 ObservationField.ProcessId => "Process ID",
                 ObservationField.KeyClass => "Key Class",
                 ObservationField.State =>
@@ -390,6 +393,7 @@ internal sealed class FilterDialog : Form
             _ => "Match the whole field value."
         };
         value.ToolTipText = value.ReadOnly ? "This comparison only checks for a recorded value. Any entry is ignored." :
+            field == ObservationField.FlowId ? "Enter a positive numeric flow ID." :
             field == ObservationField.ProcessId ? "Enter a positive numeric process ID." :
             numeric ? "Enter a port number from 1 to 65535." :
                 $"Enter up to {FieldFilter.MaximumValueLength} characters. Wildcards are treated as literal text.";

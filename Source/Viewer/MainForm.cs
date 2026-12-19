@@ -975,11 +975,27 @@ internal sealed partial class MainForm : Form
                 ApplyFilters(query, InvestigationTarget.Connections);
             };
         if (view is PoliciesView policies)
+        {
+            policies.ExampleRequested += example =>
+            {
+                var endpoint = example.EndpointEventId.Length > 0;
+                tabs.SelectedIndex = endpoint ? 3 : 0;
+                var query = new Query("", "", false, PageCursor.Newest)
+                {
+                    Conditions = endpoint ?
+                        [new(ObservationField.EventId, FilterComparison.Equals, example.EndpointEventId)] :
+                        [new(ObservationField.CaptureId, FilterComparison.Equals, example.RunId),
+                         new(ObservationField.FlowId, FilterComparison.Equals,
+                             example.FlowId.ToString(System.Globalization.CultureInfo.InvariantCulture))]
+                };
+                ApplyFilters(query, endpoint ? InvestigationTarget.Endpoints : InvestigationTarget.Connections);
+            };
             policies.PoliciesChanged += async () =>
             {
                 views.OfType<ReadinessView>().FirstOrDefault()?.Reset();
                 await RefreshWorkspaceAsync(clear: true);
             };
+        }
         views.Add(view);
         tab.Tag = null;
 

@@ -192,6 +192,14 @@ internal static class ProtocolPolicies
         Check(snapshot.Policies.Single(policy => policy.Name == "SSH") is { Pass: 1, Violations: 1, Insufficient: 1 } &&
             snapshot.Policies.Single(policy => policy.Name == "SMB") is { Pass: 1, Violations: 1, Insufficient: 1 },
             "Viewer policy summaries preserve every protocol result");
+        var example = snapshot.Policies.Single(policy => policy.Name == "SSH").Examples.First();
+        var focus = query with
+        {
+            Conditions = [new(ObservationField.CaptureId, FilterComparison.Equals, example.RunId),
+                new(ObservationField.FlowId, FilterComparison.Equals, example.FlowId.ToString())]
+        };
+        Check(Database.Read(sourceDatabase, focus, default).Rows.Single().Id == example.Id,
+            "Policy evidence opens the exact captured flow");
         var policyOnly = PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application",
             policies, CancellationToken.None, includeReadiness: false);
         Check(policyOnly.Rows.Count == 0 && policyOnly.Coverage.Count == 0 &&

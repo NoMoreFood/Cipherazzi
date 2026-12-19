@@ -37,6 +37,7 @@ internal sealed class PoliciesView : JournalView
     private readonly List<CryptoPolicy> candidates;
     private List<PolicySummary> results = [];
     private bool fixedRange;
+    public event Action<PolicyExample>? ExampleRequested;
     public event Action? PoliciesChanged;
     protected override string ScopeKey => window.SelectedIndex.ToString();
 
@@ -141,10 +142,21 @@ internal sealed class PoliciesView : JournalView
             if (dialog.ShowDialog(this) == DialogResult.OK)
                 ApplyPolicies(dialog.FileName);
         };
-        examples.CellDoubleClick += (_, e) =>
+        // Navigate by capture identity even when many observations share a server name.
+        Hints.SetHints((examples, "Double-click or press Enter to open the exact observation or endpoint report."));
+        void OpenExample(int index)
         {
-            if (e.RowIndex >= 0 && examples.Rows[e.RowIndex].Tag is PolicyExample { ServerName.Length: > 0 } example)
-                Filter(example.ServerName);
+            if (index >= 0 && examples.Rows[index].Tag is PolicyExample example &&
+                (example.EndpointEventId.Length > 0 || example.RunId.Length > 0))
+                ExampleRequested?.Invoke(example);
+        }
+        examples.CellDoubleClick += (_, e) => OpenExample(e.RowIndex);
+        examples.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter || examples.CurrentRow is not { } row)
+                return;
+            e.SuppressKeyPress = true;
+            OpenExample(row.Index);
         };
         Selection();
     }
