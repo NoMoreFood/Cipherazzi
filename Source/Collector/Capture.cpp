@@ -336,26 +336,90 @@ struct Capture::Impl
         }
     }
 
+    void closeMonitor()
+    {
+        active.store(false);
+        if (session)
+            api.setActive(session, FALSE);
+        if (stream)
+        {
+            api.closeStream(stream);
+            stream = nullptr;
+        }
+        if (readerThread)
+        {
+            SetThreadPriority(readerThread, previousReaderPriority);
+            CloseHandle(readerThread);
+            readerThread = nullptr;
+        }
+        if (session)
+        {
+            api.closeSession(session);
+            session = nullptr;
+        }
+        attached.clear();
+        readerConfigured.store(false);
+        missedRead.store(0);
+    }
+
+    void activateMonitor()
+    {
+        active.store(true);
+        PacketMonitor::require(api.setActive(session, TRUE), "Packet Monitor activation");
+    }
+
     void refresh()
     {
-        if (!monitor)
+        if (!monitor || (session && !requested.empty()))
             return;
         const auto sources = api.sources(requested.empty() ? 1 : 0);
+        const bool restart = session != nullptr;
+        if (restart)
+        {
+            // A replacement adapter can invalidate a session's source list. Keep the parser and queue running.
+            if (std::ranges::all_of(sources, [&](const auto& source) { return attached.contains(source.id); }))
+                return;
+            closeMonitor();
+        }
+
+        // Select network sources and create a private capture session.
+        const auto name = L"Cipherazzi-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(GetTickCount64());
+        PacketMonitor::require(api.createSession(api.handle, name.c_str(), &session), "Packet Monitor session");
         for (const auto& source : sources)
         {
             if (!requested.empty() && std::ranges::find(requested, source.id) == requested.end())
                 continue;
-            if (!attached.contains(source.id))
-            {
+            if (attached.insert(source.id).second)
                 PacketMonitor::require(api.addSource(session, &source), "Packet Monitor source selection");
-                attached.insert(source.id);
-            }
         }
         if (attached.empty())
             throw std::runtime_error("No matching Packet Monitor capture sources; use --list-sources");
         for (const auto id : requested)
             if (!attached.contains(id))
                 throw std::runtime_error("Requested Packet Monitor source is unavailable: " + std::to_string(id));
+
+        // Limit the stream to protocols inspected by the collector.
+        PacketMonitor::Constraint constraint{};
+        wcscpy_s(constraint.name, L"TCP handshakes");
+        constraint.present = 1U << 5;
+        constraint.protocol = IpProtocolTcp;
+        PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor TCP filter");
+        wcscpy_s(constraint.name, L"QUIC handshakes");
+        constraint.protocol = IpProtocolUdp;
+        PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor UDP filter");
+        wcscpy_s(constraint.name, L"IPsec ESP");
+        constraint.protocol = IpProtocolEsp;
+        PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor ESP filter");
+        wcscpy_s(constraint.name, L"IPsec AH");
+        constraint.protocol = IpProtocolAh;
+        PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor AH filter");
+        const PacketMonitor::Configuration configuration{
+            this, eventCallback, dataCallback, 10, PacketMonitorCaptureLimit};
+        PacketMonitor::require(api.createStream(api.handle, &configuration, &stream), "Packet Monitor stream");
+        PacketMonitor::require(api.attach(session, stream), "Packet Monitor output attachment");
+        if (restart)
+            activateMonitor();
     }
 
     void start()
@@ -393,29 +457,7 @@ struct Capture::Impl
                 throw std::runtime_error("Could not configure packet capture timing");
             preciseTimer = true;
 
-            // Select network sources and create a private capture session.
-            const auto name = L"Cipherazzi-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-                std::to_wstring(GetTickCount64());
-            PacketMonitor::require(api.createSession(api.handle, name.c_str(), &session), "Packet Monitor session");
             refresh();
-            PacketMonitor::Constraint constraint{};
-            wcscpy_s(constraint.name, L"TCP handshakes");
-            constraint.present = 1U << 5;
-            constraint.protocol = IpProtocolTcp;
-            PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor TCP filter");
-            wcscpy_s(constraint.name, L"QUIC handshakes");
-            constraint.protocol = IpProtocolUdp;
-            PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor UDP filter");
-            wcscpy_s(constraint.name, L"IPsec ESP");
-            constraint.protocol = IpProtocolEsp;
-            PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor ESP filter");
-            wcscpy_s(constraint.name, L"IPsec AH");
-            constraint.protocol = IpProtocolAh;
-            PacketMonitor::require(api.addConstraint(session, &constraint), "Packet Monitor AH filter");
-            const PacketMonitor::Configuration configuration{
-                this, eventCallback, dataCallback, 10, PacketMonitorCaptureLimit};
-            PacketMonitor::require(api.createStream(api.handle, &configuration, &stream), "Packet Monitor stream");
-            PacketMonitor::require(api.attach(session, stream), "Packet Monitor output attachment");
         }
         if (!monitor || mode == CaptureMode::Combined)
             driver = std::make_unique<DivertCapture>([this](Bytes bytes, int64_t timestamp, bool local)
@@ -450,30 +492,14 @@ struct Capture::Impl
             }
         });
         if (monitor)
-        {
-            active.store(true);
-            PacketMonitor::require(api.setActive(session, TRUE), "Packet Monitor activation");
-        }
+            activateMonitor();
     }
 
     void stop()
     {
-        active.store(false);
-        if (session)
-            api.setActive(session, FALSE);
-        if (stream)
-        {
-            api.closeStream(stream);
-            stream = nullptr;
-        }
+        closeMonitor();
         if (driver)
             driver->stop();
-        if (readerThread)
-        {
-            SetThreadPriority(readerThread, previousReaderPriority);
-            CloseHandle(readerThread);
-            readerThread = nullptr;
-        }
         if (preciseTimer)
         {
             endPeriod(1);
@@ -483,11 +509,6 @@ struct Capture::Impl
         {
             SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &previousPower, sizeof(previousPower));
             powerChanged = false;
-        }
-        if (session)
-        {
-            api.closeSession(session);
-            session = nullptr;
         }
         if (worker.joinable())
         {
