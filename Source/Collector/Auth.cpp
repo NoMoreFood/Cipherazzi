@@ -1127,6 +1127,66 @@ bool digestMd5Directives(Bytes credentials, bool client, Json& fields)
     return true;
 }
 
+bool parseSnmp(Bytes message, Json& fields)
+{
+    // SNMP uses definite BER lengths. Keep community strings, USM identities and variable bindings out of evidence.
+    auto element = [](Bytes& input, uint8_t expected, Bytes& value)
+    {
+        uint8_t tag;
+        return derRead(input, tag, value, nullptr, false) && tag == expected;
+    };
+    auto number = [&](Bytes& input, int64_t& value)
+    {
+        Bytes raw;
+        return element(input, 2, raw) && raw.size() <= 4 && derInteger(raw, value);
+    };
+    Bytes body, ignored;
+    int64_t version;
+    if (!element(message, 0x30, body) || !message.empty() || !number(body, version))
+        return false;
+    if (version == 0 || version == 1)
+    {
+        uint8_t tag;
+        Bytes pdu, bindings;
+        int64_t value;
+        if (!element(body, 4, ignored) || !derRead(body, tag, pdu, nullptr, false) || !body.empty() ||
+            tag < 0xa0 || tag > (version ? 0xa8 : 0xa4))
+            return false;
+        if (tag == 0xa4)
+        {
+            if (version || !element(pdu, 6, ignored) || !element(pdu, 0x40, ignored) || ignored.size() != 4 ||
+                !number(pdu, value) || !number(pdu, value) || !element(pdu, 0x43, ignored))
+                return false;
+        }
+        else if (!number(pdu, value) || !number(pdu, value) || !number(pdu, value))
+            return false;
+        if (!element(pdu, 0x30, bindings) || !pdu.empty())
+            return false;
+        fields["snmp_version"] = version ? "2c" : "1";
+        return true;
+    }
+
+    // The message flags describe the requested security level, independent of successful verification.
+    Bytes header, flags, scoped;
+    int64_t id, maximum, model;
+    if (version != 3 || !element(body, 0x30, header) || !number(header, id) || id < 0 ||
+        !number(header, maximum) || maximum < 484 || !element(header, 4, flags) || flags.size() != 1 ||
+        !number(header, model) || model < 1 || !header.empty() || !element(body, 4, ignored))
+        return false;
+    const auto level = flags[0] & 3;
+    if ((flags[0] & 0xf8) || level == 2 || !element(body, level == 3 ? 4 : 0x30, scoped) ||
+        !body.empty() || scoped.empty())
+        return false;
+    if (level != 3 && (!element(scoped, 4, ignored) || !element(scoped, 4, ignored) ||
+        scoped.empty() || scoped[0] < 0xa0 || scoped[0] > 0xa8 || !element(scoped, scoped[0], ignored) ||
+        !scoped.empty()))
+        return false;
+    fields["snmp_version"] = "3";
+    fields["snmp_security_model"] = model;
+    fields["snmp_security_level"] = level == 3 ? "authPriv" : level == 1 ? "authNoPriv" : "noAuthNoPriv";
+    return true;
+}
+
 size_t ldapMessageSize(Bytes prefix, bool* incomplete)
 {
     // A message is a SEQUENCE that holds a message ID of one to four bytes and then one protocol operation.

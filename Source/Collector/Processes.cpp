@@ -1041,7 +1041,7 @@ void Processes::udpOwner(Observation& observation)
 
 void Processes::enrich(Observation& observation)
 {
-    if (observation.protocol == Observation::Protocol::Ipsec)
+    if (!observation.source.family || observation.protocol == Observation::Protocol::Ipsec)
         return;
     observation.sourceOwner = {};
     observation.destinationOwner = {};

@@ -142,6 +142,7 @@ private:
     [[nodiscard]] bool inspectLdap(const TransportPacket& packet, int64_t timestampUs);
     void sampleUdp(const TransportPacket& packet, int64_t timestampUs);
     Sink protocolSink();
+    void emitMessage(Observation& observation, std::shared_ptr<ProtocolEvidence> evidence);
     void emit(Observation& observation, std::string_view reason = {}, bool release = false);
     void retire(Flow& flow, std::string_view reason);
     void close(Flow& flow, std::string_view reason);

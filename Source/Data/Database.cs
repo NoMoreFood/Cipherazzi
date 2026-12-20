@@ -204,9 +204,10 @@ public static class Database
                     rows.Add(cached);
                     continue;
                 }
-                var ipv6 = Number("ip_version") == 6;
-                string Address(string name) => (ipv6 ? "[" + Text(name + "_address") + "]" :
-                    Text(name + "_address")) + ":" + Text(name + "_port");
+                var family = Number("ip_version");
+                string Address(string name) => family == 0 ? Text(name + "_address") :
+                    (family == 6 ? "[" + Text(name + "_address") + "]" : Text(name + "_address")) +
+                    ":" + Text(name + "_port");
                 string Owner(string side)
                 {
                     var pid = Text(side + "_pid");
@@ -261,6 +262,8 @@ public static class Database
                     "application_startup" => "Application startup",
                     "dns_observed" => "DNS message",
                     "radius_observed" => "RADIUS message",
+                    "eapol_observed" => "802.1X EAPOL frame",
+                    "snmp_observed" => "SNMP message",
                     "eap_tls_observed" => "RADIUS EAP-TLS",
                     "database_negotiation" => "Database negotiation",
                     "ipsec_headers_observed" => "IPsec headers observed",

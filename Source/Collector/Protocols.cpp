@@ -502,6 +502,14 @@ CryptoSummary summarizeProtocol(const Observation& observation)
             observation.protocol == Observation::Protocol::MongoDb || observation.protocol == Observation::Protocol::Mqtt ||
             (observation.protocol == Observation::Protocol::Amqp && data.value("amqp_client_layer", "") == "AMQP"))
             summary.encryption = "Unencrypted";
+        if (observation.protocol == Observation::Protocol::Eapol)
+            data["transport"] = "Ethernet";
+        if (observation.protocol == Observation::Protocol::Snmp)
+        {
+            const bool privacy = data.value("snmp_security_level", "") == "authPriv";
+            summary.encryption = privacy ? "SNMP privacy indicated" : "Unencrypted";
+            data["encryption"] = summary.encryption;
+        }
         if (observation.protocol == Observation::Protocol::Http)
         {
             const bool envelope = data.contains("winrm_encrypted_envelope");

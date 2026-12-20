@@ -42,6 +42,8 @@ std::string protocolName(Observation::Protocol protocol)
     case Observation::Protocol::Kafka: return "Kafka";
     case Observation::Protocol::Dns: return "DNS";
     case Observation::Protocol::Radius: return "RADIUS";
+    case Observation::Protocol::Snmp: return "SNMP";
+    case Observation::Protocol::Eapol: return "EAPOL";
     case Observation::Protocol::Ipsec: return "IPsec";
     default: return "TLS";
     }

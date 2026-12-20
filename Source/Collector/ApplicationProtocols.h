@@ -4,6 +4,7 @@
 
 namespace Cipherazzi
 {
+[[nodiscard]] bool parseEapol(Bytes bytes, Json& fields);
 [[nodiscard]] bool parseRadius(Bytes bytes, bool client, Json& fields);
 enum class Startup { Unknown, Incomplete, Observed, Upgrade };
 [[nodiscard]] Startup parseKafka(Bytes bytes, FramedMessage& message);

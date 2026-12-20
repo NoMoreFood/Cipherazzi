@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <format>
 
 namespace Cipherazzi
 {
@@ -25,6 +26,10 @@ size_t EndpointEvent::memory() const
 
 std::string Endpoint::text() const
 {
+    // Link-layer observations have no IP endpoints.
+    if (!family)
+        return std::format("{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+            address[0], address[1], address[2], address[3], address[4], address[5]);
     char buffer[INET6_ADDRSTRLEN]{};
     InetNtopA(family == 4 ? AF_INET : AF_INET6, address.data(), buffer, sizeof(buffer));
     return buffer;

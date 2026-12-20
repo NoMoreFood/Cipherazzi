@@ -413,7 +413,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             "destination_address,destination_port,source_pid,source_process_started_us,"
             "destination_pid,destination_process_started_us,transport,ownership_until_us "
             "FROM connections WHERE run_id=?1 AND " + eligible + " AND "
-            "(" + time + ",id)>(?3,?4) AND tls_name<>'IPsec' AND " +
+            "(" + time + ",id)>(?3,?4) AND ip_version<>0 AND tls_name<>'IPsec' AND " +
             ownerPredicates[index] + " ORDER BY " + time + ",id LIMIT " + std::to_string(OwnerBatchLimit);
         ownerQueries_[index] = Sqlite::prepare(database, sql.c_str());
     }
@@ -423,7 +423,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             destination_pid=NULL,destination_process='',destination_path='',destination_process_started_us=NULL,
             destination_evidence='',destination_account='',destination_account_domain='',destination_account_sid='',
             destination_service_name='',change_revision=(SELECT revision FROM metadata)
-        WHERE run_id=? AND tls_name<>'IPsec' AND (
+        WHERE run_id=? AND ip_version<>0 AND tls_name<>'IPsec' AND (
             source_service_name<>'' OR destination_service_name<>'' OR
             (source_pid,source_process,source_path,source_process_started_us,source_evidence,
                 source_account,source_account_domain,source_account_sid) IS NOT (NULL,'','',NULL,'','','','') OR

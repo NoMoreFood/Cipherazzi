@@ -60,6 +60,7 @@ inline constexpr uint16_t EtherTypeIpv4 = 0x0800;
 inline constexpr uint16_t EtherTypeVlan = 0x8100;
 inline constexpr uint16_t EtherTypeIpv6 = 0x86dd;
 inline constexpr uint16_t EtherTypeQinQ = 0x88a8;
+inline constexpr uint16_t EtherTypeEapol = 0x888e;
 inline constexpr uint16_t EtherTypeRoceV1 = 0x8915;
 inline constexpr size_t Ipv4MinimumBytes = 20, Ipv6HeaderBytes = 40;
 inline constexpr uint16_t Ipv4OffsetMask = 0x1fff, Ipv4MoreFragments = 0x2000;
@@ -199,7 +200,8 @@ struct Observation
     enum class Protocol : uint8_t
     {
         Tls, Ssh, Unknown, WireGuard, Ike, OpenVpn, Smb, Rdp, Tds, Kerberos, Ldap, IkeV1, Http, Rpc, Smtp, Imap,
-        Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius, Redis, MongoDb, Mqtt, Amqp, Kafka
+        Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius, Redis, MongoDb, Mqtt, Amqp, Kafka,
+        Snmp, Eapol
     };
     Protocol protocol{Protocol::Tls};
     bool udp{};

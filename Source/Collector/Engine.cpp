@@ -40,6 +40,23 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
     // Only native RoCE and UDP need a queue-pair lookup. Leave ordinary packets on the decoder path.
     auto ip = bytes;
     const auto type = kind == PacketKind::Ethernet ? stripEthernet(ip) : std::nullopt;
+    if (type == EtherTypeEapol)
+    {
+        // EAPOL is link-local. Keep the actual MAC direction without inventing IP endpoints or process owners.
+        auto evidence = std::make_shared<ProtocolEvidence>();
+        if (parseEapol(ip, evidence->fields))
+        {
+            Observation observation;
+            observation.protocol = Observation::Protocol::Eapol;
+            observation.source.family = observation.destination.family = 0;
+            std::copy_n(bytes.begin(), 6, observation.destination.address.begin());
+            std::copy_n(bytes.begin() + 6, 6, observation.source.address.begin());
+            observation.firstUs = observation.lastUs = timestampUs;
+            observation.closeReason = "Ethernet frame observed";
+            emitMessage(observation, std::move(evidence));
+        }
+        return;
+    }
     const bool network = kind == PacketKind::Ip || type == EtherTypeIpv4 || type == EtherTypeIpv6;
     const bool ipv4 = network && ip.size() >= Ipv4MinimumBytes && (ip[0] >> 4) == 4;
     const bool ipv6 = network && ip.size() >= Ipv6HeaderBytes && (ip[0] >> 4) == 6;
@@ -132,7 +149,9 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::Kafka:
         return "application_startup";
     case Protocol::Dns: return "dns_observed";
-    case Protocol::Radius: return fields.contains("eap_method") ? "eap_tls_observed" : "radius_observed";
+    case Protocol::Snmp: return "snmp_observed";
+    case Protocol::Eapol: return "eapol_observed";
+    case Protocol::Radius: return fields.value("eap_method_id", 0) == 13 ? "eap_tls_observed" : "radius_observed";
     case Protocol::Ipsec:
         return "ipsec_headers_observed";
     case Protocol::Http:
@@ -606,25 +625,32 @@ bool Engine::inspectDatagram(const TransportPacket& packet, int64_t timestampUs)
     const auto from = packet.source.port, to = packet.destination.port;
     const bool dns = from == 53 || to == 53;
     const auto radius = [](uint16_t port) { return port == 1812 || port == 1813 || port == 1645 || port == 1646; };
-    if (packet.truncated || (!dns && !radius(from) && !radius(to)))
+    const auto snmp = [](uint16_t port) { return port == 161 || port == 162; };
+    const bool management = !dns && (snmp(from) || snmp(to));
+    if (packet.truncated || (!dns && !management && !radius(from) && !radius(to)))
         return false;
-    const bool client = dns ? to == 53 : radius(to);
+    const bool client = dns ? to == 53 : management ? snmp(to) : radius(to);
     auto evidence = std::make_shared<ProtocolEvidence>();
     if (!(dns ? parseDns(packet.payload, client, evidence->fields) :
-        parseRadius(packet.payload, client, evidence->fields)))
+        management ? parseSnmp(packet.payload, evidence->fields) : parseRadius(packet.payload, client, evidence->fields)))
         return false;
-    evidence->measure();
     auto observation = datagramObservation(packet, timestampUs, client,
-        dns ? Observation::Protocol::Dns : Observation::Protocol::Radius);
-    observation.endedUs = timestampUs;
+        dns ? Protocol::Dns : management ? Protocol::Snmp : Protocol::Radius);
     observation.closeReason = "UDP datagram observed; connection outcome unknown";
+    emitMessage(observation, std::move(evidence));
+    return true;
+}
+
+void Engine::emitMessage(Observation& observation, std::shared_ptr<ProtocolEvidence> evidence)
+{
+    evidence->measure();
     observation.application = std::move(evidence);
+    observation.endedUs = observation.lastUs;
     if (admitFlow(observation.memory()))
     {
         observation.flowId = ++nextId_;
         emit(observation, {}, true);
     }
-    return true;
 }
 
 bool Engine::inspectKerberos(const TransportPacket& packet, int64_t timestampUs)

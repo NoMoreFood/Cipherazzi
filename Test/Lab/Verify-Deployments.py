@@ -35,9 +35,22 @@ def messaging(rows):
                for _, n, f in rows if n == "Kafka"), "Kafka SASL"
 
 
+def authentication(rows):
+    for protocol in ("EAPOL", "RADIUS"):
+        events = [f for _, n, f in rows if n == protocol]
+        methods = {"EAP-TLS", "PEAP", "EAP-TTLS"}
+        assert methods <= {f.get("eap_method") for f in events if f.get("eap_tls_client_hello")}, protocol
+        assert methods <= {f.get("eap_method") for f in events if f.get("eap_tls_selected_cipher")}, protocol
+        assert any(f.get("eap_tls_more_fragments") and f.get("eap_tls_selected_version") for f in events)
+        assert sum(f.get("eap_code") == 3 for f in events) >= len(methods), protocol
+    assert sum(f.get("radius_operation") == "Access-Accept" for _, _, f in rows) >= 3
+    assert {"1", "2c", "3"} <= {f.get("snmp_version") for _, n, f in rows if n == "SNMP"}
+    assert {"noAuthNoPriv", "authNoPriv", "authPriv"} <= {f.get("snmp_security_level") for _, _, f in rows}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    suites = {suite.__name__: suite for suite in (windows, messaging)}
+    suites = {suite.__name__: suite for suite in (windows, messaging, authentication)}
     parser.add_argument("suite", choices=suites)
     parser.add_argument("journals", nargs="+", type=Path)
     args = parser.parse_args()

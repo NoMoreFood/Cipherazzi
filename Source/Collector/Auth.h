@@ -4,6 +4,8 @@
 
 namespace Cipherazzi
 {
+[[nodiscard]] bool parseSnmp(Bytes message, Json& fields);
+
 // Total encoded size of a Kerberos message (tag, length, and content) read from its first bytes; zero if implausible.
 // `incomplete` is set when a plausible prefix ends before its length does.
 size_t kerberosMessageSize(Bytes prefix, bool* incomplete = nullptr);

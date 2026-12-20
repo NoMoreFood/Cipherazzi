@@ -203,6 +203,25 @@ void coverageExtensions()
     require(!bounded.feed(oversized, [](Bytes, const Json&, bool) { return true; }) && bounded.limited() &&
         bounded.memory() < 1024, "Database startup trusted an oversized frame");
 
+    // VLAN-tagged EAPOL can carry identity bytes and Ethernet padding without any IP socket.
+    {
+        Counters counters;
+        std::vector<Observation> frames;
+        Engine engine(counters, [&](Observation row) { frames.push_back(std::move(row)); });
+        Buffer frame{1, 128, 194, 0, 0, 3, 2, 3, 4, 5, 6, 7, 0x81, 0, 0, 1, 0x88, 0x8e,
+            2, 0, 0, 11, 2, 1, 0, 11, 1, 's', 'e', 'c', 'r', 'e', 't'};
+        engine.packet(Bytes(frame).first(frame.size() - 1), PacketKind::Ethernet, 1000);
+        frame.resize(60, 0);
+        engine.packet(frame, PacketKind::Ethernet, 1001);
+        frame[19] = 3;
+        engine.packet(frame, PacketKind::Ethernet, 1002);
+        require(frames.size() == 1 && frames[0].protocol == Observation::Protocol::Eapol &&
+            frames[0].source.text() == "02:03:04:05:06:07" && !frames[0].source.family &&
+            frames[0].application->fields.value("eap_method_id", 0) == 1 &&
+            frames[0].application->fields.dump().find("secret") == std::string::npos,
+            "EAPOL inspection lost the Ethernet boundary or retained the supplicant identity");
+    }
+
     // IPsec directions and SPIs remain distinct, while opaque payloads never imply known algorithms.
     auto ip = [](bool ipv6, uint8_t protocol, const Buffer& payload)
     {

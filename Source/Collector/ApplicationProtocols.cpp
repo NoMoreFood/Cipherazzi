@@ -5,6 +5,21 @@
 
 namespace Cipherazzi
 {
+static bool parseEap(Bytes eap, Json& fields);
+
+bool parseEapol(Bytes bytes, Json& fields)
+{
+    // EAPOL length excludes link padding. Ignore key frames and vendor-specific payloads.
+    if (bytes.size() < 4 || bytes[0] < 1 || bytes[0] > 3 || bytes[1] > 2)
+        return false;
+    const auto size = be16(bytes, 2);
+    if (size > bytes.size() - 4 || (bytes[1] ? size != 0 : !parseEap(bytes.subspan(4, size), fields)))
+        return false;
+    fields["eapol_version"] = bytes[0];
+    fields["eapol_type"] = bytes[1] == 0 ? "EAP" : bytes[1] == 1 ? "Start" : "Logoff";
+    return true;
+}
+
 bool parseRadius(Bytes bytes, bool client, Json& fields)
 {
     // Limit collection to complete RADIUS packets and public authentication method metadata.
@@ -38,8 +53,11 @@ bool parseRadius(Bytes bytes, bool client, Json& fields)
     if (fragments.empty())
         return true;
 
-    // Concatenate EAP-Message attributes within this packet only. Never retain identities or TLS fragments.
-    const Bytes eap(fragments);
+    return parseEap(fragments, fields);
+}
+
+static bool parseEap(Bytes eap, Json& fields)
+{
     if (eap.size() < 4 || be16(eap, 2) != eap.size() || eap[0] < 1 || eap[0] > 4 ||
         (eap[0] > 2 ? eap.size() != 4 : eap.size() < 5))
         return false;
@@ -47,18 +65,22 @@ bool parseRadius(Bytes bytes, bool client, Json& fields)
     if (eap.size() == 4)
         return true;
     fields["eap_method_id"] = eap[4];
-    if (eap[4] != 13)
+    const auto method = eap[4];
+    if (method != 13 && method != 21 && method != 25)
         return true;
-    if (eap.size() < 6 || (eap[5] & 0x1f))
+    if (eap.size() < 6 || (eap[5] & (method == 13 ? 0x1f : 0x18)))
         return false;
-    fields["eap_method"] = "EAP-TLS";
+    fields["eap_method"] = method == 13 ? "EAP-TLS" : method == 21 ? "EAP-TTLS" : "PEAP";
     fields["eap_tls_start"] = (eap[5] & 0x20) != 0;
     fields["eap_tls_more_fragments"] = (eap[5] & 0x40) != 0;
     const size_t offset = (eap[5] & 0x80) ? 10 : 6;
     if (eap.size() < offset || (offset == 10 && be32(eap, 6) < eap.size() - offset))
         return false;
     const auto tls = eap.subspan(offset);
-    if ((eap[5] & 0x60) || tls.size() < 9 || tls[0] != 22 || tls[1] != 3 || !isTlsHello(tls[5]))
+    // A fragmented flight can begin with a complete hello followed by a partial certificate record.
+    // Inspect only the complete hello in this packet, without joining unrelated authentication exchanges.
+    if ((eap[5] & 0x20) || tls.size() < 9 || tls[0] != 22 || tls[1] != 3 || !isTlsHello(tls[5]) ||
+        (tls[5] == TlsClientHello) != (eap[0] == 2))
         return true;
     const auto length = be32(tls, 5) & 0xffffff;
     if (be16(tls, 3) > tls.size() - 5 || length + 4 > be16(tls, 3))
@@ -67,7 +89,7 @@ bool parseRadius(Bytes bytes, bool client, Json& fields)
     hello.type = tls[5];
     hello.client = hello.type == TlsClientHello;
     if (!parseHello(tls.subspan(9, length), hello))
-        return false;
+        return true;
     if (hello.client)
         fields["eap_tls_client_hello"] = true;
     else if (!hello.retry)

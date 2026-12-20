@@ -71,6 +71,24 @@ def main():
     capture.tcp(client, server, 41223, 4443, [(True, alpn(hello, b'h2', b'dot')), (False, alpn(reply, b'dot'))])
     capture.tcp(client, server, 41224, 4443, [(True, alpn(hello, b'h2', b'dot'))])
 
+    # SNMP security levels belong to individual messages. A privacy bit alone is invalid.
+    def element(tag, value):
+        return bytes([tag, len(value)]) + value
+
+    def snmp(flags):
+        header = bytes.fromhex('020101020205dc0401') + bytes([flags]) + bytes.fromhex('020103')
+        return element(0x30, b'\x02\x01\x03' + element(0x30, header) + element(4, marker) + element(4, marker))
+
+    capture.udp(client, server, 41230, 161, snmp(7))
+    capture.udp(client, server, 41231, 161, snmp(6))
+    capture.udp(client, server, 41232, 161, snmp(7)[:-1])
+
+    # An EAP-TLS flight can include a complete ServerHello before the remaining certificate fragments.
+    flight = struct.pack('!BBHBBI', 1, 9, 10 + len(reply), 13, 0xc0, len(reply) + 800) + reply
+    for port, part in [(41233, flight), (41234, flight[:-1])]:
+        capture.udp(server, client, 1812, port,
+                    struct.pack('!BBH', 11, 9, 22 + len(part)) + bytes(16) + bytes([79, len(part) + 2]) + part)
+
     # Kafka negotiation may span multiple requests. Omit client IDs and stop before authentication data.
     def kafka(api, version, payload):
         header = struct.pack('!HHIH', api, version, 1, len(marker)) + marker
@@ -114,6 +132,10 @@ def main():
         assert rows[41225][0] == 'Kafka' and rows[41225][1]['kafka_api_versions_request'] == 3
         assert rows[41225][1]['kafka_sasl_requested'] == 'PLAIN'
         assert 41226 not in rows and rows[41227][0] == 'TLS 1.0'
+        assert rows[41230][0] == 'SNMP' and rows[41230][1]['snmp_security_level'] == 'authPriv'
+        assert 41231 not in rows and 41232 not in rows
+        assert rows[41233][1]['eap_tls_more_fragments'] and 'eap_tls_selected_version' in rows[41233][1]
+        assert 41234 not in rows
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 
