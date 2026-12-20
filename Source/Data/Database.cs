@@ -264,6 +264,8 @@ public static class Database
                     "radius_observed" => "RADIUS message",
                     "eapol_observed" => "802.1X EAPOL frame",
                     "snmp_observed" => "SNMP message",
+                    "stun_observed" => "STUN message",
+                    "turn_observed" => "TURN control message",
                     "eap_tls_observed" => "RADIUS EAP-TLS",
                     "database_negotiation" => "Database negotiation",
                     "ipsec_headers_observed" => "IPsec headers observed",

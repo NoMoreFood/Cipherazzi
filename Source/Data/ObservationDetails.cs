@@ -569,6 +569,8 @@ public static class ObservationDetails
                 field.Name.StartsWith("kafka_", StringComparison.Ordinal) ? "Kafka Startup" :
                 field.Name.StartsWith("amqp_", StringComparison.Ordinal) ? "AMQP Startup" :
                 field.Name.StartsWith("dns_", StringComparison.Ordinal) ? "DNS Transport" :
+                field.Name.StartsWith("stun_", StringComparison.Ordinal) ? "STUN" :
+                field.Name.StartsWith("turn_", StringComparison.Ordinal) ? "TURN" :
                 field.Name.StartsWith("snmp_", StringComparison.Ordinal) ? "SNMP" :
                 field.Name.StartsWith("eapol_", StringComparison.Ordinal) ? "802.1X" :
                 field.Name.StartsWith("radius_", StringComparison.Ordinal) ? "RADIUS" :

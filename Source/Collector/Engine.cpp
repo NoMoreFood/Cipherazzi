@@ -149,6 +149,8 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::Kafka:
         return "application_startup";
     case Protocol::Dns: return "dns_observed";
+    case Protocol::Stun: return "stun_observed";
+    case Protocol::Turn: return "turn_observed";
     case Protocol::Snmp: return "snmp_observed";
     case Protocol::Eapol: return "eapol_observed";
     case Protocol::Radius: return fields.value("eap_method_id", 0) == 13 ? "eap_tls_observed" : "radius_observed";
@@ -628,15 +630,19 @@ bool Engine::inspectDatagram(const TransportPacket& packet, int64_t timestampUs)
     const auto radius = [](uint16_t port) { return port == 1812 || port == 1813 || port == 1645 || port == 1646; };
     const auto snmp = [](uint16_t port) { return port == 161 || port == 162; };
     const bool management = !dns && (snmp(from) || snmp(to));
-    if (packet.truncated || (!dns && !management && !radius(from) && !radius(to)))
+    const auto bytes = packet.payload;
+    const bool stun = bytes.size() >= 20 && !(bytes[0] & 0xc0) && be32(bytes, 4) == 0x2112a442;
+    if (packet.truncated || (!stun && !dns && !management && !radius(from) && !radius(to)))
         return false;
-    const bool client = dns ? to == 53 : management ? snmp(to) : radius(to);
     auto evidence = std::make_shared<ProtocolEvidence>();
-    if (!(dns ? parseDns(packet.payload, client, evidence->fields) :
-        management ? parseSnmp(packet.payload, evidence->fields) : parseRadius(packet.payload, client, evidence->fields)))
+    auto& fields = evidence->fields;
+    const bool client = stun ? !(bytes[0] & 1) : dns ? to == 53 : management ? snmp(to) : radius(to);
+    if (!(stun ? parseStun(bytes, fields) : dns ? parseDns(bytes, client, fields) :
+        management ? parseSnmp(bytes, fields) : parseRadius(bytes, client, fields)))
         return false;
-    auto observation = datagramObservation(packet, timestampUs, client,
-        dns ? Protocol::Dns : management ? Protocol::Snmp : Protocol::Radius);
+    const auto protocol = stun ? (fields.contains("turn_method") ? Protocol::Turn : Protocol::Stun) :
+        dns ? Protocol::Dns : management ? Protocol::Snmp : Protocol::Radius;
+    auto observation = datagramObservation(packet, timestampUs, client, protocol);
     observation.closeReason = "UDP datagram observed; connection outcome unknown";
     emitMessage(observation, std::move(evidence));
     return true;

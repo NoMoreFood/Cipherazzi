@@ -48,9 +48,22 @@ def authentication(rows):
     assert {"noAuthNoPriv", "authNoPriv", "authPriv"} <= {f.get("snmp_security_level") for _, _, f in rows}
 
 
+def internet(rows):
+    upgrades = {f.get("starttls_protocol") for _, n, f in rows
+                if n.startswith("TLS ") and f.get("starttls_result") == "Accepted"}
+    assert {"SMTP", "IMAP", "POP3", "FTP", "XMPP"} <= upgrades, upgrades
+    assert {465, 993, 995, 443} <= {p for p, n, _ in rows if n.startswith("TLS ")}, "Direct TLS"
+    assert {"UDP", "TCP"} <= {f.get("transport") for _, n, f in rows if n == "DNS"}
+    assert {"DoT offered", "DoQ offered"} <= {f.get("dns_transport") for _, _, f in rows}
+    assert any(f.get("stun_ice_role") and f.get("stun_integrity_sha1_present") for _, _, f in rows), "ICE"
+    assert any(f.get("turn_method") == "Allocate" and f.get("stun_message_class") == "Success response"
+               for _, _, f in rows), "TURN allocation"
+    assert any(n.startswith("DTLS ") and 1 in f.get("srtp_offered_profiles", []) for _, n, f in rows), "DTLS-SRTP"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    suites = {suite.__name__: suite for suite in (windows, messaging, authentication)}
+    suites = {suite.__name__: suite for suite in (windows, messaging, authentication, internet)}
     parser.add_argument("suite", choices=suites)
     parser.add_argument("journals", nargs="+", type=Path)
     args = parser.parse_args()

@@ -9,5 +9,6 @@ namespace Cipherazzi
 enum class Startup { Unknown, Incomplete, Observed, Upgrade };
 [[nodiscard]] Startup parseKafka(Bytes bytes, FramedMessage& message);
 [[nodiscard]] Startup parseStartup(Bytes bytes, uint16_t port, bool server, FramedMessage& message);
+[[nodiscard]] bool parseStun(Bytes bytes, Json& fields);
 [[nodiscard]] bool parseDns(Bytes bytes, bool client, Json& fields);
 }

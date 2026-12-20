@@ -350,6 +350,45 @@ Startup parseStartup(Bytes bytes, uint16_t port, bool server, FramedMessage& mes
     return Startup::Unknown;
 }
 
+bool parseStun(Bytes bytes, Json& fields)
+{
+    // ICE connectivity checks use dynamic ports. Inspect only control methods after the cookie prefilter.
+    if (bytes.size() < 20 || be16(bytes, 2) != bytes.size() - 20 || bytes.size() % 4)
+        return false;
+    const auto type = be16(bytes, 0);
+    const auto method = type & ~0x0110;
+    const auto name = method == 1 ? "Binding" : method == 3 ? "Allocate" : method == 4 ? "Refresh" :
+        method == 8 ? "CreatePermission" : method == 9 ? "ChannelBind" : nullptr;
+    if (!name || ((type & 0x0110) == 0x10 && method != 1))
+        return false;
+    fields[method == 1 ? "stun_method" : "turn_method"] = name;
+    fields["stun_message_class"] = type & 0x100 ? (type & 0x10 ? "Error response" : "Success response") :
+        (type & 0x10 ? "Indication" : "Request");
+
+    // Attribute values can identify users and peers. Record only protection indicators and ICE roles.
+    for (auto attributes = bytes.subspan(20); !attributes.empty();)
+    {
+        const auto id = be16(attributes, 0), length = be16(attributes, 2);
+        const size_t size = 4 + ((length + 3) & ~3);
+        if (size > attributes.size())
+            return false;
+        if (id == 8 || id == 0x1c)
+        {
+            if (id == 8 ? length != 20 : (length < 16 || length > 32 || length % 4))
+                return false;
+            fields[id == 8 ? "stun_integrity_sha1_present" : "stun_integrity_sha256_present"] = true;
+        }
+        else if (id == 0x8029 || id == 0x802a)
+        {
+            if (length != 8 || method != 1 || fields.contains("stun_ice_role"))
+                return false;
+            fields["stun_ice_role"] = id == 0x8029 ? "Controlled" : "Controlling";
+        }
+        attributes = attributes.subspan(size);
+    }
+    return true;
+}
+
 bool parseDns(Bytes bytes, bool client, Json& fields)
 {
     // Validate a standard question and skip names and records without retaining their contents.

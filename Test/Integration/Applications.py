@@ -82,6 +82,17 @@ def main():
     capture.tcp(client, server, 41242, 5222, [(True, stream + b"<starttls xmlns='other'/>"),
                                             (False, stream + b'<proceed' + namespace)])
 
+    # ICE and TURN share STUN framing. Do not journal usernames, transaction IDs or relayed media.
+    def stun(method, attributes):
+        return struct.pack('!HHI', method, len(attributes), 0x2112a442) + bytes(12) + attributes
+
+    username = struct.pack('!HH', 6, len(marker)) + marker + b'\0\0'
+    binding = username + struct.pack('!HHQ', 0x802a, 8, 1) + struct.pack('!HH', 8, 20) + bytes(20)
+    capture.udp(client, server, 41250, 45001, stun(1, binding))
+    capture.udp(server, client, 3478, 41251, stun(0x103, username))
+    capture.udp(client, server, 41252, 3478, stun(3, binding[:-4]))
+    capture.udp(client, server, 41253, 3478, stun(0x16, username))
+
     # SNMP security levels belong to individual messages. A privacy bit alone is invalid.
     def element(tag, value):
         return bytes([tag, len(value)]) + value
@@ -151,6 +162,10 @@ def main():
         assert rows[41240][1]['starttls_result'] == 'Accepted' and rows[41240][1]['starttls_advertised']
         assert rows[41241][0] == 'XMPP' and rows[41241][1]['starttls_result'] == 'Rejected'
         assert 41242 not in rows
+        assert rows[41250][0] == 'STUN' and rows[41250][1]['stun_ice_role'] == 'Controlling'
+        assert rows[41250][1]['stun_integrity_sha1_present']
+        assert rows[41251][0] == 'TURN' and rows[41251][1]['turn_method'] == 'Allocate'
+        assert 41252 not in rows and 41253 not in rows
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 

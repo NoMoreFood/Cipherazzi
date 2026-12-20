@@ -45,6 +45,8 @@ std::string protocolName(Observation::Protocol protocol)
     case Observation::Protocol::Snmp: return "SNMP";
     case Observation::Protocol::Eapol: return "EAPOL";
     case Observation::Protocol::Xmpp: return "XMPP";
+    case Observation::Protocol::Stun: return "STUN";
+    case Observation::Protocol::Turn: return "TURN";
     case Observation::Protocol::Ipsec: return "IPsec";
     default: return "TLS";
     }
