@@ -944,8 +944,13 @@ public static class PqcInsights
             return "";
         if (!source.HasEvidenceColumns)
             return "1=1";
-        return mask == 0 ? "c.policy_fields IS NULL" :
-            $"(c.policy_fields IS NULL OR (c.policy_fields & {mask})<>0)";
+        if (mask == 0)
+            return "c.policy_fields IS NULL";
+
+        // Compare stored values directly so the optimizer can estimate the compact and detailed populations.
+        const int both = ApplicationBit | IdentityBit;
+        var match = mask == both ? "c.policy_fields<>0" : $"c.policy_fields IN ({mask},{both})";
+        return $"(c.policy_fields IS NULL OR {match})";
     }
 
     // Match public field names on SQLite's UTF-8 buffer before allocating strings or parsing entire documents.
