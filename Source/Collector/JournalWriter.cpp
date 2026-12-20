@@ -212,29 +212,40 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             change_revision INTEGER NOT NULL DEFAULT 0,
             UNIQUE(run_id, flow_id)
         ) STRICT;
-        CREATE INDEX IF NOT EXISTS connections_sni ON connections(sni);
+
+        -- Release superseded indexes in the schema transaction so their pages can be reused.
+        DROP INDEX IF EXISTS connections_sni;
+        DROP INDEX IF EXISTS connections_run_time;
+        DROP INDEX IF EXISTS connections_analytics;
+        DROP INDEX IF EXISTS connections_time;
+        DROP INDEX IF EXISTS connections_tuple_time;
+
         CREATE INDEX IF NOT EXISTS connections_changes ON connections(change_revision);
         CREATE INDEX IF NOT EXISTS sessions_changes ON capture_sessions(change_revision);
         CREATE INDEX IF NOT EXISTS sessions_time ON capture_sessions(started_us DESC);
-        CREATE INDEX IF NOT EXISTS connections_run_time ON connections(run_id,first_us);
-        CREATE INDEX IF NOT EXISTS connections_analytics ON connections
-            (run_id,first_us,tls_version,tls_name,group_name,alert,hello_latency_us,
-                source_process,destination_process,group_class,transport,handshake_confirmation,
-                coalesce(nullif(sni,''),http_host,''));
-        CREATE INDEX IF NOT EXISTS connections_time ON connections(first_us DESC,id DESC);
-        CREATE INDEX IF NOT EXISTS connections_tuple_time ON connections
-            (run_id,source_address,source_port,destination_address,destination_port,first_us);
+
+        -- The run cursor precedes the chart fields. Match the viewer's process expressions for covering reads.
+        CREATE INDEX IF NOT EXISTS connections_run_analytics ON connections
+            (run_id,first_us,id,tls_version,tls_name,group_name,alert,hello_latency_us,
+                CASE WHEN source_pid=4 AND source_process='' AND source_path='' THEN 'System' ELSE source_process END,
+                CASE WHEN destination_pid=4 AND destination_process='' AND destination_path=''
+                    THEN 'System' ELSE destination_process END,
+                group_class,transport,handshake_confirmation,coalesce(nullif(sni,''),http_host,''));
+
+        -- SQLite appends the integer primary key to each index. A reverse scan pages newest observations first.
+        CREATE INDEX IF NOT EXISTS connections_first_us ON connections(first_us);
+        CREATE INDEX IF NOT EXISTS connections_protocol_time ON connections(tls_name,first_us);
         CREATE INDEX IF NOT EXISTS connections_owner_tuple ON connections
-            (run_id,source_address,source_port,destination_address,destination_port,last_us,id);
-        CREATE INDEX IF NOT EXISTS connections_owner_source ON connections(run_id,source_pid,last_us,id)
+            (run_id,source_address,source_port,destination_address,destination_port,last_us);
+        CREATE INDEX IF NOT EXISTS connections_owner_source ON connections(run_id,source_pid,last_us)
             WHERE source_pid IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS connections_owner_destination ON connections(run_id,destination_pid,last_us,id)
+        CREATE INDEX IF NOT EXISTS connections_owner_destination ON connections(run_id,destination_pid,last_us)
             WHERE destination_pid IS NOT NULL;
         CREATE INDEX IF NOT EXISTS connections_leaf_history ON connections(
-            coalesce(nullif(sni,''),destination_address) COLLATE NOCASE,destination_port,transport,first_us,id)
+            coalesce(nullif(sni,''),destination_address) COLLATE NOCASE,destination_port,transport,first_us)
             WHERE certificate_sha256<>'';
         CREATE INDEX IF NOT EXISTS connections_ssh_history ON connections(
-            destination_address,destination_port,first_us,id) WHERE tls_name='SSH 2.0';
+            destination_address,destination_port,first_us) WHERE tls_name='SSH 2.0';
         CREATE TABLE IF NOT EXISTS certificates (
             sha256 TEXT PRIMARY KEY, metadata_json TEXT NOT NULL, der BLOB NOT NULL,
             change_revision INTEGER NOT NULL

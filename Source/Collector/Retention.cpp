@@ -34,7 +34,7 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
             max_bytes INTEGER NOT NULL, replication_required INTEGER NOT NULL
         ) STRICT;
         CREATE INDEX IF NOT EXISTS connections_retention_activity ON connections
-            (max(last_us,coalesce(ended_us,last_us)),id);
+            (max(last_us,coalesce(ended_us,last_us)));
         CREATE TABLE IF NOT EXISTS endpoint_certificates (
             event_id TEXT NOT NULL REFERENCES endpoint_events(id), sha256 TEXT NOT NULL REFERENCES certificates(sha256),
             PRIMARY KEY(event_id,sha256)
