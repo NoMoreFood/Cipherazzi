@@ -254,6 +254,7 @@ public static class Database
                     "rdp_negotiation" => "RDP negotiation",
                     "rdp_security_exchange" => "RDP security exchange",
                     "ldap_datagram" => "LDAP datagram",
+                    "winrm_envelope" => "WinRM encrypted envelope",
                     "http_authentication" => "HTTP authentication",
                     "http_observed" => "HTTP — unencrypted",
                     "http_tunnel" => "HTTP CONNECT tunnel",

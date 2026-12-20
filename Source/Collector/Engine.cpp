@@ -135,6 +135,8 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::Ipsec:
         return "ipsec_headers_observed";
     case Protocol::Http:
+        if (fields.contains("winrm_encrypted_envelope"))
+            return "winrm_envelope";
         if (fields.value("http_tunnel_established", false))
             return "http_tunnel";
         return fields.contains("http_basic_auth_observed") || fields.contains("http_basic_challenge_observed") ||
