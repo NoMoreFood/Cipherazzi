@@ -631,6 +631,45 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         mode_ = Mode::Direct;
         return releaseBuffer(remaining.empty() || sink({FramedMessage::Kind::Tls, remaining, {}}));
     };
+    // The XMPP stream is not line oriented. Consume only bounded opening tags up to the TLS handoff.
+    if ((servicePort_ == 5222 || servicePort_ == 5269) && !buffer_.empty() &&
+        (mode_ == Mode::Xmpp || (mode_ == Mode::Probe && buffer_.front() == '<')))
+    {
+        const std::string_view text(reinterpret_cast<const char*>(buffer_.data()), buffer_.size());
+        size_t cursor = 0;
+        while (cursor < text.size())
+        {
+            const auto start = text.find_first_not_of(" \t\r\n", cursor);
+            if (start == text.npos)
+                return releaseBuffer(true);
+            if (isTlsRecordType(buffer_[start]))
+                return handoffTls(Bytes(buffer_).subspan(start));
+            if (text[start] != '<' || text.substr(start).starts_with("<!"))
+            {
+                mode_ = Mode::Finished;
+                return releaseBuffer(true);
+            }
+            const auto end = text.find('>', start);
+            if (end == text.npos)
+            {
+                buffer_.erase(buffer_.begin(), buffer_.begin() + start);
+                return buffer_.size() <= MaximumTextLine;
+            }
+            const auto tag = text.substr(start + 1, end - start - 1);
+            cursor = end + 1;
+            if (mode_ == Mode::Probe && tag.starts_with("?xml "))
+                continue;
+            if (mode_ == Mode::Probe && !tag.starts_with("stream:stream "))
+                return handoffTls(Bytes(buffer_).subspan(start));
+            mode_ = Mode::Xmpp;
+            FramedMessage message;
+            message.kind = FramedMessage::Kind::Xmpp;
+            upgrade_->inspectXmpp(tag, httpDirection_, server_, message.fields);
+            if (!message.fields.empty() && !sink(message))
+                return false;
+        }
+        return releaseBuffer(true);
+    }
     const bool textPrefix = !buffer_.empty() &&
         (std::isalpha(buffer_[0]) || buffer_[0] == '+' || buffer_[0] == '*' ||
             (buffer_[0] >= '2' && buffer_[0] <= '5'));

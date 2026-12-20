@@ -31,6 +31,7 @@ struct FramedMessage
         Imap,
         Pop3,
         Ftp,
+        Xmpp,
         Redis, MongoDb, Mqtt, Amqp, Kafka, Dns,
         PostgreSql,
         MySql
@@ -82,7 +83,7 @@ private:
             if (isCleartextServicePort(port))
                 servicePort_ = port;
     }
-    enum class Mode { Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Kerberos, Ldap, Text, Rpc, Kafka, Finished };
+    enum class Mode { Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Kerberos, Ldap, Text, Rpc, Kafka, Xmpp, Finished };
     Mode mode_{};
     std::unique_ptr<IwarpStream> iwarp_;
     DatabaseNegotiation* databaseState_{};

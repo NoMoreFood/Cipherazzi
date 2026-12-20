@@ -163,7 +163,8 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 Observation::Protocol::Smtp : framed.kind == FramedMessage::Kind::Imap ?
                 Observation::Protocol::Imap : framed.kind == FramedMessage::Kind::Pop3 ?
                 Observation::Protocol::Pop3 : framed.kind == FramedMessage::Kind::Ftp ?
-                Observation::Protocol::Ftp : framed.kind == FramedMessage::Kind::PostgreSql ?
+                Observation::Protocol::Ftp : framed.kind == FramedMessage::Kind::Xmpp ?
+                Observation::Protocol::Xmpp : framed.kind == FramedMessage::Kind::PostgreSql ?
                 Observation::Protocol::PostgreSql : framed.kind == FramedMessage::Kind::MySql ?
                 Observation::Protocol::MySql : framed.kind == FramedMessage::Kind::Dns ?
                 Observation::Protocol::Dns : framed.kind == FramedMessage::Kind::Redis ?

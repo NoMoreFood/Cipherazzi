@@ -500,6 +500,52 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
     return true;
 }
 
+void UpgradeState::inspectXmpp(std::string_view element, int direction, bool server, Json& fields)
+{
+    // Only the TLS namespace on an XMPP negotiation element is evidence. Ignore stream identifiers and stanzas.
+    constexpr std::string_view space = " \r\n\t";
+    const auto name = element.substr(0, element.find_first_of(space));
+    if (name != "starttls" && name != "proceed" && name != "failure")
+        return;
+    element.remove_prefix(name.size());
+    auto skip = [&] { element.remove_prefix(std::min(element.size(), element.find_first_not_of(space))); };
+    skip();
+    if (!element.starts_with("xmlns"))
+        return;
+    element.remove_prefix(5);
+    skip();
+    if (element.empty() || element.front() != '=')
+        return;
+    element.remove_prefix(1);
+    skip();
+    if (element.empty() || (element.front() != '\'' && element.front() != '"'))
+        return;
+    const auto end = element.find(element.front(), 1);
+    if (end == element.npos || element.substr(1, end - 1) != "urn:ietf:params:xml:ns:xmpp-tls")
+        return;
+    element.remove_prefix(end + 1);
+    skip();
+    if (!element.empty() && element != "/")
+        return;
+
+    if (name == "starttls" && server)
+        fields["starttls_advertised"] = true;
+    else if (name == "starttls")
+    {
+        requester = direction;
+        fields["starttls_requested"] = true;
+        fields["starttls_result"] = "Requested";
+    }
+    else if (server && requester == 1 - direction)
+    {
+        requester = -1;
+        fields["starttls_result"] = name == "proceed" ? "Accepted" : "Rejected";
+    }
+    else
+        return;
+    fields["starttls_protocol"] = "XMPP";
+}
+
 void UpgradeState::inspect(Bytes bytes, CleartextProtocol protocol, int direction, bool server, Json& fields)
 {
     const auto line = trim(view(bytes));

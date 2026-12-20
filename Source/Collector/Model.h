@@ -201,7 +201,7 @@ struct Observation
     {
         Tls, Ssh, Unknown, WireGuard, Ike, OpenVpn, Smb, Rdp, Tds, Kerberos, Ldap, IkeV1, Http, Rpc, Smtp, Imap,
         Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius, Redis, MongoDb, Mqtt, Amqp, Kafka,
-        Snmp, Eapol
+        Snmp, Eapol, Xmpp
     };
     Protocol protocol{Protocol::Tls};
     bool udp{};

@@ -19,7 +19,7 @@ inline constexpr uint16_t PortPop3s = 995;
 
 constexpr bool isCleartextServicePort(uint16_t port) noexcept
 {
-    return port == PortFtp || port == PortSmtp || port == PortPop3 || port == PortImap ||
+    return port == 5222 || port == 5269 || port == PortFtp || port == PortSmtp || port == PortPop3 || port == PortImap ||
         port == PortSmtps || port == PortSubmission || port == PortFtps || port == PortImaps || port == PortPop3s;
 }
 
@@ -62,6 +62,7 @@ struct UpgradeState
     int requester{-1};
     bool offered{}, capabilities{};
     void inspect(Bytes bytes, CleartextProtocol protocol, int direction, bool server, Json& fields);
+    void inspectXmpp(std::string_view element, int direction, bool server, Json& fields);
 };
 
 CleartextProtocol identifyCleartext(Bytes prefix, uint16_t servicePort);

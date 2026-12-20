@@ -71,6 +71,17 @@ def main():
     capture.tcp(client, server, 41223, 4443, [(True, alpn(hello, b'h2', b'dot')), (False, alpn(reply, b'dot'))])
     capture.tcp(client, server, 41224, 4443, [(True, alpn(hello, b'h2', b'dot'))])
 
+    # XMPP streams use XML tags without line breaks. Require a matching request before accepting a reply.
+    stream = b"<stream:stream xmlns:stream='http://etherx.jabber.org/streams' id='private-marker'>"
+    namespace = b" xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>"
+    request = b'<starttls' + namespace
+    capture.tcp(client, server, 41240, 5222, [(True, stream), (False, stream + b'<stream:features>' +
+                request + b'</stream:features>'), (True, request[:9]), (True, request[9:]),
+                (False, b'<proceed' + namespace), (True, hello), (False, reply)])
+    capture.tcp(client, server, 41241, 5269, [(True, stream + request), (False, stream + b'<failure' + namespace)])
+    capture.tcp(client, server, 41242, 5222, [(True, stream + b"<starttls xmlns='other'/>"),
+                                            (False, stream + b'<proceed' + namespace)])
+
     # SNMP security levels belong to individual messages. A privacy bit alone is invalid.
     def element(tag, value):
         return bytes([tag, len(value)]) + value
@@ -136,6 +147,10 @@ def main():
         assert 41231 not in rows and 41232 not in rows
         assert rows[41233][1]['eap_tls_more_fragments'] and 'eap_tls_selected_version' in rows[41233][1]
         assert 41234 not in rows
+        assert rows[41240][0] == 'TLS 1.0' and rows[41240][1]['starttls_protocol'] == 'XMPP'
+        assert rows[41240][1]['starttls_result'] == 'Accepted' and rows[41240][1]['starttls_advertised']
+        assert rows[41241][0] == 'XMPP' and rows[41241][1]['starttls_result'] == 'Rejected'
+        assert 41242 not in rows
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 
