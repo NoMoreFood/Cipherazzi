@@ -519,6 +519,13 @@ public static class PqcInsights
             else
                 value = $"(SELECT {value} FROM {entries})";
         }
+        else if (lookup == CertificateLookup.Catalog && source.Provider == DatabaseProvider.SqlServer)
+        {
+            // Keep certificate decoding on the catalog side of the one-to-many join.
+            tables = "cipherazzi.connection_certificates l JOIN (SELECT TOP (9223372036854775807) " +
+                "p.sha256,facts.* FROM cipherazzi.certificates p CROSS APPLY " +
+                $"(SELECT {projection} FROM {entries}) facts) facts ON facts.sha256=l.sha256";
+        }
         else
             tables += source.Provider == DatabaseProvider.SqlServer ?
                 $" CROSS APPLY (SELECT {projection} FROM {entries}) facts" :
@@ -532,6 +539,12 @@ public static class PqcInsights
         };
     }
 
+    private static string CertificateChains(DatabaseSource source)
+    {
+        var aggregate = CertificateAggregate(source, CertificateLookup.Catalog, out var tables, out _);
+        return $"SELECT l.run_id,l.flow_id,{aggregate} AS facts FROM {tables} GROUP BY l.run_id,l.flow_id";
+    }
+
     internal static string SqliteCryptoProfile()
     {
         // The collector stores the profile fields as a column; keep only the endpoint report fields assessment reads.
@@ -543,81 +556,6 @@ public static class PqcInsights
             $"FROM JSONB_EACH(profile,'{reportsPath}') report " +
             $"WHERE JSON_TYPE(profile,'{reportsPath}')='array') ELSE JSONB_ARRAY(NULL) END) FROM " +
             "(SELECT c.crypto_profile AS profile))";
-    }
-
-    private static (string Profile, string Join) PostgresCryptoProfile(DatabaseSource source)
-    {
-        var projected = ProfileFields[..^1];
-        var maximumBytes = DatabaseSource.MaximumJsonEvidenceBytes;
-        var schema = string.Join(',', projected.Select(field => field + " TEXT")) + ",endpoint_confirmations JSONB";
-        var document = $"CASE WHEN octet_length(c.crypto_json)<={maximumBytes} THEN CASE WHEN " +
-            "c.crypto_json ~ '^[[:space:]]*[{]' AND " +
-            $"{source.PostgresInputValidator}(c.crypto_json,'jsonb') " +
-            "THEN c.crypto_json::jsonb END END";
-        var profileJoin = $" LEFT JOIN LATERAL (SELECT {document} AS evidence OFFSET 0) d ON true" +
-            $" LEFT JOIN LATERAL JSONB_TO_RECORD(d.evidence) x({schema}) ON true";
-        var endpointValues = string.Join(',', EndpointFields.Select(field => $"e.value->'{field}'"));
-        var endpointArray = "CASE WHEN jsonb_typeof(x.endpoint_confirmations)='array' " +
-            "THEN x.endpoint_confirmations WHEN x.endpoint_confirmations IS NULL OR " +
-            "x.endpoint_confirmations='null'::jsonb THEN '[]'::jsonb ELSE '[null]'::jsonb END";
-        var projectedReports = $"(SELECT JSON_AGG(JSON_BUILD_ARRAY({endpointValues}) ORDER BY e.ordinality) FROM " +
-            $"JSONB_ARRAY_ELEMENTS({endpointArray}) WITH ORDINALITY e(value,ordinality))";
-        var fieldsList = string.Join(',', projected.Select(field => $"x.{field}"));
-        return ($"CASE WHEN d.evidence IS NOT NULL THEN JSON_BUILD_ARRAY({fieldsList}," +
-            $"COALESCE({projectedReports},'[]'::json))::text END", profileJoin);
-    }
-
-    private static string SqlServerReadinessSql(string chains, string from, string where, string projection,
-        string groupedColumns)
-    {
-        static string Schema(IEnumerable<string> fields) =>
-            string.Join(',', fields.Select(field => $"[{field}] NVARCHAR(MAX) '$.{field}'"));
-        static string ArrayFields(IEnumerable<string> fields, string alias) =>
-            string.Join(",N',',", fields.Select(field => $"{alias}.[{field}]").Select(value =>
-                $"CASE WHEN {value} IS NULL THEN N'null' ELSE CONCAT(N'\"',STRING_ESCAPE({value},'json'),N'\"') END"));
-        const string whitespace = "NCHAR(9)+NCHAR(10)+NCHAR(13)+N' '";
-        const string crypto = "c.crypto_json";
-        var root = $"SUBSTRING({crypto},PATINDEX(N'%[^'+{whitespace}+N']%'," +
-            $"{crypto} COLLATE Latin1_General_100_BIN2),1)";
-        var input = $"CASE WHEN DATALENGTH({crypto})<={2 * DatabaseSource.MaximumJsonEvidenceBytes} THEN " +
-            $"CASE WHEN {root}=N'{{' AND ISJSON({crypto})=1 THEN {crypto} END END";
-        var fields = ProfileFields[..^1];
-        var rootSchema = Schema(fields) +
-            ",[endpoint_confirmations] NVARCHAR(MAX) '$.endpoint_confirmations' AS JSON," +
-            "[report_scalar] NVARCHAR(MAX) '$.endpoint_confirmations'";
-
-        // Stage bounded roots so report expansion and grouping each run once over the selected observations.
-        return $"""
-            {chains}
-            SELECT c.id,c.first_us,c.last_us,{projection},
-                CASE WHEN COALESCE(e.valid,CASE WHEN {input} IS NOT NULL THEN 1 END)=1 THEN
-                    CONCAT(N'[',{ArrayFields(fields, "e")}) END AS base_profile,
-                CASE WHEN e.endpoint_confirmations IS NULL THEN
-                         CASE WHEN e.report_scalar IS NULL THEN N'[]' ELSE N'[null]' END
-                     WHEN LEFT(TRIM({whitespace} FROM e.endpoint_confirmations),1)=N'[' THEN e.endpoint_confirmations
-                     ELSE N'[null]' END AS reports
-            INTO #cipherazzi_readiness_roots
-            FROM {from}
-            OUTER APPLY (SELECT TOP (1) x.*,1 AS valid FROM OPENJSON({input}) WITH ({rootSchema}) x) e
-            WHERE {where};
-
-            SELECT p.id,STRING_AGG(CONCAT(N'[',{ArrayFields(EndpointFields, "r")},N']'),',')
-                WITHIN GROUP (ORDER BY CONVERT(int,j.[key])) AS reports
-            INTO #cipherazzi_readiness_reports
-            FROM #cipherazzi_readiness_roots p
-            CROSS APPLY OPENJSON(p.reports) j
-            OUTER APPLY (SELECT TOP (1) x.* FROM
-                OPENJSON(CASE WHEN j.[type]=5 THEN j.value END) WITH ({Schema(EndpointFields)}) x) r
-            GROUP BY p.id;
-
-            WITH profiles AS
-                (SELECT p.*,CASE WHEN p.base_profile IS NOT NULL THEN
-                    CONCAT(p.base_profile,N',[',r.reports,N']]') END AS crypto_profile
-                 FROM #cipherazzi_readiness_roots p LEFT JOIN #cipherazzi_readiness_reports r ON r.id=p.id)
-            SELECT MIN(id),MIN(first_us),{groupedColumns},COUNT_BIG(*),MAX(last_us)
-                FROM profiles GROUP BY {groupedColumns} OPTION (HASH GROUP);
-            DROP TABLE #cipherazzi_readiness_reports,#cipherazzi_readiness_roots;
-            """;
     }
 
     private sealed class Assessment(FlowEvidence flow, FlowEvidence evidence, int port)
@@ -775,27 +713,29 @@ public static class PqcInsights
             // feed the grouping directly instead of filling a temporary table first.
             var streamed = local ? " LIMIT -1" : "";
             var selected = fields.Select(field => local && field == "crypto_profile" ? "JSON(crypto_profile)" : field);
-            var (cryptoProfile, cryptoJoin) = sqlServer ? ("", "") : local ?
-                (SqliteCryptoProfile(), "") : PostgresCryptoProfile(source);
+            var cryptoProfile = local ? SqliteCryptoProfile() : "c.crypto_profile";
             var aggregateChains = !local && scope == "1=1";
             var lookup = !local ? CertificateLookup.Direct :
                 scope == "1=1" ? CertificateLookup.Catalog : CertificateLookup.Cached;
             string certificateFacts, chains;
             var chainJoin = "";
+            var prepare = "";
             if (aggregateChains)
             {
+                // Separate SQL Server's ordered certificate aggregation from hash grouping the compact profiles.
                 certificateFacts = "chains.facts";
-                var aggregate = CertificateAggregate(source, CertificateLookup.Direct, out var tables, out _);
-                chains = $"""
-                    chains AS (SELECT l.run_id,l.flow_id,{aggregate} AS facts FROM {tables}
-                        GROUP BY l.run_id,l.flow_id),
-                    """;
-                var join = sqlServer ? "LEFT HASH JOIN" : "LEFT JOIN";
-                chainJoin = $" {join} chains ON chains.run_id=c.run_id AND chains.flow_id=c.flow_id";
+                var select = CertificateChains(source);
+                if (sqlServer)
+                    prepare = "CREATE TABLE #cipherazzi_chains(run_id nvarchar(128) COLLATE DATABASE_DEFAULT," +
+                        "flow_id bigint,facts nvarchar(max) COLLATE DATABASE_DEFAULT,PRIMARY KEY(run_id,flow_id));" +
+                        $"INSERT INTO #cipherazzi_chains {select} OPTION (MAX_GRANT_PERCENT=5);";
+                chains = sqlServer ? "" : $"chains AS ({select}),";
+                var table = sqlServer ? "#cipherazzi_chains chains" : "chains";
+                chainJoin = $" LEFT JOIN {table} ON chains.run_id=c.run_id AND chains.flow_id=c.flow_id";
             }
             else
                 certificateFacts = CertificateFacts(source, lookup, out chains);
-            var from = ConnectionsWithSessions(source) + chainJoin + cryptoJoin;
+            var from = ConnectionsWithSessions(source) + chainJoin;
             var observationColumns = $"s.computer_name,{ObservationSql.ProcessColumns}," +
                 "c.sni,c.destination_address,c.destination_port,c.tls_version,c.group_name," +
                 "c.key_exchange,c.authentication";
@@ -804,17 +744,19 @@ public static class PqcInsights
             var projection = $"{observationColumns},{certificateFacts} AS certificate_facts,c.ech_offered," +
                 $"{keyContext} AS key_context,c.cipher_id," +
                 "CASE WHEN c.encryption='NULL' THEN 0 ELSE c.key_bits END AS key_bits";
-            var sqlChains = aggregateChains && sqlServer ? "WITH " + chains.TrimEnd(',') : "";
+            var count = sqlServer ? "COUNT_BIG(*)" : "COUNT(*)";
             var grouped = string.Join(',', fields);
-            command.CommandText = sqlServer ? SqlServerReadinessSql(sqlChains, from, where, projection, grouped) : $"""
-                WITH {chains} profiles AS
+            command.CommandText = $"""
+                {prepare}WITH {chains} profiles AS
                     (SELECT c.id,c.first_us,c.last_us,{projection},{cryptoProfile} AS crypto_profile
                         FROM {from} WHERE {where}{streamed})
-                SELECT MIN(id),MIN(first_us),{string.Join(',', selected)},COUNT(*),MAX(last_us)
+                SELECT MIN(id),MIN(first_us),{string.Join(',', selected)},{count},MAX(last_us)
                     FROM profiles GROUP BY {grouped}
                 """;
             if (local)
                 command.CommandText += " ORDER BY MIN(id)";
+            if (sqlServer && aggregateChains)
+                command.CommandText += " OPTION (HASH GROUP, MAX_GRANT_PERCENT=3); DROP TABLE #cipherazzi_chains";
 
             // Cache native validation by fingerprint within this snapshot, retaining only bounded algorithm facts.
             var sqlite = lookup == CertificateLookup.Cached ?
@@ -1050,9 +992,25 @@ public static class PqcInsights
             var protocolWhere = ObservationSql.Where(source, query, command, sinceUs, untilUs);
             var predicates = new List<string>();
             if (protocols.Count > 0)
-                predicates.Add($"c.tls_name IN ({string.Join(',', protocols.Select(name => "'" + name + "'"))})");
+            {
+                var names = string.Join(',', protocols.Select(name => "'" + name + "'"));
+                predicates.Add(source.ProtocolMatch($" IN ({names})"));
+            }
             if (details.Length > 0)
                 predicates.Add(details);
+
+            // Full PostgreSQL assessments can share one chain scan across all matching observations.
+            var fullEvidence = details.Length > 0 && readTls;
+            var from = ConnectionsWithSessions(source);
+            var facts = "''";
+            if (fullEvidence && source.Provider == DatabaseProvider.PostgreSql && protocolWhere == "1=1")
+            {
+                from += $" LEFT JOIN ({CertificateChains(source)}) chains " +
+                    "ON chains.run_id=c.run_id AND chains.flow_id=c.flow_id";
+                facts = "chains.facts";
+            }
+            else if (fullEvidence)
+                facts = CertificateFacts(source);
             protocolWhere += $" AND ({string.Join(" OR ", predicates)})";
             command.CommandText = $"""
                 SELECT c.id AS policy_observation_id,c.run_id,c.flow_id,c.first_us,c.last_us,
@@ -1061,10 +1019,9 @@ public static class PqcInsights
                     c.destination_address,c.destination_port,c.tls_version,c.group_name,c.key_exchange,c.authentication,
                     c.cipher_id,c.key_bits,c.encryption,
                     c.ech_offered AS policy_ech_offered,c.tls_name AS policy_protocol,
-                    {(details.Length > 0 && readTls ? CertificateFacts(source) : "''")} AS policy_certificate_facts,
-                    c.crypto_json AS metadata_json,
-                    {(details.Length > 0 && readTls ? KeyContextSql(source) : "''")} AS key_context
-                FROM {ConnectionsWithSessions(source)}
+                    {facts} AS policy_certificate_facts,c.crypto_json AS metadata_json,
+                    {(fullEvidence ? KeyContextSql(source) : "''")} AS key_context
+                FROM {from}
                 WHERE {protocolWhere}
                 """;
             using var reader = command.ExecuteReader(cancellation);

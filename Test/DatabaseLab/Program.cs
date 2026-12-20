@@ -374,12 +374,19 @@ using (var writer = new SqliteConnection($"Data Source={path}"))
             source_account='sam-Δ%_[',source_account_domain='LAB',source_account_sid='S-1-5-21-1-2-3-1001',
             destination_account='service-Ω',destination_account_domain='SERVER',
             destination_account_sid='S-1-5-21-4-5-6-1002',
-            detail='Late attribution',change_revision=(SELECT revision FROM metadata)
+            detail='Late attribution',crypto_json=json_set(crypto_json,'$.http_host','東京-Δ-🔒.test',
+                '$.server_identity',json('{"key_status":"Changed"}')),
+            http_host='東京-Δ-🔒.test',change_revision=(SELECT revision FROM metadata)
             WHERE id IN(SELECT id FROM connections ORDER BY id LIMIT 10);
         COMMIT;
         """;
     command.ExecuteNonQuery();
 }
+
+// A late identity must be assessed once alongside all other TLS profiles.
+PqcSnapshot Mixed(DatabaseSource source) => PqcInsights.Read(source, new Query("", "", false, PageCursor.Newest),
+    0, long.MaxValue, "Client application", [new CryptoPolicy { Protocol = PolicyProtocol.Identity }], deadline.Token);
+var expectedMixed = Mixed(local);
 foreach (var target in targets)
 {
     // Two replicas racing the same cursor must not regress rows or create duplicate observations.
@@ -387,6 +394,14 @@ foreach (var target in targets)
     Require(Fingerprint(local) == Fingerprint(target), "Late updates or concurrent replicas corrupted data.");
     var matching = Database.Read(target, new Query("Δ%_[", "", false, PageCursor.Newest), deadline.Token);
     Require(matching.Rows.Count == 10, "Literal wildcard or Unicode search failed.");
+    var hosts = Database.Read(target, new Query("東京-Δ-🔒", "", false, PageCursor.Newest), deadline.Token);
+    Require(hosts.Rows.Count == 10, "Replicated Unicode HTTP evidence was lost.");
+
+    var mixed = Mixed(target);
+    Require(mixed.Policies.Single().Applicable == expectedMixed.Policies.Single().Applicable &&
+        mixed.Policies.Single().Applicable >= 10 && mixed.Total == expectedMixed.Total,
+        "Late identity evidence was skipped or counted twice.");
+
     var accounts = Database.Read(target, new Query("LAB\\sam-Δ%_[", "", false, PageCursor.Newest), deadline.Token);
     Require(accounts.Rows.Count == 10 && accounts.Rows.All(row => row.Value("ClientOwner") == "LAB\\sam-Δ%_[" &&
         row.Value("ServerOwner") == "SERVER\\service-Ω" && row.Value("ClientSid") == "S-1-5-21-1-2-3-1001" &&
