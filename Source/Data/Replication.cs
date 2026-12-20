@@ -251,6 +251,7 @@ public static class Replication
             "id" or "run_id" or "event_id" or "sha256" => "nvarchar(128)",
             "role" => "nvarchar(16)",
             "sni" => "nvarchar(253)",
+            "crypto_json" => "varchar(max) COLLATE Latin1_General_100_BIN2_UTF8",
             _ => "nvarchar(max)"
         } : "text";
         string Definition(string[] columns) => string.Join(",", columns.Select(name =>
