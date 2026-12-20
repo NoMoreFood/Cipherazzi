@@ -504,9 +504,12 @@ CryptoSummary summarizeProtocol(const Observation& observation)
             summary.encryption = "Unencrypted";
         if (observation.protocol == Observation::Protocol::Http)
         {
-            summary.encryption = "Unencrypted";
+            const bool envelope = data.contains("winrm_encrypted_envelope");
+            summary.encryption = envelope ? "WinRM message encryption indicated" : "Unencrypted";
             data["encryption"] = summary.encryption;
-            data["handshake_confirmation"] = "HTTP observed; peer identity unverified";
+            data["handshake_confirmation"] = envelope ?
+                "HTTP with a WinRM encrypted envelope, message protection unverified" :
+                "HTTP observed; peer identity unverified";
         }
 
         if (observation.protocol == Observation::Protocol::Ipsec)

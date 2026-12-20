@@ -333,7 +333,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
     const auto status = response ? http1Status(first) : 0;
     if (response && !status)
         return false;
-    std::string_view method, host, upgrade;
+    std::string_view method, host, upgrade, contentType;
+    bool wsman = false, duplicateType = false;
     if (!response)
     {
         if (state)
@@ -342,6 +343,8 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
         std::string_view target;
         if (!parseHttpRequestLine(first, method, target) || method.size() > 32)
             return false;
+        const auto path = target.substr(0, target.find('?'));
+        wsman = method == "POST" && (equalsIgnoreCase(path, "/wsman") || starts(path, "/wsman/"));
     }
     const bool tunnel = responseTo == HttpMethod::Connect && status >= 200 && status < 300;
     const bool noBody = response && (responseTo == HttpMethod::Head || tunnel ||
@@ -360,6 +363,11 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
         std::string_view name, value;
         if (!parseHttpField(text.substr(position, end - position), name, value) || name.size() > 128)
             return false;
+        if (wsman && equalsIgnoreCase(name, "Content-Type"))
+        {
+            duplicateType |= !contentType.empty();
+            contentType = value;
+        }
         if (!response && equalsIgnoreCase(name, "Host"))
         {
             if (!host.empty() && host != value)
@@ -435,6 +443,35 @@ bool parseHttpHeaders(Bytes header, Json& fields, size_t& bodyLength, bool& chun
     if ((transferSeen && lengthSeen) || (!response && transferSeen && !chunked))
         return false;
     closeDelimited = response && !noBody && !chunked && !lengthSeen;
+
+    // Report the declared WinRM message envelope independently of HTTP authentication and TLS.
+    if (wsman && !duplicateType && (bodyLength || chunked))
+    {
+        const auto type = trim(contentType.substr(0, contentType.find(';')));
+        if (equalsIgnoreCase(type, "application/soap+xml"))
+            fields["winrm_soap_observed"] = true;
+        else if (equalsIgnoreCase(type, "multipart/encrypted") || equalsIgnoreCase(type, "multipart/x-multi-encrypted"))
+        {
+            while (const auto separator = contentType.find(';') + 1)
+            {
+                contentType.remove_prefix(separator);
+                const auto parameter = trim(contentType.substr(0, contentType.find(';')));
+                const auto equal = parameter.find('=');
+                if (equal == std::string_view::npos || !equalsIgnoreCase(trim(parameter.substr(0, equal)), "protocol"))
+                    continue;
+                auto value = trim(parameter.substr(equal + 1));
+                if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+                    value = value.substr(1, value.size() - 2);
+                if (equalsIgnoreCase(value, "application/HTTP-SPNEGO-session-encrypted"))
+                    fields["winrm_encrypted_envelope"] = "SPNEGO";
+                else if (equalsIgnoreCase(value, "application/HTTP-Kerberos-session-encrypted"))
+                    fields["winrm_encrypted_envelope"] = "Kerberos";
+                else if (equalsIgnoreCase(value, "application/HTTP-CredSSP-session-encrypted"))
+                    fields["winrm_encrypted_envelope"] = "CredSSP";
+                break;
+            }
+        }
+    }
 
     // Retain bounded public connection metadata, excluding targets, cookies, bodies, and credential values.
     fields[response ? "http_response_observed" : "http_request_observed"] = true;

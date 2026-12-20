@@ -35,6 +35,20 @@ void cleartextCoverage()
         fields.value("http_ntlm_auth_observed", false) &&
         fields.value("http_negotiate_auth_observed", false) && fields.value("http_proxy_auth_observed", false),
         "HTTP NTLM or Negotiate authorization was missed");
+
+    // A WS-Management target alone cannot establish message protection.
+    FramedStream winrm;
+    Json envelopes = Json::object();
+    require(feed(winrm, "POST /wsman HTTP/1.1\r\nContent-Type: application/soap+xml\r\n"
+        "Content-Length: 4\r\n\r\nbodyPOST /other HTTP/1.1\r\nContent-Type: multipart/encrypted;"
+        "protocol=\"application/HTTP-SPNEGO-session-encrypted\"\r\nContent-Length: 1\r\n\r\nx", envelopes) &&
+        envelopes.value("winrm_soap_observed", false) && !envelopes.contains("winrm_encrypted_envelope") &&
+        feed(winrm, "POST /wsman?private HTTP/1.1\r\nContent-Type: multipart/encrypted; "
+            "protocol=\"application/", envelopes) &&
+        feed(winrm, "HTTP-Kerberos-session-encrypted\";boundary=private\r\nContent-Length: 4\r\n\r\nbody", envelopes) &&
+        envelopes.value("winrm_encrypted_envelope", "") == "Kerberos" &&
+        envelopes.dump().find("private") == std::string::npos, "WinRM envelope evidence lost or misattributed");
+
     FramedStream unpadded;
     Json unpaddedFields = Json::object();
     require(feed(unpadded, "GET / HTTP/1.1\r\nAuthorization: Basic YWxpY2U6cA\r\n\r\n",

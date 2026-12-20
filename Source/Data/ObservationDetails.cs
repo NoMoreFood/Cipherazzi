@@ -551,6 +551,7 @@ public static class ObservationDetails
                 field.Name.StartsWith("ntlm_", StringComparison.Ordinal) ? "NTLM Authentication" :
                 field.Name.StartsWith("spnego_", StringComparison.Ordinal) ? "SPNEGO Negotiation" :
                 field.Name.StartsWith("ldap_", StringComparison.Ordinal) ? "LDAP Authentication" :
+                field.Name.StartsWith("winrm_", StringComparison.Ordinal) ? "WinRM" :
                 field.Name.StartsWith("http_", StringComparison.Ordinal) ?
                 field.Name.Contains("_auth_", StringComparison.Ordinal) ||
                     field.Name.Contains("_challenge_", StringComparison.Ordinal) ? "HTTP Authentication" : "HTTP" :
