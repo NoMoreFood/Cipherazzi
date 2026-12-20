@@ -513,6 +513,29 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         return valid;
     };
 
+    // Kafka clients can issue ApiVersions before SaslHandshake. Stop at the next request in either case.
+    if ((startupPort_ == 9092 || startupPort_ == 9093) && !startupServer_)
+    {
+        while (mode_ == Mode::Probe || mode_ == Mode::Kafka)
+        {
+            FramedMessage request;
+            const auto result = parseKafka(buffer_, request);
+            if (result == Startup::Incomplete)
+                return true;
+            if (result == Startup::Unknown && mode_ == Mode::Probe)
+                break;
+            if (result == Startup::Unknown || mode_ == Mode::Kafka || request.fields.contains("kafka_sasl_requested"))
+            {
+                mode_ = Mode::Finished;
+                return releaseBuffer(result == Startup::Unknown || sink(request));
+            }
+            if (!sink(request))
+                return false;
+            mode_ = Mode::Kafka;
+            buffer_.erase(buffer_.begin(), buffer_.begin() + 4 + be32(buffer_, 0));
+        }
+    }
+
     // Stop at the startup envelope. An AMQP TLS header hands the remaining stream to the TLS inspector.
     if (mode_ == Mode::Probe && startupPort_ && startupPort_ != 53 &&
         !(buffer_.size() >= 3 && isTlsRecordType(buffer_[0]) && buffer_[1] == 3))

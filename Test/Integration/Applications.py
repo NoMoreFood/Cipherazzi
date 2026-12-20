@@ -71,6 +71,18 @@ def main():
     capture.tcp(client, server, 41223, 4443, [(True, alpn(hello, b'h2', b'dot')), (False, alpn(reply, b'dot'))])
     capture.tcp(client, server, 41224, 4443, [(True, alpn(hello, b'h2', b'dot'))])
 
+    # Kafka negotiation may span multiple requests. Omit client IDs and stop before authentication data.
+    def kafka(api, version, payload):
+        header = struct.pack('!HHIH', api, version, 1, len(marker)) + marker
+        return struct.pack('!I', len(header) + len(payload)) + header + payload
+
+    versions = kafka(18, 3, b'\0\x04lib\x021\0')
+    sasl = kafka(17, 1, b'\0\x05PLAIN')
+    capture.tcp(client, server, 41225, 9092, [(True, versions[:3]), (True, versions[3:] + sasl[:5]),
+                                            (True, sasl[5:] + kafka(36, 1, marker))])
+    capture.tcp(client, server, 41226, 9092, [(True, kafka(17, 1, b'\0\x09PLAIN'))])
+    capture.tcp(client, server, 41227, 9093, [(True, hello), (False, reply)])
+
     capture.write(output / 'apps.pcap')
     subprocess.run([str(Path(sys.argv[1]).resolve()), '--replay', str(output / 'apps.pcap'),
                     '--db', str(output / 'apps.db')], check=True, timeout=30)
@@ -99,6 +111,9 @@ def main():
         assert rows[41222][1]['amqp_tls_evidence'] == 'ALPN selected' and 'dns_transport' not in rows[41222][1]
         assert rows[41223][1]['dns_transport'] == 'DoT selected'
         assert rows[41224][1]['dns_transport'] == 'DoT offered'
+        assert rows[41225][0] == 'Kafka' and rows[41225][1]['kafka_api_versions_request'] == 3
+        assert rows[41225][1]['kafka_sasl_requested'] == 'PLAIN'
+        assert 41226 not in rows and rows[41227][0] == 'TLS 1.0'
         assert 'private-marker' not in json.dumps(rows)
         print(f'Application replay verified {len(rows)} observations.')
 

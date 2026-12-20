@@ -39,6 +39,7 @@ std::string protocolName(Observation::Protocol protocol)
     case Observation::Protocol::MongoDb: return "MongoDB";
     case Observation::Protocol::Mqtt: return "MQTT";
     case Observation::Protocol::Amqp: return "AMQP";
+    case Observation::Protocol::Kafka: return "Kafka";
     case Observation::Protocol::Dns: return "DNS";
     case Observation::Protocol::Radius: return "RADIUS";
     case Observation::Protocol::Ipsec: return "IPsec";

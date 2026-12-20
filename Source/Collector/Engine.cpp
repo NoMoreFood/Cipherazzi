@@ -129,6 +129,7 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::MongoDb:
     case Protocol::Mqtt:
     case Protocol::Amqp:
+    case Protocol::Kafka:
         return "application_startup";
     case Protocol::Dns: return "dns_observed";
     case Protocol::Radius: return fields.contains("eap_method") ? "eap_tls_observed" : "radius_observed";

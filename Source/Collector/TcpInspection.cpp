@@ -170,7 +170,8 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 Observation::Protocol::Redis : framed.kind == FramedMessage::Kind::MongoDb ?
                 Observation::Protocol::MongoDb : framed.kind == FramedMessage::Kind::Mqtt ?
                 Observation::Protocol::Mqtt : framed.kind == FramedMessage::Kind::Amqp ?
-                Observation::Protocol::Amqp : Observation::Protocol::Tds;
+                Observation::Protocol::Amqp : framed.kind == FramedMessage::Kind::Kafka ?
+                Observation::Protocol::Kafka : Observation::Protocol::Tds;
         updated = true;
     }
     return true;

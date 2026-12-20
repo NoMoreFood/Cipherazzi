@@ -20,9 +20,24 @@ def windows(rows):
     assert any(f.get("winrm_encrypted_envelope") in ("Kerberos", "SPNEGO") for _, _, f in rows), "WinRM"
 
 
+def messaging(rows):
+    plugins = {"caching_sha2_password", "mysql_native_password"}
+    assert plugins <= {f.get("mysql_server_authentication_plugin") for _, _, f in rows
+                       if f.get("mysql_server_authentication_result") == "Accepted"}, "SQL logins"
+    assert plugins <= {f.get("mysql_server_authentication_plugin") for _, n, f in rows
+                       if n.startswith("TLS ") and f.get("mysql_tls_requested")}, "SQL TLS upgrades"
+    assert any(f.get("mongodb_command") in ("hello", "isMaster", "ismaster") for _, _, f in rows), "MongoDB"
+    assert {"HELLO", "AUTH"} <= {f.get("redis_command") for _, _, f in rows if f.get("redis_auth_observed")}
+    assert {"3.1.1", "5.0"} <= {f.get("mqtt_version") for _, _, f in rows if f.get("mqtt_password_field_observed")}
+    assert {"0-9-1", "1.0"} <= {f.get("amqp_version") for _, _, f in rows}
+    assert {27017, 6380, 8883, 5671} <= {p for p, n, _ in rows if n.startswith("TLS ")}, "Direct TLS"
+    assert any("kafka_api_versions_request" in f and f.get("kafka_sasl_requested") == "PLAIN"
+               for _, n, f in rows if n == "Kafka"), "Kafka SASL"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    suites = {suite.__name__: suite for suite in (windows,)}
+    suites = {suite.__name__: suite for suite in (windows, messaging)}
     parser.add_argument("suite", choices=suites)
     parser.add_argument("journals", nargs="+", type=Path)
     args = parser.parse_args()

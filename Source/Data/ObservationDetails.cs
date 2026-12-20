@@ -566,6 +566,7 @@ public static class ObservationDetails
                 field.Name.StartsWith("redis_", StringComparison.Ordinal) ? "Redis Startup" :
                 field.Name.StartsWith("mongodb_", StringComparison.Ordinal) ? "MongoDB Startup" :
                 field.Name.StartsWith("mqtt_", StringComparison.Ordinal) ? "MQTT Startup" :
+                field.Name.StartsWith("kafka_", StringComparison.Ordinal) ? "Kafka Startup" :
                 field.Name.StartsWith("amqp_", StringComparison.Ordinal) ? "AMQP Startup" :
                 field.Name.StartsWith("dns_", StringComparison.Ordinal) ? "DNS Transport" :
                 field.Name.StartsWith("radius_", StringComparison.Ordinal) ? "RADIUS" :

@@ -78,6 +78,72 @@ bool parseRadius(Bytes bytes, bool client, Json& fields)
     return true;
 }
 
+Startup parseKafka(Bytes bytes, FramedMessage& message)
+{
+    // Client request header v1/v2. Skip the correlation and client identifiers.
+    if (bytes.size() < 4)
+        return Startup::Incomplete;
+    const auto length = be32(bytes, 0);
+    if (length < 10 || length > 65536)
+        return Startup::Unknown;
+    if (bytes.size() < 14)
+        return Startup::Incomplete;
+    const auto api = be16(bytes, 4), version = be16(bytes, 6), client = be16(bytes, 12);
+    if (!((api == 17 && version <= 1) || (api == 18 && version <= 4)) || (client > 32767 && client != 65535))
+        return Startup::Unknown;
+    if (bytes.size() < length + 4)
+        return Startup::Incomplete;
+    const auto end = length + 4;
+    size_t cursor = 14 + (client == 65535 ? 0 : client);
+    if (cursor > end)
+        return Startup::Unknown;
+
+    // Record only public, recognized SASL mechanism names. Never read SaslAuthenticate tokens.
+    if (api == 17)
+    {
+        if (cursor + 2 >= end || be16(bytes, cursor) != end - cursor - 2)
+            return Startup::Unknown;
+        cursor += 2;
+        const std::string_view mechanism(reinterpret_cast<const char*>(bytes.data() + cursor), end - cursor);
+        if (mechanism != "PLAIN" && mechanism != "GSSAPI" && mechanism != "SCRAM-SHA-256" &&
+            mechanism != "SCRAM-SHA-512" && mechanism != "OAUTHBEARER")
+            return Startup::Unknown;
+        message.fields["kafka_sasl_requested"] = mechanism;
+    }
+    else
+    {
+        // Flexible ApiVersions requests carry two compact strings between the empty tag sections.
+        if (version >= 3)
+        {
+            if (cursor == end || bytes[cursor++] != 0)
+                return Startup::Unknown;
+            for (int i = 0; i < 2; ++i)
+            {
+                size_t size = 0;
+                for (unsigned shift = 0;; shift += 7)
+                {
+                    if (cursor == end || shift > 14)
+                        return Startup::Unknown;
+                    const auto byte = bytes[cursor++];
+                    size |= static_cast<size_t>(byte & 127) << shift;
+                    if (!(byte & 128))
+                        break;
+                }
+                if (size < 2 || size - 1 > end - cursor)
+                    return Startup::Unknown;
+                cursor += size - 1;
+            }
+            if (cursor == end || bytes[cursor++] != 0)
+                return Startup::Unknown;
+        }
+        if (cursor != end)
+            return Startup::Unknown;
+        message.fields["kafka_api_versions_request"] = version;
+    }
+    message.kind = FramedMessage::Kind::Kafka;
+    return Startup::Observed;
+}
+
 // Inspect the initial command only. Application identifiers, documents and credential values stay on the wire.
 Startup parseStartup(Bytes bytes, uint16_t port, bool server, FramedMessage& message)
 {

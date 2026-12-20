@@ -31,7 +31,7 @@ struct FramedMessage
         Imap,
         Pop3,
         Ftp,
-        Redis, MongoDb, Mqtt, Amqp, Dns,
+        Redis, MongoDb, Mqtt, Amqp, Kafka, Dns,
         PostgreSql,
         MySql
     };
@@ -74,7 +74,7 @@ private:
         auto startup = [](uint16_t port)
         {
             return port == 53 || port == 1883 || port == 8883 || port == 5672 || port == 5671 ||
-                port == 6379 || port == 6380 || port == 27017;
+                port == 6379 || port == 6380 || port == 27017 || port == 9092 || port == 9093;
         };
         startupServer_ = startup(sourcePort);
         startupPort_ = startupServer_ ? sourcePort : startup(destinationPort) ? destinationPort : 0;
@@ -82,7 +82,7 @@ private:
             if (isCleartextServicePort(port))
                 servicePort_ = port;
     }
-    enum class Mode { Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Kerberos, Ldap, Text, Rpc, Finished };
+    enum class Mode { Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Kerberos, Ldap, Text, Rpc, Kafka, Finished };
     Mode mode_{};
     std::unique_ptr<IwarpStream> iwarp_;
     DatabaseNegotiation* databaseState_{};
