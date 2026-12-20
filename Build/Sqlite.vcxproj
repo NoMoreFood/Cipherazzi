@@ -33,6 +33,8 @@
     <SqliteDefines>$(SqliteDefines);SQLITE_DEFAULT_MEMSTATUS=0;SQLITE_LIKE_DOESNT_MATCH_BLOBS</SqliteDefines>
     <SqliteDefines>$(SqliteDefines);SQLITE_MAX_EXPR_DEPTH=0;SQLITE_OMIT_DECLTYPE;SQLITE_OMIT_DEPRECATED</SqliteDefines>
     <SqliteDefines>$(SqliteDefines);SQLITE_OMIT_SHARED_CACHE;SQLITE_USE_ALLOCA</SqliteDefines>
+    <!-- Keep statement rollback pages for an indexed certificate link in memory with a bounded spill threshold. -->
+    <SqliteDefines>$(SqliteDefines);SQLITE_STMTJRNL_SPILL=262144</SqliteDefines>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
