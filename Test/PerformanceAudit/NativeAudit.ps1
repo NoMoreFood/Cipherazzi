@@ -8,6 +8,28 @@ Copy-Item -LiteralPath $Executable -Destination $localExecutable
 Copy-Item -LiteralPath $Pcap -Destination $localPcap
 $results=@()
 
+# Count all process writes, including short-lived SQLite journals that disappear before shutdown.
+if (!('Cipherazzi.NativeAuditIo' -as [type]))
+{
+    Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Cipherazzi
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NativeAuditIo
+    {
+        public ulong ReadOperations, WriteOperations, OtherOperations;
+        public ulong ReadBytes, WriteBytes, OtherBytes;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetProcessIoCounters(SafeProcessHandle process, out NativeAuditIo counters);
+    }
+}
+"@
+}
+
 # Compare storage locations with the same executable and input, including CPU and peak memory.
 foreach ($location in @('local','workspace'))
 {
@@ -36,7 +58,15 @@ foreach ($location in @('local','workspace'))
         }
         $process.WaitForExit()
         $process.Refresh()
+        $watch.Stop()
+        $io=[Cipherazzi.NativeAuditIo]::new()
+        if (![Cipherazzi.NativeAuditIo]::GetProcessIoCounters($process.SafeHandle, [ref]$io))
+        {
+            throw [ComponentModel.Win32Exception]::new([Runtime.InteropServices.Marshal]::GetLastWin32Error())
+        }
         $results+=@{location=$location; iteration=$iteration; elapsed_ms=$watch.Elapsed.TotalMilliseconds;
+            write_bytes=$io.WriteBytes; write_operations=$io.WriteOperations; read_bytes=$io.ReadBytes;
+            journal_bytes=if ($process.ExitCode -eq 0) { (Get-Item -LiteralPath $database).Length } else { $null };
             cpu_ms=$process.TotalProcessorTime.TotalMilliseconds; sampled_peak_working_set_bytes=$peakWorkingSet;
             exit_code=$process.ExitCode; output=(Get-Content -LiteralPath `
                 $stdout); errors=(Get-Content -LiteralPath $stderr)}

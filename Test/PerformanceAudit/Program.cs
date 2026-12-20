@@ -63,7 +63,9 @@ if (!args.Contains("--features-only"))
         query with { Search = "zzq" }, deadline.Token), 5);
     Measure("filtered_matching", () => Database.Read(source,
         query with { Search = "case-1" }, deadline.Token), 5);
-    foreach (var dimension in new[] { "Protocol", "Group classification", "Client process" })
+    Measure("protocol_ldap", () => Database.Read(source,
+        query with { Protocol = "LDAP" }, deadline.Token), 5);
+    foreach (var dimension in new[] { "Protocol", "Group classification", "Client process", "Server process" })
         Measure("analytics_" + dimension, () => Insights.ReadAnalytics(source,
             query, 0, dimension, 20, deadline.Token), 5);
 }
