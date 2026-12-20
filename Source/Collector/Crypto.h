@@ -29,6 +29,7 @@ inline constexpr std::string_view ProfileFields[]{"transport", "selected_group_i
 static_assert(ProfileFields[std::size(ProfileFields) - 1] == "endpoint_confirmations");
 
 IndexedEvidence indexEvidence(const Json& document);
+IndexedEvidence indexEvidence(const JsonObjectWriter& document);
 
 struct CryptoSummary
 {

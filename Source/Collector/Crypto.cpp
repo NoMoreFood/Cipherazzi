@@ -343,6 +343,11 @@ IndexedEvidence indexEvidence(const Json& document)
     });
 }
 
+IndexedEvidence indexEvidence(const JsonObjectWriter& document)
+{
+    return CryptoDetail::indexEvidence([&document](std::string_view key) { return document.member(key); });
+}
+
 namespace CryptoDetail
 {
 void addNegotiationEvidence(JsonObjectWriter& data, const Observation::Crypto& crypto)
@@ -765,7 +770,7 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
             if (!data.contains(fieldName))
                 data.value(fieldName, value);
     summary.json = data.dump();
-    summary.indexed = CryptoDetail::indexEvidence([&data](std::string_view key) { return data.member(key); });
+    summary.indexed = indexEvidence(data);
     return summary;
 }
 }

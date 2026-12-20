@@ -401,8 +401,92 @@ bool PayloadSample::classify(Observation& observation, int direction) const
     return true;
 }
 
+static CryptoSummary summarizeApplication(const Observation& observation)
+{
+    // Write the immutable application fields once and reuse their serialized values for the journal indexes.
+    using Protocol = Observation::Protocol;
+    const auto& fields = observation.application->fields;
+    const auto protocol = observation.protocol;
+    CryptoSummary summary;
+    JsonObjectWriter data(fields.size() + 14, 512, true);
+    data.text("transport", protocol == Protocol::Eapol ? "Ethernet" : observation.udp ? "UDP" : "TCP");
+    data.value("loopback", observation.loopback);
+    data.value("ownership_until_us", observation.ownershipUntilUs);
+    data.raw("selected_group_id", "null");
+    data.text("group_class", "Not observed");
+    data.raw("server_certificates", "[]");
+    data.raw("client_certificates", "[]");
+    for (const auto& [name, value] : fields.items())
+        data.value(name, value);
+    data.text("protocol", protocolName(protocol));
+    data.text("evidence_source", "Packet");
+    data.text("handshake_confirmation", "Protocol framing observed; authentication and completion unverified");
+
+    // Name the observed protection layer without inferring whether authentication succeeded.
+    if (protocol == Protocol::Dns || protocol == Protocol::Redis || protocol == Protocol::MongoDb ||
+        protocol == Protocol::Mqtt || (protocol == Protocol::Amqp && fields.value("amqp_client_layer", "") == "AMQP"))
+        summary.encryption = "Unencrypted";
+    else if (protocol == Protocol::Snmp)
+    {
+        const bool privacy = fields.value("snmp_security_level", "") == "authPriv";
+        summary.encryption = privacy ? "SNMP privacy indicated" : "Unencrypted";
+        data.text("encryption", summary.encryption);
+    }
+    else if (protocol == Protocol::Http)
+    {
+        const bool envelope = fields.contains("winrm_encrypted_envelope");
+        summary.encryption = envelope ? "WinRM message encryption indicated" : "Unencrypted";
+        data.text("encryption", summary.encryption);
+        data.text("handshake_confirmation", envelope ?
+            "HTTP with a WinRM encrypted envelope, message protection unverified" :
+            "HTTP observed; peer identity unverified");
+    }
+    else if (protocol == Protocol::Ipsec)
+    {
+        data.text("transport", observation.udp ? "UDP" : fields.value("ipsec_protocol", "IPsec"));
+        if (fields.contains("ipsec_sa_source"))
+            data.text("evidence_source", "Packet headers and Windows association metadata");
+        if (fields.contains("ipsec_cipher"))
+        {
+            summary.encryption = fields.value("ipsec_cipher", "");
+            summary.keyBits = fields.value("ipsec_key_bits", 0);
+            data.text("encryption", summary.encryption);
+            data.value("symmetric_key_bits", summary.keyBits);
+            data.text("encryption_mode", fields.value("ipsec_cipher_mode", "Unknown"));
+        }
+    }
+    else if (protocol == Protocol::Smb)
+    {
+        // Name an explicitly selected SMB cipher without treating negotiation as proof of encrypted traffic.
+        const auto selected = fields.find("smb_selected_cipher");
+        if (selected && selected->is_array() && selected->size() == 1 && (*selected)[0].is_string())
+            for (const auto [id, name, bits] : {std::tuple{"0x0001", "AES-128-CCM", 128},
+                {"0x0002", "AES-128-GCM", 128}, {"0x0003", "AES-256-CCM", 256}, {"0x0004", "AES-256-GCM", 256}})
+                if ((*selected)[0] == id)
+                {
+                    summary.encryption = name;
+                    summary.keyBits = bits;
+                    data.text("encryption", name);
+                    data.text("encryption_mode", std::string_view(name).ends_with("GCM") ? "GCM" : "CCM");
+                    data.value("symmetric_key_bits", bits);
+                    break;
+                }
+    }
+    else if (protocol == Protocol::Rdp && fields.value("rdp_client_security_exchange_observed", false))
+    {
+        summary.exchange = "RSA";
+        data.text("key_exchange", "RSA");
+    }
+    summary.json = data.dump();
+    summary.indexed = indexEvidence(data);
+    return summary;
+}
+
 CryptoSummary summarizeProtocol(const Observation& observation)
 {
+    if (observation.application && !observation.vpn)
+        return summarizeApplication(observation);
+
     CryptoSummary summary;
     Json data{{"transport", observation.udp ? "UDP" : "TCP"},
         {"loopback", observation.loopback},
@@ -490,74 +574,6 @@ CryptoSummary summarizeProtocol(const Observation& observation)
         data["encryption"] = summary.encryption;
         data["symmetric_key_bits"] = summary.keyBits ? Json(summary.keyBits) : Json(nullptr);
         data["protocol_hash"] = summary.hash;
-    }
-    else if (observation.application)
-    {
-        data.update(observation.application->fields);
-        data["protocol"] = protocolName(observation.protocol);
-        data["evidence_source"] = "Packet";
-        data["handshake_confirmation"] = "Protocol framing observed; authentication and completion unverified";
-
-        if (observation.protocol == Observation::Protocol::Dns || observation.protocol == Observation::Protocol::Redis ||
-            observation.protocol == Observation::Protocol::MongoDb || observation.protocol == Observation::Protocol::Mqtt ||
-            (observation.protocol == Observation::Protocol::Amqp && data.value("amqp_client_layer", "") == "AMQP"))
-            summary.encryption = "Unencrypted";
-        if (observation.protocol == Observation::Protocol::Eapol)
-            data["transport"] = "Ethernet";
-        if (observation.protocol == Observation::Protocol::Snmp)
-        {
-            const bool privacy = data.value("snmp_security_level", "") == "authPriv";
-            summary.encryption = privacy ? "SNMP privacy indicated" : "Unencrypted";
-            data["encryption"] = summary.encryption;
-        }
-        if (observation.protocol == Observation::Protocol::Http)
-        {
-            const bool envelope = data.contains("winrm_encrypted_envelope");
-            summary.encryption = envelope ? "WinRM message encryption indicated" : "Unencrypted";
-            data["encryption"] = summary.encryption;
-            data["handshake_confirmation"] = envelope ?
-                "HTTP with a WinRM encrypted envelope, message protection unverified" :
-                "HTTP observed; peer identity unverified";
-        }
-
-        if (observation.protocol == Observation::Protocol::Ipsec)
-        {
-            data["transport"] = observation.udp ? "UDP" : data.value("ipsec_protocol", "IPsec");
-            if (data.contains("ipsec_sa_source"))
-                data["evidence_source"] = "Packet headers and Windows association metadata";
-            if (data.contains("ipsec_cipher"))
-            {
-                summary.encryption = data.value("ipsec_cipher", "");
-                summary.keyBits = data.value("ipsec_key_bits", 0);
-                data["encryption"] = summary.encryption;
-                data["symmetric_key_bits"] = summary.keyBits;
-                data["encryption_mode"] = data.value("ipsec_cipher_mode", "Unknown");
-            }
-        }
-
-        // Name an explicitly selected SMB cipher without treating negotiation as proof of encrypted traffic.
-        if (observation.protocol == Observation::Protocol::Smb)
-        {
-            const auto selected = data.find("smb_selected_cipher");
-            if (selected && selected->is_array() && selected->size() == 1 && (*selected)[0].is_string())
-                for (const auto [id, name, bits] : {std::tuple{"0x0001", "AES-128-CCM", 128},
-                    {"0x0002", "AES-128-GCM", 128}, {"0x0003", "AES-256-CCM", 256}, {"0x0004", "AES-256-GCM", 256}})
-                    if ((*selected)[0] == id)
-                    {
-                        summary.encryption = name;
-                        summary.keyBits = bits;
-                        data["encryption"] = name;
-                        data["encryption_mode"] = std::string_view(name).ends_with("GCM") ? "GCM" : "CCM";
-                        data["symmetric_key_bits"] = bits;
-                        break;
-                    }
-        }
-        else if (observation.protocol == Observation::Protocol::Rdp &&
-            data.value("rdp_client_security_exchange_observed", false))
-        {
-            summary.exchange = "RSA";
-            data["key_exchange"] = "RSA";
-        }
     }
     else if (observation.protocol == Observation::Protocol::Unknown)
     {
