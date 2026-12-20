@@ -13,11 +13,12 @@ def windows(rows):
     assert any(f.get("smb_named_pipe_rpc_observed") and f.get("rpc_binds") for _, _, f in rows), "RPC over SMB"
     levels = {b["protection_level"] for _, n, f in rows if n == "DCE/RPC" for b in f.get("rpc_binds", [])}
     assert {"Packet integrity", "Packet privacy"} <= levels, levels
-    assert any(f.get("ldap_session_protection") == "Sealed" for _, _, f in rows), "LDAP SASL sealing"
+    assert {"Signed", "Sealed"} <= {f.get("ldap_session_protection") for _, _, f in rows}, "LDAP SASL"
     assert any(n.startswith("TLS ") and f.get("ldap_starttls_result") == "success" for _, n, f in rows), "LDAP TLS"
     assert any(p == 636 and n.startswith("TLS ") for p, n, _ in rows), "LDAPS"
     assert any(n.startswith("TLS ") and f.get("rdp_selected_protocol") in (2, 8) for _, n, f in rows), "RDP NLA"
-    assert any(f.get("winrm_encrypted_envelope") in ("Kerberos", "SPNEGO") for _, _, f in rows), "WinRM"
+    assert any(f.get("winrm_encrypted_envelope") in ("Kerberos", "SPNEGO") and
+               f.get("encryption") == "WinRM message encryption indicated" for _, _, f in rows), "WinRM"
 
 
 def messaging(rows):
@@ -45,7 +46,10 @@ def authentication(rows):
         assert sum(f.get("eap_code") == 3 for f in events) >= len(methods), protocol
     assert sum(f.get("radius_operation") == "Access-Accept" for _, _, f in rows) >= 3
     assert {"1", "2c", "3"} <= {f.get("snmp_version") for _, n, f in rows if n == "SNMP"}
-    assert {"noAuthNoPriv", "authNoPriv", "authPriv"} <= {f.get("snmp_security_level") for _, _, f in rows}
+    levels = {(f.get("snmp_security_level"), f.get("encryption")) for _, n, f in rows
+              if n == "SNMP" and f.get("snmp_version") == "3"}
+    assert levels == {("noAuthNoPriv", "Unencrypted"), ("authNoPriv", "Unencrypted"),
+                      ("authPriv", "SNMP privacy indicated")}, levels
 
 
 def internet(rows):
@@ -74,7 +78,7 @@ def main():
             assert losses and not any(any(session) for session in losses), losses
             for port, name, raw in db.execute("SELECT destination_port,tls_name,crypto_json FROM connections"):
                 assert "private-marker" not in raw, "Private test marker in connection evidence"
-                rows.append((port, name, json.loads(raw)))
+                rows.append((port, name or "", json.loads(raw)))
     suites[args.suite](rows)
     print(f"Verified {args.suite} deployment evidence across {len(rows)} rows.")
 
