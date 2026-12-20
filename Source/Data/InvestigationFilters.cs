@@ -146,6 +146,8 @@ internal static class InvestigationSql
     {
         // Escaped keys retain full JSON evaluation; ordinary documents can skip an absent host array.
         var document = source.JsonWithProperty("c.crypto_json", "http_hosts");
+        if (source.HasEvidenceColumns)
+            document = $"CASE WHEN c.http_hosts=0 THEN '{{}}' ELSE {document} END";
         var rows = source.Provider switch
         {
             DatabaseProvider.SqlServer => $"OPENJSON({document}) host_fields CROSS APPLY " +
@@ -299,7 +301,7 @@ internal static class InvestigationSql
         }
         if (query.Protocol.Length > 0)
         {
-            predicates.Add(protocol + "=@version");
+            predicates.Add(endpoint ? "e.protocol=@version" : source.ProtocolMatch("=@version"));
             DatabaseSource.AddParameter(command, "@version", query.Protocol);
         }
         return predicates;

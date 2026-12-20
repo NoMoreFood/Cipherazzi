@@ -14,8 +14,9 @@ internal static class LabDatabase
     // Compare the replicated values independently of server row IDs, revisions, and local query indexes.
     public static int[] ReplicatedFields(DbDataReader reader, string table) => Enumerable.Range(0, reader.FieldCount)
         .Where(index => reader.GetName(index) != "change_revision" && (table != "connections" ||
-            reader.GetName(index) is not ("id" or "crypto_profile" or "transport" or "group_class" or
-                "handshake_confirmation" or "http_host" or "http_hosts" or "ownership_until_us" or "loopback")))
+            reader.GetName(index) is not ("id" or "protocol_key" or "policy_fields" or "crypto_profile" or
+                "transport" or "group_class" or "handshake_confirmation" or "http_host" or "http_hosts" or
+                "ownership_until_us" or "loopback")))
         .OrderBy(reader.GetName, StringComparer.Ordinal).ToArray();
 
     private static (DbConnectionStringBuilder Builder, string Key) Catalog(DatabaseSource target) =>

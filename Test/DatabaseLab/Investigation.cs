@@ -647,6 +647,7 @@ internal static class Investigation
                     }
                 }
                 values.Remove("id");
+                values.Remove("protocol_key");
                 values["flow_id"] = 987654323L;
                 using var transaction = await writer.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted,
                     cancellation);
@@ -718,6 +719,7 @@ internal static class Investigation
                 values[reader.GetName(index)] = reader.IsDBNull(index) ? null : reader.GetValue(index);
         }
         values.Remove("id");
+        values.Remove("protocol_key");
         values["flow_id"] = 987654322L;
         using (var command = writer.CreateCommand())
         {
@@ -849,6 +851,7 @@ internal static class Investigation
             }
         }
         connectionValues.Remove("id");
+        connectionValues.Remove("protocol_key");
         connectionValues["flow_id"] = 987654321L;
         connectionValues["first_us"] = Convert.ToInt64(connectionValues["first_us"]) - 1000;
         endpointValues["id"] = "concurrent-" + Guid.NewGuid().ToString("N");

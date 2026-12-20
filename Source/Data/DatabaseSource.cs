@@ -130,11 +130,30 @@ public sealed record DatabaseSource
     public string FilePath { get; } = "";
     public string DisplayName { get; }
 
-    // A local journal stores these evidence fields in their own columns as well as in the document.
-    internal string Evidence(string key) => Provider == DatabaseProvider.Sqlite &&
-        key is "transport" or "group_class" or "handshake_confirmation" or "http_host" or "loopback" ?
-        "c." + key : JsonValue(key == "http_host" ? JsonWithProperty("c.crypto_json", key) :
+    internal bool HasEvidenceColumns { get; private set; }
+
+    internal string Evidence(string key)
+    {
+        var projected = key is "transport" or "group_class" or "handshake_confirmation" or "http_host";
+        if (Provider == DatabaseProvider.Sqlite && (projected || key == "loopback"))
+            return "c." + key;
+        var value = JsonValue(key == "http_host" ? JsonWithProperty("c.crypto_json", key) :
             SafeJson("c.crypto_json"), key);
+        if (!HasEvidenceColumns || !projected)
+            return value;
+        if (Provider == DatabaseProvider.SqlServer)
+            value += " COLLATE DATABASE_DEFAULT";
+        return $"CASE WHEN c.policy_fields IS NULL THEN {value} ELSE c.{key} END";
+    }
+
+    // Seek by a bounded key while preserving the exact comparison for long or padded protocol names.
+    internal string ProtocolMatch(string predicate)
+    {
+        var key = Provider == DatabaseProvider.SqlServer ? "c.protocol_key" :
+            $"left(c.tls_name,{Query.MaximumProtocolLength})";
+        var match = "c.tls_name" + predicate;
+        return HasEvidenceColumns ? $"({key}{predicate} AND {match})" : match;
+    }
 
     // Rebuilds a local journal's evidence columns from crypto_json, as the collector writes them, for rows that
     // were edited outside the collector.
@@ -495,8 +514,18 @@ public sealed record DatabaseSource
             command.ExecuteNonQuery(cancellation);
         }
         cancellation.ThrowIfCancellationRequested();
-        command.CommandText = $"SELECT schema_version FROM {Prefix}metadata WHERE id=1";
-        if (Convert.ToInt64(command.ExecuteScalar(cancellation)) != CollectorSchemaVersion)
+        // Detect the optional relay projections in the existing validation round trip.
+        var projected = Provider switch
+        {
+            DatabaseProvider.SqlServer => "COL_LENGTH('cipherazzi.connections','policy_fields')",
+            DatabaseProvider.PostgreSql => "(SELECT attnum FROM pg_attribute WHERE " +
+                "attrelid='cipherazzi.connections'::regclass AND attname='policy_fields' AND NOT attisdropped)",
+            _ => "NULL"
+        };
+        command.CommandText = $"SELECT schema_version,{projected} FROM {Prefix}metadata WHERE id=1";
+        using var reader = command.ExecuteReader(cancellation);
+        if (!reader.Read(cancellation) || Convert.ToInt64(reader[0]) != CollectorSchemaVersion)
             throw new InvalidDataException("This database schema is not supported. Use a new collector database.");
+        HasEvidenceColumns = !reader.IsDBNull(1);
     }
 }

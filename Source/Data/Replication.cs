@@ -180,6 +180,8 @@ public static class Replication
         "destination_account,destination_account_domain,destination_account_sid,destination_service_name," +
         "crypto_json,group_name,key_exchange,encryption,key_bits,hash_name,authentication," +
         "psk_mode,certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision").Split(',');
+    private static readonly string[] EvidenceColumns = ["transport", "group_class", "handshake_confirmation",
+        "http_host", "http_hosts", "crypto_profile", "policy_fields"];
     private static readonly string[] CertificateColumns = ["sha256", "metadata_json", "der", "change_revision"];
     private static readonly string[] CertificateLinkColumns =
         ["run_id", "flow_id", "role", "chain_index", "sha256", "change_revision"];
@@ -189,7 +191,7 @@ public static class Replication
         "detail_json,change_revision").Split(',');
     private static readonly HashSet<string> TextColumns = [
         "id", "run_id", "event_id", "source", "process_status", "status", "source_address", "destination_address",
-        "tls_name",
+        "tls_name", "transport", "group_class", "handshake_confirmation", "http_host", "crypto_profile",
         "cipher_name", "sni", "offered_versions", "offered_ciphers", "offered_alpn", "selected_alpn", "state", "detail",
         "source_process", "source_path", "source_evidence", "destination_process", "destination_path",
         "destination_evidence", "crypto_json", "group_name", "key_exchange", "encryption", "hash_name",
@@ -312,10 +314,23 @@ public static class Replication
             await command.ExecuteNonQueryAsync(cancellation);
         }
 
+        // A null mask identifies rows that still need to read the original evidence document.
+        var projections = EvidenceColumns.Select(name => name + " " +
+            (TextColumns.Contains(name) ? TextType(name) : "bigint") + " NULL");
+        command.CommandText = sqlServer ?
+            "IF COL_LENGTH('cipherazzi.connections','policy_fields') IS NULL " +
+            $"ALTER TABLE cipherazzi.connections ADD {string.Join(',', projections)}," +
+            $"protocol_key AS CONVERT(nvarchar({Query.MaximumProtocolLength}),tls_name)" :
+            "ALTER TABLE cipherazzi.connections " +
+            string.Join(',', projections.Select(column => "ADD COLUMN IF NOT EXISTS " + column));
+        await command.ExecuteNonQueryAsync(cancellation);
+
         // Index journal paging, change tracking, certificate discovery, and collector health.
+        var protocol = sqlServer ? "protocol_key" : $"left(tls_name,{Query.MaximumProtocolLength})";
         foreach (var (table, name, columns) in new[]
         {
-            ("connections", "connections_time", "first_us DESC,id DESC"),
+            ("connections", "connections_time", "first_us,id"),
+            ("connections", "connections_protocol_time", protocol + ",first_us,id"),
             ("connections", "connections_changes", "change_revision"),
             ("endpoint_certificates", "endpoint_certificates_hash", "sha256"),
             ("certificates", "certificates_lookup", "change_revision"),
@@ -423,7 +438,7 @@ public static class Replication
             StageTable(source, read, name, columns, condition, cursor, upper, cancellation);
 
         // A coalesced parent may have a newer revision than its links; publish their complete dependency closure.
-        var connections = Stage("connections", ConnectionColumns, connectionScope);
+        var connections = Stage("connections", [.. ConnectionColumns, .. EvidenceColumns], connectionScope);
         var sessions = Stage("capture_sessions", SessionColumns,
             $"({changed}) OR id IN " +
             $"(SELECT run_id FROM connections WHERE {connectionScope} " +
@@ -487,15 +502,27 @@ public static class Replication
     {
         // Copy one committed snapshot without decoding and retaining every row in managed memory.
         var names = string.Join(',', columns);
-        if (name == "connections" && !DatabaseSource.HasServiceNames(source))
-            names = string.Join(',', columns.Select(column => column is "source_service_name" or
-                "destination_service_name" ? $"'' AS {column}" : column));
+        if (name == "connections")
+        {
+            // Evaluate policy hints and compact endpoint reports once per changed observation.
+            var services = DatabaseSource.HasServiceNames(source);
+            var policyFields = PqcInsights.RegisterPolicyFields(source) ?
+                "cipherazzi_policy_fields(crypto_json)" : "NULL";
+            names = string.Join(',', columns.Select(column => column switch
+            {
+                "source_service_name" or "destination_service_name" when !services => $"'' AS {column}",
+                "policy_fields" => $"{policyFields} AS policy_fields",
+                "crypto_profile" => "CASE WHEN json_valid(crypto_profile) THEN " +
+                    $"json({PqcInsights.SqliteCryptoProfile()}) END AS crypto_profile",
+                _ => column
+            }));
+        }
         using var command = source.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = $"CREATE TEMP TABLE relay_{name} AS SELECT {names} FROM main.{name} WHERE 0";
+        command.CommandText = $"CREATE TEMP TABLE relay_{name} AS SELECT {names} FROM main.{name} c WHERE 0";
         using var cancel = cancellation.Register(command.Cancel);
         command.ExecuteNonQuery();
-        command.CommandText = $"INSERT INTO temp.relay_{name} SELECT {names} FROM main.{name} WHERE {condition}";
+        command.CommandText = $"INSERT INTO temp.relay_{name} SELECT {names} FROM main.{name} c WHERE {condition}";
         command.Parameters.AddWithValue("@after", after);
         command.Parameters.AddWithValue("@upper", upper);
         return new(name, command.ExecuteNonQuery(), columns);

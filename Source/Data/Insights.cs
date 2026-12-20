@@ -56,6 +56,7 @@ public static class Insights
     {
         if (!Dimensions.TryGetValue(dimension, out var field) || top is < MinimumTopGroups or > MaximumTopGroups)
             throw new ArgumentException("Choose a supported analytics dimension.");
+        using var owned = source.OpenIfNeeded(ref connection, cancellation);
         var jsonDimension = field.StartsWith("json:", StringComparison.Ordinal);
         if (jsonDimension)
         {
@@ -67,7 +68,6 @@ public static class Insights
         }
         if (dimension == "Server name")
             field = $"COALESCE(NULLIF(sni,''),{source.Evidence("http_host")},'')";
-        using var owned = source.OpenIfNeeded(ref connection, cancellation);
         if (field is "source_service_name" or "destination_service_name" && !DatabaseSource.HasServiceNames(connection))
             field = "''";
         using var transaction = source.BeginRead(connection, cancellation);
