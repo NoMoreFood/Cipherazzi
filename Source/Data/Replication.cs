@@ -258,9 +258,11 @@ public static class Replication
             name + " " + (name == "der" ? (sqlServer ? "varbinary(max)" : "bytea") :
                 TextColumns.Contains(name) ? TextType(name) : "bigint") +
             (NullableColumns.Contains(name) ? " NULL" : " NOT NULL")));
+        // Keep typical compressed observations inline while allowing three rows per PostgreSQL page.
         string Create(string name, string definition) => sqlServer ?
             $"IF OBJECT_ID('cipherazzi.{name}','U') IS NULL CREATE TABLE cipherazzi.{name}({definition});" :
-            $"CREATE TABLE IF NOT EXISTS cipherazzi.{name}({definition});";
+            $"CREATE TABLE IF NOT EXISTS cipherazzi.{name}({definition})" +
+            (name == "connections" ? " WITH (toast_tuple_target=2560);" : ";");
 
         // The dedicated schema keeps application tables separate from existing server data.
         command.CommandText =
