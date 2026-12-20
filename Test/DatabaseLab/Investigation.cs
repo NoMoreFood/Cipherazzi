@@ -18,7 +18,7 @@ internal static class Investigation
         public void Report(long value) => action(value);
     }
 
-    public static void Run(string[] args)
+    public static async Task RunAsync(string[] args)
     {
         var output = Path.GetFullPath(args[1]);
         Directory.CreateDirectory(output);
@@ -169,8 +169,32 @@ internal static class Investigation
             File.WriteAllText(Path.Combine(output, "bounds.json"),
                 JsonSerializer.Serialize(new { first, last, total }));
         }
-        var database = DatabaseSource.Sqlite(path);
-        Verify(database, output);
+        Verify(DatabaseSource.Sqlite(path), output);
+        if (!args.Contains("--remote"))
+            return;
+
+        // Exercise the same filters and snapshot boundaries on isolated relay destinations.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+        foreach (var provider in new[] { "sqlserver", "postgresql" })
+        {
+            var server = DatabaseSource.FromEnvironment(provider, "CIPHERAZZI_" + provider.ToUpperInvariant());
+            var name = "CipherazziInvestigation_" + Guid.NewGuid().ToString("N")[..10];
+            var target = LabDatabase.CreateServerDatabase(server, name);
+            try
+            {
+                var directory = Directory.CreateDirectory(Path.Combine(output, provider)).FullName;
+                await Replication.InitializeAsync(target, deadline.Token);
+                while ((await Replication.SyncAsync(path, target, deadline.Token)).More) { }
+                Verify(target, directory);
+                await VerifyConcurrentAnalyticsAsync(target, directory, deadline.Token);
+                await VerifyConcurrentReadinessAsync(target, directory, deadline.Token);
+                await VerifyConcurrentExportAsync(target, directory);
+            }
+            finally
+            {
+                LabDatabase.DropServerDatabase(target);
+            }
+        }
     }
 
     private static void Verify(DatabaseSource database, string output)
@@ -497,7 +521,7 @@ internal static class Investigation
                 values[reader.GetName(index)] = reader.IsDBNull(index) ? null : reader.GetValue(index);
         }
 
-        // Gate a JSON read while an external writer commits another connection between analytics queries.
+        // Gate a dimension read while an external writer commits another connection between analytics queries.
         const int gateKey = 0x435A5A49;
         var gateFunction = source.Provider == DatabaseProvider.SqlServer ? """
             CREATE FUNCTION cipherazzi.analytics_gate(@document nvarchar(max)) RETURNS nvarchar(max)
@@ -527,7 +551,7 @@ internal static class Investigation
             await command.ExecuteNonQueryAsync(cancellation);
         }
         command.CommandText = "CREATE VIEW cipherazzi.connections AS SELECT " + string.Join(',', values.Keys
-            .Select(name => name == "crypto_json" ? "cipherazzi.analytics_gate(c.crypto_json) AS crypto_json" :
+            .Select(name => name == "group_class" ? "cipherazzi.analytics_gate(c.group_class) AS group_class" :
                 "c." + name)) + " FROM cipherazzi.analytics_evidence c";
         await command.ExecuteNonQueryAsync(cancellation);
         try
@@ -563,7 +587,7 @@ internal static class Investigation
             var blocked = false;
             var canceled = false;
             double cancellationMs = 0;
-            var application = "Cipherazzi analytics cancellation " + Guid.NewGuid().ToString("N");
+            var application = "Cipherazzi analytics cancellation " + Guid.NewGuid().ToString("N")[..12];
             var tagged = source.Provider == DatabaseProvider.SqlServer ?
                 new SqlConnectionStringBuilder(source.ConnectionString)
                 { ApplicationName = application, Pooling = true }.ConnectionString :

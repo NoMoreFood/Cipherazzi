@@ -105,7 +105,7 @@ if (args.FirstOrDefault() == "--verify-offline")
     await AdversarialData.RunAsync([endpointDb, Path.Combine(outputDir, "adversarial-data")]);
     await CertificateRecovery.RunAsync([migrationDb, Path.Combine(outputDir, "certificate-recovery")]);
     MigrationFeatures.Run([migrationDb, Path.Combine(outputDir, "migration-features")]);
-    Investigation.Run([migrationDb, Path.Combine(outputDir, "investigation")]);
+    await Investigation.RunAsync([migrationDb, Path.Combine(outputDir, "investigation")]);
     ReportRecovery.Run([migrationDb, Path.Combine(outputDir, "report-recovery")]);
     await EndpointRecovery.RunAsync([migrationDb, Path.Combine(outputDir, "endpoint-recovery")]);
     await SqliteStress.RunAsync([migrationDb, Path.Combine(outputDir, "sqlite-stress")]);
@@ -134,7 +134,7 @@ if (args.FirstOrDefault() == "--report-recovery")
 }
 if (args.FirstOrDefault() == "--investigation")
 {
-    Investigation.Run(args[1..]);
+    await Investigation.RunAsync(args[1..]);
     return;
 }
 if (args.FirstOrDefault() == "--protocol-policies")
