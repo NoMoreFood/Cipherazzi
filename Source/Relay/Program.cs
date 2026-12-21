@@ -32,8 +32,6 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
                 case "--source": source = Value(); break;
                 case "--provider": provider = Value(); break;
                 case "--connection-file": credentialFile = Value(); break;
-                case "--connection-env":
-                    throw new ArgumentException("Use --connection-file with an account-protected connection.");
                 case "--unregister": unregister = true; break;
                 case "--discard-pending": discardPending = true; break;
                 case "--once": once = true; break;

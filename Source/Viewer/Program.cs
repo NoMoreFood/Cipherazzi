@@ -22,12 +22,14 @@ internal static class Program
                 {
                     case "--provider": provider = Value(); break;
                     case "--connection-file": credentialFile = Value(); break;
-                    case "--connection-env":
-                        throw new ArgumentException("Use --connection-file with an account-protected connection.");
                     case "--config": configuration = Value(); break;
                     case "--verify": verify = true; break;
                     case "--verify-ui": smoke = true; break;
-                    default: positional.Add(args[index]); break;
+                    default:
+                        if (args[index].StartsWith("--", StringComparison.Ordinal))
+                            throw new ArgumentException("Unknown option: " + args[index]);
+                        positional.Add(args[index]);
+                        break;
                 }
             }
             if (smoke && positional.Count != (credentialFile is null ? 2 : 1))
