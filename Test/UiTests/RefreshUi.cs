@@ -517,6 +517,58 @@ internal static class RefreshUi
                             $"{view.GetType().Name} drills into the complete server name for port {port}");
                     }
                 }
+
+                // Repeated connections share one link while other hosts fill more than one page of the diagram.
+                edit.Parameters.Clear();
+                edit.CommandText = """
+                    UPDATE connections SET sni='server-'||id||'.test',source_address='192.0.2.1',
+                        destination_address='192.0.2.2';
+                    UPDATE connections SET source_address='2001:db8::1',destination_address='192.0.2.2',
+                        source_port=40000+id,sni='shared.test',transport='TCP',tls_name='TLS 1.3',destination_port=443,
+                        group_name=CASE WHEN id=2 THEN 'X25519' ELSE 'X25519MLKEM768' END WHERE id BETWEEN 2 AND 61;
+                    UPDATE connections SET destination_address='2001:db8::1' WHERE id=62;
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    """;
+                edit.ExecuteNonQuery();
+                tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(tab => tab.Text == "Paths");
+                var paths = tabs.SelectedTab!.Controls.OfType<PathsView>().Single();
+                var diagram = Descendants(paths).OfType<PathDiagram>().Single();
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(diagram.Selected is { Count: 60, KeyExchange: null, Key.Peer: "shared.test" },
+                    "The diagram groups source ports and distinguishes mixed key exchanges");
+                Field<Button>(paths, "next").PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(diagram.Selected is { Count: 1 } && Field<Button>(paths, "previous").Enabled,
+                    "The next page reaches low-volume paths");
+                Field<Button>(paths, "previous").PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                void Key(Keys key) => typeof(PathDiagram).GetMethod("OnKeyDown",
+                    BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(diagram, [new KeyEventArgs(key)]);
+                Key(Keys.Left);
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(Field<PathPage>(diagram, "data") is { Paths: 2, Observations: 61 },
+                    "Following a client address also finds it in the server role");
+                Field<ComboBox>(paths, "sort").SelectedIndex = (int)PathOrder.Destination;
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(Field<PathPage>(diagram, "data").Paths == 2, "Reordering paths retains address focus");
+                Key(Keys.Down);
+                Key(Keys.Enter);
+                await Until(() => tabs.SelectedIndex == 0 && grid.RowCount == 1 && !Field<bool>(window, "loading"));
+                Check(Field<List<ConnectionRow>>(window, "rows").Single().Id == 62 &&
+                    await window.ExportMatchingAsync(Path.Combine(output, "selected-path.csv"),
+                        ReportKind.Connections) == 1, "A selected path scopes the grid and bulk export");
+                Field<Button>(window, "backToPaths").PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(diagram.Selected?.Key.Peer == "server-62.test" &&
+                    Field<PathPage>(diagram, "data").Observations == 61, "Returning preserves focus and selection");
+                Field<ComboBox>(paths, "evidence").SelectedIndex = 1;
+                await Until(() => !Field<bool>(paths, "loading"));
+                Check(diagram.Selected is { Count: 300, Key.Reports: true, Key.LocalRole: "" },
+                    "Reports without known roles remain separate from connections");
+                Key(Keys.Enter);
+                await Until(() => tabs.SelectedIndex == 3 && !Field<bool>(endpoints, "loading"));
+                Check(Field<List<EndpointRow>>(endpoints, "rows").Count == 250,
+                    "A report path opens paged endpoint telemetry");
             }
             catch (Exception error)
             {

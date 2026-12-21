@@ -366,16 +366,16 @@ internal static class ObservationSql
     internal static readonly string DestinationProcess = ProcessName("c.destination");
     internal static readonly string ProcessColumns = $"{SourceProcess} AS source_process,c.source_path," +
         $"{DestinationProcess} AS destination_process,c.destination_path";
+    internal const string Partial = "c.state IN ('client_hello_only','server_hello_only','retry_only'," +
+        "'dtls_cookie_only','ssh_identification','ssh_kex_offers','ssh_kex_selection','ssh_no_common_algorithm'," +
+        "'wireguard_initiation','ike_sa_offers','openvpn_control','openvpn_tls_client_hello')";
 
     internal static string Where(DatabaseSource source, Query query,
         DbCommand command, long since = 0, long until = long.MaxValue)
     {
         var filters = InvestigationSql.Conditions(source, query, command, since, until);
         if (query.Incomplete)
-            filters.Add("c.state IN ('client_hello_only','server_hello_only','retry_only','dtls_cookie_only'," +
-                "'ssh_identification','ssh_kex_offers','ssh_kex_selection','ssh_no_common_algorithm'," +
-                "'wireguard_initiation'," +
-                "'ike_sa_offers','openvpn_control','openvpn_tls_client_hello')");
+            filters.Add(Partial);
         if (query.Search.Length > 0)
         {
             string[] columns =

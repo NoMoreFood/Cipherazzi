@@ -142,8 +142,8 @@ public static class Database
         if (stamp == knownStamp && (previousPage is null || previousPage.Policy == policy))
             return null;
 
-        var filtered = query.Search.Length > 0 || query.HasAdvancedFilters || query.Protocol.Length > 0 ||
-            query.Incomplete || !query.IncludeHttp || !query.IncludeLoopback;
+        var filtered = query.Search.Length > 0 || query.HasAdvancedFilters || query.SelectedPath is not null ||
+            query.Protocol.Length > 0 || query.Incomplete || !query.IncludeHttp || !query.IncludeLoopback;
         using var command = connection.ReadCommand(filtered && source.Provider != DatabaseProvider.Sqlite ?
             DatabaseSource.RemoteQueryTimeoutSeconds : source.QuickTimeoutSeconds);
         var where = ObservationSql.Where(source, query, command);

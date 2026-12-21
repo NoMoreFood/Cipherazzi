@@ -30,6 +30,7 @@ internal static class SqliteStress
         foreach (var (name, read) in new (string, Func<CancellationToken, object>)[]
         {
             ("analytics", token => Insights.ReadAnalytics(slow, query, 0, "Protocol", 20, token)),
+            ("paths", token => PathPage.Read(slow, query, false, "", PathOrder.Observations, 0, token)),
             ("readiness", token => PqcInsights.Read(slow, query, 0, long.MaxValue,
                 "Client application", [new CryptoPolicy()], token))
         })

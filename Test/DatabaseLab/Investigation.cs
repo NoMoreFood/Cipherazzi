@@ -263,6 +263,20 @@ internal static class Investigation
             "Date and typed conditions intersect across the full observation scope");
         var analytics = Insights.ReadAnalytics(database, scoped, lastUs + 1, "Protocol", 20, CancellationToken.None);
         Check(analytics.Total == all / 10, "Explicit dates replace an analytics preset outside the chosen range");
+
+        // Paths span cursor pages and retain the exact observed service even for an unselected protocol.
+        var paths = PathPage.Read(database, query with { Before = new(0, 0) }, false, "", PathOrder.Source, 0, default);
+        var partial = paths.Rows.Single(row => row.Key.Peer == "case-9.migration.test");
+        Check(paths.Observations == all && paths.Rows.Sum(row => row.Count) == all &&
+            partial.Partial == all / 10 && partial.Key.Protocol.Length == 0 &&
+            ReportExport.Write(database, query with { SelectedPath = partial.Key }, ReportKind.Connections,
+                Path.Combine(output, "partial-path.jsonl"), [], default) == partial.Partial,
+            "Path aggregation and drilldown preserve the full population and partial exchanges");
+        var filteredPaths = PathPage.Read(database, scoped, false, "", PathOrder.Destination, 0, default);
+        Check(filteredPaths.Paths == 1 && filteredPaths.Observations == matched &&
+            filteredPaths.Rows[0].Key is { SourceProcess: "client.exe", ServerProcess: "server.exe", Port: 443 } &&
+            filteredPaths.Rows[0].KeyExchange == "X25519MLKEM768",
+            "Date, computer-side process and server filters intersect before grouping paths");
         var readiness = PqcInsights.Read(database, scoped, lastUs + 1, lastUs + 2, "Client application",
             [new CryptoPolicy()], CancellationToken.None);
         Check(readiness.Total == all / 10 && readiness.PolicyObservations == all / 10,
@@ -439,6 +453,17 @@ internal static class Investigation
         Check(Insights.ReadEvents(database, unknownQuery, long.MaxValue,
             "\uffff", 0, CancellationToken.None).Rows.Count == 200,
             "Unknown endpoint roles do not manufacture client socket evidence");
+
+        // Follow the same address as both a client and a server, preserving the provider's local role.
+        var reports = PathPage.Read(database, endpointQuery, true, "192.0.2.1", PathOrder.LastSeen, 0, default);
+        var incoming = reports.Rows.Single(row => row.Key.LocalRole == "server");
+        var incomingQuery = endpointQuery with { SelectedPath = incoming.Key };
+        Check(reports.Observations == 399 && reports.Paths == 2 && incoming.Count == 200 &&
+            incoming.Key is { SourceAddress: "192.0.2.2", DestinationAddress: "192.0.2.1" } &&
+            Insights.ReadEvents(database, incomingQuery, long.MaxValue, "\uffff", 0, default).Rows.Count == 200 &&
+            PathPage.Read(database, unknownQuery, true, "", PathOrder.Observations, 0, default).Rows
+                .Single().Key.LocalRole == "unknown",
+            "Address focus and endpoint drilldown retain direction and distinguish reports without a role");
 
         // Export complete populations even when a displayed page cursor would return no records.
         var reportQuery = query with { Before = new(0, 0) };

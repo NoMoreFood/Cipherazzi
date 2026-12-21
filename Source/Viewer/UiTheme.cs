@@ -545,7 +545,7 @@ internal sealed class EvidenceCard : TableLayoutPanel
     private readonly Label value = new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false };
     private readonly Label evidence = new() { AutoSize = true, Dock = DockStyle.Fill, UseMnemonic = false };
 
-    public EvidenceCard(string title)
+    public EvidenceCard(string title, bool singleLine = false)
     {
         Dock = DockStyle.Fill;
         AutoSize = true;
@@ -558,6 +558,11 @@ internal sealed class EvidenceCard : TableLayoutPanel
             RowStyles.Add(new(SizeType.AutoSize));
         UiTheme.BoldHeading(this, heading);
         heading.Text = title;
+        if (singleLine)
+        {
+            value.AutoSize = evidence.AutoSize = false;
+            value.AutoEllipsis = evidence.AutoEllipsis = true;
+        }
         Controls.Add(heading, 0, 0);
         Controls.Add(value, 0, 1);
         Controls.Add(evidence, 0, 2);
@@ -578,7 +583,11 @@ internal sealed class EvidenceCard : TableLayoutPanel
     {
         var width = Math.Max(1, Width - Padding.Horizontal - 6);
         foreach (var label in new[] { heading, value, evidence })
-            label.MaximumSize = new Size(width, 0);
+        {
+            if (!label.AutoSize)
+                label.MinimumSize = new Size(0, label.Font.Height + 2);
+            label.MaximumSize = new Size(width, label.MinimumSize.Height);
+        }
     }
 }
 

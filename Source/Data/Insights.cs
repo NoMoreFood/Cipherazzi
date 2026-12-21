@@ -251,7 +251,9 @@ public static class Insights
         string beforeId, long sinceUs, CancellationToken cancellation, DbConnection? connection = null)
     {
         using var owned = source.OpenIfNeeded(ref connection, cancellation);
-        using var command = connection.ReadCommand(source.QuickTimeoutSeconds);
+        using var command = connection.ReadCommand(query.SelectedPath is not null &&
+            source.Provider != DatabaseProvider.Sqlite ? DatabaseSource.RemoteQueryTimeoutSeconds :
+            source.QuickTimeoutSeconds);
         var cursor = source.Provider == DatabaseProvider.SqlServer ?
             "timestamp_us<=@before AND (timestamp_us<@before OR e.id<@id)" :
             "(timestamp_us,e.id)<(@before,@id)";

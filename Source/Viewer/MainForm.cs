@@ -28,6 +28,15 @@ internal sealed partial class MainForm : Form
     };
     private Query connectionScope = new("", "", false, PageCursor.Newest);
     private Query endpointScope = new("", "", false, PageCursor.Newest);
+    private PathKey? selectedPath;
+    private readonly CommandButton backToPaths = new() { Text = "Bac&k to Paths", AutoSize = true, Visible = false };
+    private readonly Label protocolLabel = new()
+    {
+        Text = "&Protocol",
+        AutoSize = true,
+        Anchor = AnchorStyles.Left,
+        Margin = new Padding(8, 3, 4, 3)
+    };
     private readonly CommandButton startService = new()
     {
         Text = "Start Serv&ice",
@@ -76,6 +85,7 @@ internal sealed partial class MainForm : Form
     private readonly WorkspaceTabs tabs = new()
     {
         Dock = DockStyle.Fill,
+        Padding = new Point(6, 6),
         AccessibleName = "Workspace Views",
         ShowToolTips = true
     };
@@ -152,7 +162,7 @@ internal sealed partial class MainForm : Form
         var help = new CommandButton { Text = "Help", AutoSize = true };
         live.Anchor = AnchorStyles.Left;
         live.Margin = new Padding(6, 3, 6, 3);
-        commands.Controls.AddRange([open, refresh, live, startService, collect, report,
+        commands.Controls.AddRange([open, refresh, live, backToPaths, startService, collect, report,
             viewMenu, configure, health, help]);
         databaseLabel.Text = "No Database Connected";
         databaseLabel.AutoSize = true;
@@ -218,13 +228,6 @@ internal sealed partial class MainForm : Form
         search.AccessibleName = "Search SNI, IP Address, or Process Name";
         search.MaxLength = Query.MaximumSearchLength;
         filters.Controls.Add(search, 1, 0);
-        var protocolLabel = new Label
-        {
-            Text = "&Protocol",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(8, 3, 4, 3)
-        };
         filters.Controls.Add(protocolLabel, 2, 0);
         protocol.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         protocol.MinimumSize = new Size(160, 0);
@@ -298,7 +301,9 @@ internal sealed partial class MainForm : Form
             ("Policies", "Evaluate captured observations against the enabled cryptographic policies.",
                 () => new PoliciesView(settings)),
             ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.",
-                () => new HttpSpyView(settings))
+                () => new HttpSpyView(settings)),
+            ("Paths", "Follow communication between endpoints and inspect the evidence for each path.",
+                () => new PathsView(settings))
         })
         {
             var tab = new TabPage(caption) { ToolTipText = hint, AccessibleDescription = hint, Tag = create };
@@ -399,20 +404,12 @@ internal sealed partial class MainForm : Form
                 refresh.Enabled = true;
             }
             OpenSelectedView();
+            if (selectedPath is { } path && (path.Reports ? ActiveView is not EndpointView : tabs.SelectedIndex != 0))
+                ClearPath();
             viewMenu.Visible = ActiveView is null || ActiveView.Tables.Count > 0;
             PauseViews(ActiveView);
             navigation.Visible = source is not null && tabs.SelectedIndex == 0;
-            protocol.Visible = protocolLabel.Visible = incomplete.Visible =
-                ActiveView is not (EndpointView or CertificatesView or HttpSpyView);
-            filterDialog.Visible = ActiveView is not (CertificatesView or HttpSpyView);
-            UpdateReportAction();
-            search.PlaceholderText = ActiveView switch
-            {
-                EndpointView => "Provider, Event, Peer, or Cipher",
-                HttpSpyView => "Host, Header, Body, Process; header:x-api, body:error, status:4xx",
-                CertificatesView => "Subject, Issuer, SAN, Fingerprint, Computer, or Application",
-                _ => "SNI, Address, Process, Cipher, or Group"
-            };
+            UpdateInvestigationControls();
             await RefreshWorkspaceAsync(clear: true);
         };
         search.TextChanged += (_, _) => DebounceFilter();
@@ -581,12 +578,30 @@ internal sealed partial class MainForm : Form
         UiTheme.Apply(this);
     }
 
-    private Query CurrentQuery() => (ActiveView is EndpointView ? endpointScope : connectionScope) with
+    private bool EndpointScope => ActiveView is EndpointView or PathsView { Reports: true };
+
+    private void UpdateInvestigationControls()
+    {
+        protocol.Visible = protocolLabel.Visible = incomplete.Visible =
+            !EndpointScope && ActiveView is not (CertificatesView or HttpSpyView);
+        filterDialog.Visible = ActiveView is not (CertificatesView or HttpSpyView);
+        UpdateReportAction();
+        search.PlaceholderText = ActiveView switch
+        {
+            _ when EndpointScope => "Provider, Event, Peer, or Cipher",
+            HttpSpyView => "Host, Header, Body, Process; header:x-api, body:error, status:4xx",
+            CertificatesView => "Subject, Issuer, SAN, Fingerprint, Computer, or Application",
+            _ => "SNI, Address, Process, Cipher, or Group"
+        };
+    }
+
+    private Query CurrentQuery() => (EndpointScope ? endpointScope : connectionScope) with
     {
         Search = search.Text.Trim(),
-        Protocol = ActiveView is EndpointView ? endpointScope.Protocol :
+        Protocol = EndpointScope ? endpointScope.Protocol :
             protocol.SelectedIndex == 0 ? "" : protocol.Text,
-        Incomplete = ActiveView is not EndpointView && incomplete.Checked,
+        Incomplete = !EndpointScope && incomplete.Checked,
+        SelectedPath = selectedPath,
         Before = pages.Cursor,
         PageSize = settings.PageSize,
         IncludeHttp = settings.ShowHttp,
@@ -595,7 +610,7 @@ internal sealed partial class MainForm : Form
 
     private void OpenFilters()
     {
-        var target = ActiveView is EndpointView ? InvestigationTarget.Endpoints : InvestigationTarget.Connections;
+        var target = EndpointScope ? InvestigationTarget.Endpoints : InvestigationTarget.Connections;
         try
         {
             using var dialog = new FilterDialog(settings, CurrentQuery(), target, Font);
@@ -922,11 +937,19 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    private void ClearPath()
+    {
+        selectedPath = null;
+        backToPaths.Visible = false;
+        ResetPages();
+    }
+
     private void ClearFilters()
     {
         // Clear the active investigation's shared filters through the ordinary refresh path.
+        ClearPath();
         search.Clear();
-        if (ActiveView is EndpointView)
+        if (EndpointScope)
             endpointScope = new("", "", false, PageCursor.Newest);
         else
             connectionScope = new("", "", false, PageCursor.Newest);
@@ -954,6 +977,21 @@ internal sealed partial class MainForm : Form
         view.ConnectRequested += OpenDatabase;
         view.ClearFiltersRequested += ClearFilters;
         view.FilterRequested += value => { tabs.SelectedIndex = 0; search.Text = value; };
+        if (view is PathsView paths)
+        {
+            backToPaths.Click += (_, _) => tabs.SelectedTab = tab;
+            paths.EvidenceChanged += UpdateInvestigationControls;
+            paths.RecordsRequested += path =>
+            {
+                // Restrict paging and bulk export while preserving the filters used to draw the diagram.
+                selectedPath = path;
+                ResetPages();
+                backToPaths.Visible = true;
+                hints.SetHints((backToPaths, $"Showing only the selected path on {path.Computer}. " +
+                    "Return to the diagram to browse other paths."));
+                tabs.SelectedIndex = path.Reports ? 3 : 0;
+            };
+        }
         if (view is HttpSpyView httpSpy)
             httpSpy.ConnectionRequested += row =>
             {
@@ -1113,6 +1151,7 @@ internal sealed partial class MainForm : Form
     internal Task ConnectAsync(DatabaseSource selected, bool service = false)
     {
         exportCancellation?.Cancel();
+        ClearPath();
         source = selected;
         followService = service;
         healthCancellation?.Cancel();
@@ -1159,7 +1198,6 @@ internal sealed partial class MainForm : Form
                 journalWatcher = null;
             }
         }
-        ResetPages();
         return RefreshWorkspaceAsync(clear: true);
     }
 

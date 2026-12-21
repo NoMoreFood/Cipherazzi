@@ -56,11 +56,13 @@ public sealed record Query(string Search, string Protocol, bool Incomplete, Page
     public IReadOnlyList<FieldFilter> Conditions { get; init; } = [];
     public bool IncludeHttp { get; init; } = true;
     public bool IncludeLoopback { get; init; } = true;
+    public PathKey? SelectedPath { get; init; }
     public bool HasDateRange => FromUs != 0 || ToUs != long.MaxValue;
     public bool HasAdvancedFilters => HasDateRange || Conditions.Count > 0;
     public string FilterKey => JsonSerializer.Serialize(new
     { Search, Protocol, Incomplete, Conditions, IncludeHttp, IncludeLoopback });
-    public string CacheKey => FilterKey + "\0" + FromUs + "\0" + ToUs;
+    public string CacheKey => FilterKey + "\0" + FromUs + "\0" + ToUs +
+        (SelectedPath is null ? "" : "\0" + JsonSerializer.Serialize(SelectedPath));
     public string ScopeKey => FilterKey + "\0" + (HasDateRange ? $"{FromUs == 0}|{ToUs == long.MaxValue}|" +
         (ToUs == long.MaxValue ? "" : (ToUs - FromUs).ToString(CultureInfo.InvariantCulture)) : "");
 
@@ -222,6 +224,8 @@ internal static class InvestigationSql
             _ => throw new InvalidDataException("Unsupported observation field.")
         };
         var predicates = new List<string>();
+        if (query.SelectedPath is { } path)
+            predicates.Add(path.Match(source, command, endpoint));
 
         // Global visibility filters share the same scope across grids, analytics, and exports.
         if (!query.IncludeHttp)
