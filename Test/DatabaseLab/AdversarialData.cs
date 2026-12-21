@@ -131,16 +131,12 @@ internal static class AdversarialData
 
     private static void VerifyHttpSpy(DatabaseSource source)
     {
-        using var journal = source.OpenValidated(default);
-        using var run = journal.CreateCommand();
-        run.CommandText = "SELECT id FROM capture_sessions LIMIT 1";
         var path = HttpSpyStore.StorePath(source);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         using var store = new SqliteConnection(new SqliteConnectionStringBuilder
             { DataSource = path, Pooling = false }.ToString());
         store.Open();
         using var command = store.CreateCommand();
-        command.Parameters.AddWithValue("@run", (string)run.ExecuteScalar()!);
         command.Parameters.AddWithValue("@identity", Database.ReadStamp(source, default).Identity);
         void Execute(string sql)
         {
@@ -157,25 +153,16 @@ internal static class AdversarialData
             using var output = new MemoryStream();
             try { HttpSpyStore.WriteHar(source, "", output, default); }
             catch (HttpSpyUnavailableException) when (output.Length == 0) { return; }
-            throw new InvalidOperationException("Exported data from an unrelated HTTP Spy store.");
+            throw new InvalidOperationException("Exported data from an unsupported or unrelated HTTP Spy store.");
         }
         Execute($"""
             PRAGMA application_id={HttpSpyStore.ApplicationId};
-            PRAGMA user_version=1;
-            CREATE TABLE store(id INTEGER, database_id TEXT, revision INTEGER);
-            INSERT INTO store VALUES(1,'store',7);
-            CREATE TABLE sessions(run_id TEXT);
-            INSERT INTO sessions VALUES(@run);
-            CREATE TABLE exchanges(run_id TEXT);
-            INSERT INTO exchanges VALUES(@run);
+            PRAGMA user_version={HttpSpyStore.SchemaVersion - 1};
+            CREATE TABLE store(id INTEGER, database_id TEXT, revision INTEGER, journal_id TEXT);
+            INSERT INTO store VALUES(1,'store',7,@identity);
             """);
-        RequireMatch();
-        Execute("PRAGMA user_version=2; INSERT INTO exchanges VALUES('foreign-run')");
         RequireMismatch();
-        Execute("DELETE FROM exchanges WHERE run_id='foreign-run'");
-        RequireMatch();
-        Execute("ALTER TABLE store ADD COLUMN journal_id TEXT; UPDATE store SET journal_id=@identity; " +
-            "PRAGMA user_version=3");
+        Execute($"PRAGMA user_version={HttpSpyStore.SchemaVersion}");
         RequireMatch();
         Execute("UPDATE store SET journal_id='different-journal'");
         RequireMismatch();

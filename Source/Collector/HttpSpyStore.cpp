@@ -63,9 +63,6 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     auto* database = database_.get();
     if (administrative)
         FileSecurity::assignAdministrativeOwner(absolute);
-    constexpr int InitialSchemaVersion = 1;
-    constexpr int JournalIdentityVersion = 3;
-    constexpr int ServiceNameVersion = 4;
     constexpr int StorePageSizeBytes = 8192;
     const auto application = Sqlite::scalar(database, "PRAGMA application_id");
     if (application != 0 && application != HttpSpyApplicationId)
@@ -89,31 +86,12 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
             AND source_address=? AND source_port=? AND destination_address=? AND destination_port=?
     )SQL");
 
-    // Recheck the schema under the write lock. Upgrade, identity binding and version change are atomic.
+    // Validate the format and bind the store to its journal under the same write lock.
     Sqlite::execute(database, "BEGIN IMMEDIATE");
     const auto version = Sqlite::scalar(database, "PRAGMA user_version");
     const auto fresh = Sqlite::scalar(database, "PRAGMA application_id") == 0;
-    if (!fresh && (version < InitialSchemaVersion || version > HttpSpySchemaVersion))
+    if (!fresh && version != HttpSpySchemaVersion)
         throw std::runtime_error("Unsupported HTTP Spy database schema");
-    if (!fresh && version < JournalIdentityVersion)
-    {
-        // Older stores have only the immutable capture run IDs to prove their origin.
-        auto runs = Sqlite::prepare(database, "SELECT run_id FROM sessions UNION SELECT run_id FROM exchanges");
-        auto lookup = Sqlite::prepare(parent, "SELECT id FROM capture_sessions WHERE id=?");
-        while (Sqlite::next(runs.get()))
-            if (!Sqlite::readText(lookup, Sqlite::text(runs.get(), 0)))
-                throw std::runtime_error("Cannot verify this legacy HTTP Spy store against the selected journal");
-        if (version == InitialSchemaVersion)
-            Sqlite::execute(database,
-                "ALTER TABLE exchanges ADD COLUMN flow_started_us INTEGER NOT NULL DEFAULT 0;"
-                "ALTER TABLE exchanges ADD COLUMN connection_client_port INTEGER NOT NULL DEFAULT 0;");
-        Sqlite::execute(database, "ALTER TABLE store ADD COLUMN journal_id TEXT NOT NULL DEFAULT ''");
-        Sqlite::execute(Sqlite::prepare(database, "UPDATE store SET journal_id=? WHERE id=1"), *identity);
-    }
-    if (!fresh && version < ServiceNameVersion)
-        Sqlite::execute(database,
-            "ALTER TABLE exchanges ADD COLUMN client_service_name TEXT NOT NULL DEFAULT '';"
-            "ALTER TABLE exchanges ADD COLUMN server_service_name TEXT NOT NULL DEFAULT '';");
     Sqlite::execute(database, R"SQL(
         CREATE TABLE IF NOT EXISTS store (
             id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL,

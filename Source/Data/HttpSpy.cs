@@ -60,9 +60,7 @@ public sealed class HttpSpyUnavailableException(string message, bool denied = fa
 public static class HttpSpyStore
 {
     public const long ApplicationId = 0x48545050;
-    private const int MinimumFlowMetadataVersion = 2;
-    private const int JournalIdentityVersion = 3;
-    private const int ServiceNameVersion = 4;
+    internal const int SchemaVersion = 4;
     private const int SqliteCantOpen = 14;
     private const int MaximumSearchTerms = 8;
     private const int MinimumPageSize = 10;
@@ -71,7 +69,7 @@ public static class HttpSpyStore
     public static string StorePath(DatabaseSource source) => source.Provider != DatabaseProvider.Sqlite ? "" :
         Path.Combine(Path.GetDirectoryName(source.FilePath) ?? "", "HttpSpy", Path.GetFileName(source.FilePath));
 
-    private static SqliteConnection Open(DatabaseSource source, CancellationToken cancellation, out int version)
+    private static SqliteConnection Open(DatabaseSource source, CancellationToken cancellation)
     {
         var path = StorePath(source);
         if (path.Length == 0)
@@ -100,7 +98,13 @@ public static class HttpSpyStore
             check.CommandText = "PRAGMA application_id";
             if (Convert.ToInt64(check.ExecuteScalar()) != ApplicationId)
                 throw new HttpSpyUnavailableException("The HTTP Spy store was not created by the collector.");
-            version = ValidateJournal(source, connection, cancellation);
+            check.CommandText = "PRAGMA user_version";
+            if (Convert.ToInt32(check.ExecuteScalar()) != SchemaVersion)
+                throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
+            check.CommandText = "SELECT journal_id FROM store WHERE id=1";
+            var identity = Database.ReadStamp(source, cancellation).Identity;
+            if (identity.Length == 0 || check.ExecuteScalar() as string != identity)
+                throw new HttpSpyUnavailableException("The HTTP Spy store belongs to another journal.");
             return connection;
         }
         catch (Exception error)
@@ -115,43 +119,9 @@ public static class HttpSpyStore
         }
     }
 
-    private static int ValidateJournal(DatabaseSource source, SqliteConnection store,
-        CancellationToken cancellation)
-    {
-        using var journal = source.OpenValidated(cancellation);
-        using var check = store.CreateCommand();
-        check.CommandText = "PRAGMA user_version";
-        var version = Convert.ToInt32(check.ExecuteScalar());
-        if (version is < 1 or > ServiceNameVersion)
-            throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
-        if (version >= JournalIdentityVersion)
-        {
-            check.CommandText = "SELECT journal_id FROM store WHERE id=1";
-            var identity = Database.ReadStamp(source, journal, null, cancellation).Identity;
-            if (identity.Length == 0 || check.ExecuteScalar() as string != identity)
-                throw new HttpSpyUnavailableException("The HTTP Spy store belongs to another journal.");
-            return version;
-        }
-
-        // Legacy stores predate journal IDs. Match every run before allowing a read or an export.
-        check.CommandText = "SELECT run_id FROM sessions UNION SELECT run_id FROM exchanges";
-        using var runs = check.ExecuteReader();
-        using var lookup = journal.CreateCommand();
-        lookup.CommandText = "SELECT 1 FROM capture_sessions WHERE id=@run";
-        DatabaseSource.AddParameter(lookup, "@run", "");
-        while (runs.Read())
-        {
-            cancellation.ThrowIfCancellationRequested();
-            lookup.Parameters[0].Value = runs.GetString(0);
-            if (lookup.ExecuteScalar() is null)
-                throw new HttpSpyUnavailableException("Cannot verify this legacy HTTP Spy store against the journal.");
-        }
-        return version;
-    }
-
     public static (string Identity, long Revision) ReadStamp(DatabaseSource source, CancellationToken cancellation)
     {
-        using var connection = Open(source, cancellation, out _);
+        using var connection = Open(source, cancellation);
         return ReadStamp(connection);
     }
 
@@ -171,13 +141,10 @@ public static class HttpSpyStore
     private static readonly string RowColumns =
         "id,started_us,ended_us,client_address,client_port,server_address,server_port," +
         $"client_pid,{ClientProcess},client_account,transport,scheme,version,method,host,target,status,content_type," +
-        "request_bytes,response_bytes,state,note,request_end_us,response_start_us,client_path,flow_id,sequence";
-
-    private static string Columns(int version, bool detail = false) =>
-        RowColumns + (version >= MinimumFlowMetadataVersion ?
-            ",flow_started_us,connection_client_port" : ",started_us,client_port") + ",run_id" +
-            (version >= ServiceNameVersion ? ",client_service_name,server_service_name" : ",'',''") +
-            (detail ? ",reason,request_headers,response_headers,request_body,response_body" : "");
+        "request_bytes,response_bytes,state,note,request_end_us,response_start_us,client_path,flow_id,sequence," +
+        "flow_started_us,connection_client_port,run_id,client_service_name,server_service_name";
+    private static readonly string DetailColumns =
+        RowColumns + ",reason,request_headers,response_headers,request_body,response_body";
 
     private static HttpExchangeRow ReadRow(SqliteDataReader reader)
     {
@@ -206,19 +173,17 @@ public static class HttpSpyStore
             ClientPath = Text(24), FlowId = reader.GetInt64(25), Sequence = reader.GetInt64(26),
             ClientAddress = client, ServerAddress = server,
             ClientPort = (int)clientPort, ServerPort = (int)serverPort,
-            FlowStartedUs = reader.GetInt64(27) is > 0 and var start ? start : started,
-            ConnectionClientPort = (int)(reader.GetInt64(28) is > 0 and var port ? port : clientPort),
+            FlowStartedUs = reader.GetInt64(27), ConnectionClientPort = reader.GetInt32(28),
             RunId = reader.GetString(29), ClientServiceName = Text(30), ServerServiceName = Text(31)
         };
     }
 
     // Every word must appear in at least one searchable field; LIKE folds ASCII case.
-    private static string SearchConditions(SqliteCommand command, string search, int version)
+    private static string SearchConditions(SqliteCommand command, string search)
     {
         var terms = search.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Take(MaximumSearchTerms).ToArray();
         var conditions = new StringBuilder();
-        string[] services = version >= ServiceNameVersion ? ["client_service_name", "server_service_name"] : [];
         for (var index = 0; index < terms.Length; ++index)
         {
             var term = terms[index];
@@ -242,7 +207,7 @@ public static class HttpSpyStore
                 "status" => ["CAST(status AS TEXT)"],
                 _ => ["host", "target", "method", ClientProcess, "client_path", "client_account", "content_type",
                     "note", "state", "CAST(status AS TEXT)", "server_address", "client_address",
-                    .. services, .. headers, .. bodies]
+                    "client_service_name", "server_service_name", .. headers, .. bodies]
             };
             conditions.Append(" AND (").Append(string.Join(" OR ", columns.Select(column =>
                 $"{column} LIKE @t{index} ESCAPE '\\'"))).Append(')');
@@ -256,7 +221,7 @@ public static class HttpSpyStore
     {
         if (pageSize is < MinimumPageSize or > Database.MaximumPageSize)
             throw new ArgumentOutOfRangeException(nameof(pageSize));
-        using var connection = Open(source, cancellation, out var version);
+        using var connection = Open(source, cancellation);
         // Read the stamp, exchanges and counters from one committed capture.
         using var transaction = connection.BeginTransaction(deferred: true);
         var current = ReadStamp(connection, transaction);
@@ -265,8 +230,8 @@ public static class HttpSpyStore
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = $"""
-            SELECT {Columns(version)} FROM exchanges
-            WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search, version)}
+            SELECT {RowColumns} FROM exchanges
+            WHERE (started_us,id)<(@time,@id) {SearchConditions(command, search)}
             ORDER BY started_us DESC,id DESC LIMIT {pageSize + 1}
             """;
         DatabaseSource.AddParameter(command, "@time", before.Time);
@@ -301,11 +266,11 @@ public static class HttpSpyStore
     public static HttpExchangeDetail ReadDetail(DatabaseSource source, HttpExchangeRow row,
         CancellationToken cancellation)
     {
-        using var connection = Open(source, cancellation, out var version);
+        using var connection = Open(source, cancellation);
         using var command = connection.CreateCommand();
 
         // Retention can free a row ID for a different exchange between selection and this read.
-        command.CommandText = $"SELECT {Columns(version, true)} FROM exchanges " +
+        command.CommandText = $"SELECT {DetailColumns} FROM exchanges " +
             "WHERE run_id=@run AND flow_id=@flow AND sequence=@sequence";
         DatabaseSource.AddParameter(command, "@run", row.RunId);
         DatabaseSource.AddParameter(command, "@flow", row.FlowId);
@@ -320,11 +285,11 @@ public static class HttpSpyStore
     public static long WriteHar(DatabaseSource source, string search, Stream output, CancellationToken cancellation,
         IProgress<long>? progress = null)
     {
-        using var connection = Open(source, cancellation, out var version);
+        using var connection = Open(source, cancellation);
         using var command = connection.CreateCommand();
         command.CommandText = $"""
-            SELECT {Columns(version, true)} FROM exchanges
-            WHERE state<>'encrypted' {SearchConditions(command, search, version)} ORDER BY started_us,id
+            SELECT {DetailColumns} FROM exchanges
+            WHERE state<>'encrypted' {SearchConditions(command, search)} ORDER BY started_us,id
             """;
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions
         {
