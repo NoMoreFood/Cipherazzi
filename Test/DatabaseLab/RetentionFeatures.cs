@@ -151,6 +151,7 @@ internal static class RetentionFeatures
                 using var command = destination.CreateCommand();
                 command.CommandText = """
                     DELETE FROM cipherazzi.connection_certificates;
+                    DELETE FROM cipherazzi.endpoint_certificates;
                     DELETE FROM cipherazzi.connections;
                     DELETE FROM cipherazzi.endpoint_events;
                     DELETE FROM cipherazzi.certificates;
