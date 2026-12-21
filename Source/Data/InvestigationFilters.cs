@@ -178,14 +178,9 @@ internal static class InvestigationSql
         var document = endpoint ? source.SafeJson("e.detail_json") : "c.crypto_json";
         string Json(string path) => endpoint ? source.JsonValue(document, path) : source.Evidence(path);
         var role = endpoint ? $"LOWER(COALESCE({Json("assessment.local_role")},{Json("role")},''))" : "";
-        string EndpointValue(bool local, string field)
-        {
-            var key = field == "port" ?
-                (local ? EndpointSocketFields.LocalPort : EndpointSocketFields.RemotePort) :
-                (local ? EndpointSocketFields.LocalAddress : EndpointSocketFields.RemoteAddress);
-            // Continue reading journals with the original nested adapter representation.
-            return $"COALESCE({Json(key)},{Json((local ? "local." : "remote.") + field)})";
-        }
+        string EndpointValue(bool local, string field) => Json(field == "port" ?
+            (local ? EndpointSocketFields.LocalPort : EndpointSocketFields.RemotePort) :
+            (local ? EndpointSocketFields.LocalAddress : EndpointSocketFields.RemoteAddress));
         string Socket(string side, string field)
         {
             if (!endpoint)
