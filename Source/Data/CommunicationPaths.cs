@@ -54,12 +54,16 @@ public sealed record CommunicationPath(PathKey Key, long Count, long FirstUs, lo
 public sealed record PathPage(List<CommunicationPath> Rows, long Paths, long Observations, long Largest)
 {
     public static PathPage Read(DatabaseSource source, Query query, bool reports, string address, PathOrder order,
-        int page, CancellationToken cancellation, DbConnection? connection = null)
+        int page, CancellationToken cancellation, DbConnection? connection = null) =>
+        ReadGroups(source, query, reports, address, order, page, cancellation, connection);
+
+    internal static PathPage ReadGroups(DatabaseSource source, Query query, bool reports, string address,
+        PathOrder order, int? page, CancellationToken cancellation, DbConnection? connection,
+        DbTransaction? transaction = null)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(page);
         using var owned = source.OpenIfNeeded(ref connection, cancellation);
         using var command = connection.ReadCommand(source.Provider == DatabaseProvider.Sqlite ?
-            DatabaseSource.SqliteTimeoutSeconds : DatabaseSource.RemoteLongTimeoutSeconds);
+            DatabaseSource.SqliteTimeoutSeconds : DatabaseSource.RemoteLongTimeoutSeconds, transaction);
         var where = reports ? InvestigationSql.EndpointWhere(source, query, command) :
             ObservationSql.Where(source, query, command);
         var table = reports ? "endpoint_events e" : "connections c";
@@ -91,18 +95,25 @@ public sealed record PathPage(List<CommunicationPath> Rows, long Paths, long Obs
             """;
         const string keys = "computer,src,src_process,dst,peer,dst_process,port,transport,protocol,local_role";
         var count = source.Provider == DatabaseProvider.SqlServer ? "COUNT_BIG" : "COUNT";
-        var priority = order switch
+        // The network needs all grouped links in one read, independent of the diagram's paging and sort.
+        var paging = "";
+        if (page is int number)
         {
-            PathOrder.Source => "src,src_process",
-            PathOrder.Destination => "dst,peer,port",
-            PathOrder.LastSeen => "MAX(last_seen) DESC",
-            _ => $"{count}(*) DESC"
-        };
-        var sort = string.Join(',', priority.Split(',').Concat(keys.Split(',')).Distinct());
-        var range = source.Provider == DatabaseProvider.SqlServer ?
-            "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY" : "LIMIT @take OFFSET @skip";
-        DatabaseSource.AddParameter(command, "@skip", (long)page * query.PageSize);
-        DatabaseSource.AddParameter(command, "@take", query.PageSize);
+            ArgumentOutOfRangeException.ThrowIfNegative(number);
+            var priority = order switch
+            {
+                PathOrder.Source => "src,src_process",
+                PathOrder.Destination => "dst,peer,port",
+                PathOrder.LastSeen => "MAX(last_seen) DESC",
+                _ => $"{count}(*) DESC"
+            };
+            var sort = string.Join(',', priority.Split(',').Concat(keys.Split(',')).Distinct());
+            var range = source.Provider == DatabaseProvider.SqlServer ?
+                "OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY" : "LIMIT @take OFFSET @skip";
+            paging = $"ORDER BY {sort} {range}";
+            DatabaseSource.AddParameter(command, "@skip", (long)number * query.PageSize);
+            DatabaseSource.AddParameter(command, "@take", query.PageSize);
+        }
 
         // Group before paging. A mixed field has no representative value, even if only some rows lack evidence.
         command.CommandText = $"""
@@ -117,7 +128,7 @@ public sealed record PathPage(List<CommunicationPath> Rows, long Paths, long Obs
                 {count}(alert),{count}(partial),{count}(unencrypted),
                 {count}(*) OVER(),SUM({count}(*)) OVER(),MAX({count}(*)) OVER()
             FROM samples GROUP BY {keys}
-            ORDER BY {sort} {range}
+            {paging}
             """;
         using var registration = cancellation.Register(command.Cancel);
         using var reader = command.ExecuteReader(cancellation);

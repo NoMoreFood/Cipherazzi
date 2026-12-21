@@ -277,6 +277,12 @@ internal static class Investigation
             filteredPaths.Rows[0].Key is { SourceProcess: "client.exe", ServerProcess: "server.exe", Port: 443 } &&
             filteredPaths.Rows[0].KeyExchange == "X25519MLKEM768",
             "Date, computer-side process and server filters intersect before grouping paths");
+        var network = CommunicationNetwork.Read(database, query with { PageSize = 50 },
+            NetworkEvidence.Connections, default);
+        Check(network.Endpoints.Length == 2 && network.Links.Single().Count == all &&
+            network.Links.Single().Evidence.Count == paths.Paths &&
+            CommunicationNetwork.Read(database, scoped, NetworkEvidence.Connections, default).Observations == matched,
+            "The network groups every service by address and applies investigation filters before joining links");
         var readiness = PqcInsights.Read(database, scoped, lastUs + 1, lastUs + 2, "Client application",
             [new CryptoPolicy()], CancellationToken.None);
         Check(readiness.Total == all / 10 && readiness.PolicyObservations == all / 10,
@@ -464,6 +470,43 @@ internal static class Investigation
             PathPage.Read(database, unknownQuery, true, "", PathOrder.Observations, 0, default).Rows
                 .Single().Key.LocalRole == "unknown",
             "Address focus and endpoint drilldown retain direction and distinguish reports without a role");
+
+        // Provider and client reports of the same exchange agree on direction. Unknown roles stay undirected.
+        var provider = CommunicationNetwork.Read(database, endpointQuery, NetworkEvidence.EndpointReports, default);
+        var client = provider.Endpoints.Single(node => node.Address == "192.0.2.1");
+        var server = provider.Endpoints.Single(node => node.Address == "192.0.2.2");
+        var unknown = CommunicationNetwork.Read(database, unknownQuery, NetworkEvidence.EndpointReports, default)
+            .Links.Single();
+        Check(provider.Endpoints.Length == 3 && provider.Links.Count == 2 && client.Links[server].Count == 399 &&
+            client.Links[server].Allows(client) && !client.Links[server].Allows(server) &&
+            !CommunicationNetwork.Trace(unknown.First, unknown.Second, false, default).Any() &&
+            CommunicationNetwork.Trace(unknown.First, unknown.Second, true, default).Single().Length == 2,
+            "A loopback stays on one node and a missing role never creates a directed path");
+        var combined = CommunicationNetwork.Read(database, query, NetworkEvidence.All, default);
+        Check(combined.Observations == all + 600 && combined.Links.SelectMany(link => link.Evidence)
+            .Where(row => row.Key.Reports).Sum(row => row.Count) == 600 &&
+            CommunicationNetwork.Read(database, scoped, NetworkEvidence.All, default).Observations == matched,
+            "Combined evidence retains separate report and connection records under the same filters");
+
+        // A diamond with a cycle, parallel services and a dead branch has exactly five simple routes.
+        CommunicationPath Edge(string a, string b, long port = 443) => partial with
+        {
+            Key = partial.Key with { SourceAddress = a, DestinationAddress = b, Port = port }
+        };
+        var topology = CommunicationNetwork.Build([
+            Edge("a", "d"), Edge("a", "b"), Edge("a", "b", 8443), Edge("a", "c"),
+            Edge("b", "d"), Edge("c", "d"), Edge("b", "c"), Edge("c", "b"),
+            Edge("b", "e"), Edge("e", "b"), Edge("c", "c"), Edge("x", "y")
+        ], default);
+        var start = topology.Endpoints.Single(node => node.Address == "a");
+        var end = topology.Endpoints.Single(node => node.Address == "d");
+        var sequences = CommunicationNetwork.Trace(start, end, false, default)
+            .Select(path => string.Concat(path.Select(node => node.Address))).Order().ToArray();
+        Check(sequences.SequenceEqual(["abcd", "abd", "acbd", "acd", "ad"]) &&
+            !CommunicationNetwork.Trace(end, start, false, default).Any() &&
+            CommunicationNetwork.Trace(end, start, true, default).Count() == 5 &&
+            !CommunicationNetwork.Trace(start, topology.Endpoints.Last(), true, default).Any(),
+            "Tracing includes direct and intermediate routes exactly once and excludes cycles and disconnected links");
 
         // Export complete populations even when a displayed page cursor would return no records.
         var reportQuery = query with { Before = new(0, 0) };

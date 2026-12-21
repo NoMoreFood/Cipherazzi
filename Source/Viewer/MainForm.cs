@@ -29,6 +29,7 @@ internal sealed partial class MainForm : Form
     private Query connectionScope = new("", "", false, PageCursor.Newest);
     private Query endpointScope = new("", "", false, PageCursor.Newest);
     private PathKey? selectedPath;
+    private Query? reportPathScope;
     private readonly CommandButton backToPaths = new() { Text = "Bac&k to Paths", AutoSize = true, Visible = false };
     private readonly Label protocolLabel = new()
     {
@@ -595,18 +596,22 @@ internal sealed partial class MainForm : Form
         };
     }
 
-    private Query CurrentQuery() => (EndpointScope ? endpointScope : connectionScope) with
+    private Query CurrentQuery()
     {
-        Search = search.Text.Trim(),
-        Protocol = EndpointScope ? endpointScope.Protocol :
-            protocol.SelectedIndex == 0 ? "" : protocol.Text,
-        Incomplete = !EndpointScope && incomplete.Checked,
-        SelectedPath = selectedPath,
-        Before = pages.Cursor,
-        PageSize = settings.PageSize,
-        IncludeHttp = settings.ShowHttp,
-        IncludeLoopback = settings.ShowLoopback
-    };
+        var reports = EndpointScope;
+        var scope = reports ? reportPathScope ?? endpointScope : connectionScope;
+        return scope with
+        {
+            Search = search.Text.Trim(),
+            Protocol = reports ? scope.Protocol : protocol.SelectedIndex == 0 ? "" : protocol.Text,
+            Incomplete = !reports && incomplete.Checked,
+            SelectedPath = selectedPath,
+            Before = pages.Cursor,
+            PageSize = settings.PageSize,
+            IncludeHttp = settings.ShowHttp,
+            IncludeLoopback = settings.ShowLoopback
+        };
+    }
 
     private void OpenFilters()
     {
@@ -624,7 +629,9 @@ internal sealed partial class MainForm : Form
     internal void ApplyFilters(Query query, InvestigationTarget target)
     {
         query.Validate(target);
-        if (target == InvestigationTarget.Endpoints)
+        if (reportPathScope is not null && target == InvestigationTarget.Endpoints)
+            reportPathScope = query.CopyScope();
+        else if (target == InvestigationTarget.Endpoints)
             endpointScope = query.CopyScope();
         else
         {
@@ -940,6 +947,7 @@ internal sealed partial class MainForm : Form
     private void ClearPath()
     {
         selectedPath = null;
+        reportPathScope = null;
         backToPaths.Visible = false;
         ResetPages();
     }
@@ -983,7 +991,9 @@ internal sealed partial class MainForm : Form
             paths.EvidenceChanged += UpdateInvestigationControls;
             paths.RecordsRequested += path =>
             {
-                // Restrict paging and bulk export while preserving the filters used to draw the diagram.
+                // All Evidence applies the same connection filters to both sources. Preserve those filters
+                // when opening a report without overwriting the independent endpoint investigation.
+                reportPathScope = path.Reports && paths.Combined ? CurrentQuery() : null;
                 selectedPath = path;
                 ResetPages();
                 backToPaths.Visible = true;

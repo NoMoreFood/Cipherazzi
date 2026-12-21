@@ -561,6 +561,59 @@ internal static class RefreshUi
                 await Until(() => !Field<bool>(paths, "loading"));
                 Check(diagram.Selected?.Key.Peer == "server-62.test" &&
                     Field<PathPage>(diagram, "data").Observations == 61, "Returning preserves focus and selection");
+
+                // Add more than a page of alternate routes, leaving the IPv6 path and direct services intact.
+                edit.CommandText = """
+                    UPDATE connections SET destination_address='10.10.0.'||((id-100)/2+1)
+                        WHERE id BETWEEN 100 AND 301 AND id%2=0;
+                    UPDATE connections SET source_address='10.10.0.'||((id-100)/2+1)
+                        WHERE id BETWEEN 100 AND 301 AND id%2=1;
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    """;
+                edit.ExecuteNonQuery();
+                var mode = Field<Button>(paths, "mode");
+                mode.PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                var graph = Field<NetworkCanvas>(paths, "graph");
+                var from = Field<ComboBox>(paths, "from");
+                var to = Field<ComboBox>(paths, "to");
+                var routes = Field<ComboBox>(paths, "route");
+                var traceNext = Field<Button>(paths, "next");
+                var traceBack = Field<Button>(paths, "previous");
+                var topology = Field<CommunicationNetwork>(paths, "network");
+                Check(graph.Visible && topology.Endpoints.Length == 104 && topology.Links.Count == 205,
+                    "The network unifies roles and services across all pages and clears diagram address focus");
+                from.SelectedItem = topology.Endpoints.Single(node => node.Address == "192.0.2.1");
+                to.SelectedItem = topology.Endpoints.Single(node => node.Address == "192.0.2.2");
+                await Until(() => !Field<bool>(paths, "tracing"));
+                Check(routes.Items.Count == 101 && traceNext.Enabled && !traceBack.Enabled && graph.Links.Count == 199,
+                    "The first trace page combines a direct link and 99 intermediate routes");
+                traceNext.PerformClick();
+                await Until(() => !Field<bool>(paths, "tracing"));
+                Check(routes.Items.Count == 4 && !traceNext.Enabled && traceBack.Enabled && graph.Links.Count == 6,
+                    "The final trace page includes all remaining routes");
+                routes.SelectedIndex = 3;
+                Check(graph.Links.Count == 2 && graph.Links.Any(link => link.Count == 60),
+                    "An individual route shows just its two links, including the shared IPv6 service");
+                graph.SelectLink(graph.Links.Single(link => link.Count == 60));
+                Field<Button>(paths, "records").PerformClick();
+                await Until(() => tabs.SelectedIndex == 0 && grid.RowCount == 60 && !Field<bool>(window, "loading"));
+                Field<Button>(window, "backToPaths").PerformClick();
+                await Until(() => !Field<bool>(paths, "loading") && !Field<bool>(paths, "tracing"));
+                Check(graph.Links.Count == 2 && routes.SelectedIndex == 3 && Field<Button>(paths, "records").Visible,
+                    "Opening link evidence and returning preserves the route page, endpoints and selected service");
+                Field<Button>(paths, "swap").PerformClick();
+                await Until(() => !Field<bool>(paths, "tracing"));
+                Check(Field<NetworkEndpoint[][]>(paths, "traces").Length == 0,
+                    "Reversing a one-way trace finds no directed path");
+                Field<CheckBox>(paths, "either").Checked = true;
+                await Until(() => !Field<bool>(paths, "tracing"));
+                Check(traceNext.Enabled && graph.Links.Count == 199, "Either Direction follows reversed links");
+                Field<Button>(paths, "clear").PerformClick();
+                Check(graph.Links.Count == 205 && from.SelectedIndex == 0 && to.SelectedIndex == 0,
+                    "Clearing a trace restores the full network");
+                mode.PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
                 Field<ComboBox>(paths, "evidence").SelectedIndex = 1;
                 await Until(() => !Field<bool>(paths, "loading"));
                 Check(diagram.Selected is { Count: 300, Key.Reports: true, Key.LocalRole: "" },
@@ -569,6 +622,33 @@ internal static class RefreshUi
                 await Until(() => tabs.SelectedIndex == 3 && !Field<bool>(endpoints, "loading"));
                 Check(Field<List<EndpointRow>>(endpoints, "rows").Count == 250,
                     "A report path opens paged endpoint telemetry");
+
+                // Only a provider observed the last leg of this chain.
+                edit.CommandText = """
+                    UPDATE endpoint_events SET peer='api.test',
+                        detail_json='{"role":"client","local_address":"192.0.2.2","remote_address":"192.0.2.9"}'
+                        WHERE id='refresh-page-0';
+                    UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
+                    """;
+                edit.ExecuteNonQuery();
+                Field<Button>(window, "backToPaths").PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                mode.PerformClick();
+                await Until(() => !Field<bool>(paths, "loading"));
+                Field<ComboBox>(paths, "evidence").SelectedIndex = (int)NetworkEvidence.All;
+                await Until(() => !Field<bool>(paths, "loading"));
+                Field<CheckBox>(paths, "either").Checked = false;
+                topology = Field<CommunicationNetwork>(paths, "network");
+                from.SelectedItem = topology.Endpoints.Single(node => node.Address == "2001:db8::1");
+                to.SelectedItem = topology.Endpoints.Single(node => node.Address == "192.0.2.9");
+                await Until(() => !Field<bool>(paths, "tracing"));
+                Check(graph.Links.Count == 2 && graph.Links.Any(link => link.Count == 60),
+                    "All Evidence joins captured connections to provider-only intermediate links");
+                graph.SelectLink(graph.Links.Single(link => link.Evidence[0].Key.Reports));
+                Field<Button>(paths, "records").PerformClick();
+                await Until(() => tabs.SelectedIndex == 3 && !Field<bool>(endpoints, "loading"));
+                Check(Field<List<EndpointRow>>(endpoints, "rows").Single().Id == "refresh-page-0",
+                    "Opening a provider-only link selects its exact report");
             }
             catch (Exception error)
             {
