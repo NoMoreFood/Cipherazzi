@@ -72,7 +72,7 @@ void storageRecoveryCoverage()
         auto* database = connection.get();
         sqlite3_busy_timeout(database, 2000);
         require(sqlite3_exec(database, "UPDATE capture_sessions SET started_us=1,updated_us=2;"
-            "INSERT INTO replication_consumers VALUES('offline',0,0)", nullptr, nullptr, nullptr) == SQLITE_OK,
+            "INSERT INTO replication_consumers VALUES('offline','Offline',0,0)", nullptr, nullptr, nullptr) == SQLITE_OK,
             "Could not prepare the abandoned session");
         Retention retention(database, {.days=sizeLimit ? 0U : 7U, .bytes=sizeLimit ? 1ULL : 0ULL});
         retention.maintain(nowUs(), "other-live-collector");
@@ -440,8 +440,8 @@ void retentionCoverage()
         auto execute = [&](const char* sql) { Sqlite::execute(database.get(), sql); };
         auto scalar = [&](const char* sql) { return Sqlite::scalar(database.get(), sql); };
         execute("PRAGMA foreign_keys=ON; UPDATE capture_sessions SET started_us=1,stopped_us=2;"
-            "INSERT INTO replication_consumers VALUES('slow',0,0);"
-            "INSERT INTO replication_consumers SELECT 'fast',revision,0 FROM metadata;");
+            "INSERT INTO replication_consumers VALUES('slow','Slow',0,0);"
+            "INSERT INTO replication_consumers SELECT 'fast','Fast',revision,0 FROM metadata;");
         const auto revision = scalar("SELECT revision FROM metadata");
         Retention retention(database.get(), {.days=7, .bytes=0, .replicationRequired=true});
         retention.maintain(nowUs(), "current");

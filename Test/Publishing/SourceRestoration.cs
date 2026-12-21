@@ -48,7 +48,7 @@ internal static class SourceRestoration
                 UPDATE certificates SET change_revision=100;
                 UPDATE connection_certificates SET change_revision=100;
                 DROP TABLE IF EXISTS publishing_cursors;
-                DROP TABLE IF EXISTS replication_consumers;
+                DELETE FROM replication_consumers;
                 COMMIT;
                 """);
             var rows = Scalar("SELECT count(*) FROM connections");

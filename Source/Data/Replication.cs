@@ -11,14 +11,6 @@ namespace Cipherazzi.Data;
 
 public static class Replication
 {
-    public const string CreateConsumersSql = """
-        CREATE TABLE IF NOT EXISTS replication_consumers (
-            target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-            updated_us INTEGER NOT NULL) STRICT;
-        CREATE TABLE IF NOT EXISTS delivery_names (
-            target_id TEXT PRIMARY KEY, display_name TEXT NOT NULL) STRICT;
-        """;
-
     private const int TempCacheKilobytes = 4096;
     private const int RevisionsPerSnapshot = 4;
     private const int BulkBatchSize = 1024;
@@ -87,8 +79,6 @@ public static class Replication
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = CreateConsumersSql;
-        command.ExecuteNonQuery();
 
         // Acknowledge no new work. Remove only this exact consumer under the same writer lock as the backlog check.
         command.Parameters.AddWithValue("@target", TargetId(target));
@@ -99,8 +89,7 @@ public static class Replication
         if (pending > 0 && !discardPending)
             throw new InvalidOperationException("This destination has pending revisions. Catch up first or use " +
                 "--discard-pending with --unregister to release their retention protection.");
-        command.CommandText = "DELETE FROM replication_consumers WHERE target_id=@target; " +
-            "DELETE FROM delivery_names WHERE target_id=@target";
+        command.CommandText = "DELETE FROM replication_consumers WHERE target_id=@target";
         command.ExecuteNonQuery();
         transaction.Commit();
     }
@@ -118,20 +107,15 @@ public static class Replication
         using (var recorded = connection.CreateCommand())
         {
             recorded.CommandText =
-                "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='replication_consumers'";
-            if (Convert.ToInt64(await recorded.ExecuteScalarAsync(cancellation)) != 0)
-            {
-                recorded.CommandText =
-                    "SELECT acknowledged_revision FROM replication_consumers WHERE target_id=@target " +
-                    "AND (@source IS NULL OR EXISTS(SELECT 1 FROM metadata WHERE id=1 " +
-                        "AND database_id=@source AND revision>=@minimum))";
-                recorded.Parameters.AddWithValue("@target", id);
-                recorded.Parameters.AddWithValue("@source", (object?)databaseId ?? DBNull.Value);
-                recorded.Parameters.AddWithValue("@minimum", minimumRevision);
-                if (await recorded.ExecuteScalarAsync(cancellation) is long acknowledged &&
-                    (revision is null || acknowledged == revision))
-                    return;
-            }
+                "SELECT acknowledged_revision FROM replication_consumers WHERE target_id=@target " +
+                "AND (@source IS NULL OR EXISTS(SELECT 1 FROM metadata WHERE id=1 " +
+                    "AND database_id=@source AND revision>=@minimum))";
+            recorded.Parameters.AddWithValue("@target", id);
+            recorded.Parameters.AddWithValue("@source", (object?)databaseId ?? DBNull.Value);
+            recorded.Parameters.AddWithValue("@minimum", minimumRevision);
+            if (await recorded.ExecuteScalarAsync(cancellation) is long acknowledged &&
+                (revision is null || acknowledged == revision))
+                return;
         }
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
@@ -147,10 +131,8 @@ public static class Replication
         }
 
         // A restore can replace or roll back the source; protect its pending history before failing.
-        command.CommandText = $"""
-            {CreateConsumersSql}
-            INSERT OR IGNORE INTO delivery_names VALUES(@target,@name);
-            INSERT INTO replication_consumers VALUES(@target,@revision,@time)
+        command.CommandText = """
+            INSERT INTO replication_consumers VALUES(@target,@name,@revision,@time)
             ON CONFLICT(target_id) DO UPDATE SET
                 acknowledged_revision=excluded.acknowledged_revision,
                 updated_us=excluded.updated_us
@@ -179,9 +161,8 @@ public static class Replication
         "destination_process,destination_path,destination_process_started_us,destination_evidence," +
         "destination_account,destination_account_domain,destination_account_sid,destination_service_name," +
         "crypto_json,group_name,key_exchange,encryption,key_bits,hash_name,authentication," +
-        "psk_mode,certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision").Split(',');
-    private static readonly string[] EvidenceColumns = ["transport", "group_class", "handshake_confirmation",
-        "http_host", "http_hosts", "crypto_profile", "policy_fields"];
+        "psk_mode,certificate_sha256,hello_latency_us,alert,ended_us,close_reason,change_revision," +
+        "transport,group_class,handshake_confirmation,http_host,http_hosts,crypto_profile,policy_fields").Split(',');
     private static readonly string[] CertificateColumns = ["sha256", "metadata_json", "der", "change_revision"];
     private static readonly string[] CertificateLinkColumns =
         ["run_id", "flow_id", "role", "chain_index", "sha256", "change_revision"];
@@ -203,7 +184,8 @@ public static class Replication
     ];
     private static readonly HashSet<string> NullableColumns = [
         "stopped_us", "tls_version", "tls_name", "cipher_id", "cipher_name", "source_pid", "source_process_started_us",
-        "destination_pid", "destination_process_started_us", "key_bits", "hello_latency_us", "ended_us"
+        "destination_pid", "destination_process_started_us", "key_bits", "hello_latency_us", "ended_us",
+        "transport", "group_class", "handshake_confirmation", "http_host", "crypto_profile"
     ];
 
     public static async Task InitializeAsync(DatabaseSource target, CancellationToken cancellation)
@@ -269,7 +251,8 @@ public static class Replication
         // The dedicated schema keeps application tables separate from existing server data.
         command.CommandText =
             Create("metadata", "id bigint PRIMARY KEY CHECK(id=1),schema_version bigint NOT NULL," +
-                "revision bigint NOT NULL,observation_revision bigint NOT NULL DEFAULT 0") +
+                "revision bigint NOT NULL,observation_revision bigint NOT NULL DEFAULT 0,database_id " +
+                (sqlServer ? "uniqueidentifier NOT NULL DEFAULT NEWID()" : "uuid NOT NULL DEFAULT gen_random_uuid()")) +
             Create("replication_sources", $"source_id {TextType("id")} PRIMARY KEY,revision bigint NOT NULL") +
             Create("capture_sessions", Definition(SessionColumns) + ",PRIMARY KEY(id)") +
             Create("certificates", Definition(CertificateColumns) + ",PRIMARY KEY(sha256)") +
@@ -277,6 +260,7 @@ public static class Replication
                 ",PRIMARY KEY(id),FOREIGN KEY(run_id) REFERENCES cipherazzi.capture_sessions(id)") +
             Create("connections", "id bigint " + (sqlServer ? "IDENTITY(1,1)" : "GENERATED ALWAYS AS IDENTITY") +
                 " PRIMARY KEY," + Definition(ConnectionColumns) +
+                (sqlServer ? $",protocol_key AS CONVERT(nvarchar({Query.MaximumProtocolLength}),tls_name)" : "") +
                 ",UNIQUE(run_id,flow_id),FOREIGN KEY(run_id) REFERENCES cipherazzi.capture_sessions(id)") +
             Create("connection_certificates", Definition(CertificateLinkColumns) +
                 ",PRIMARY KEY(run_id,flow_id,role,chain_index)," +
@@ -295,35 +279,6 @@ public static class Replication
         command.CommandText = "SELECT schema_version FROM cipherazzi.metadata WHERE id=1";
         if (Convert.ToInt64(await command.ExecuteScalarAsync(cancellation)) != DatabaseSource.CollectorSchemaVersion)
             throw new InvalidDataException("The destination schema is not supported.");
-
-        // Give each destination journal a stable identity independent of its server address and catalog name.
-        command.CommandText = sqlServer ?
-            "IF COL_LENGTH('cipherazzi.metadata','database_id') IS NULL " +
-            "ALTER TABLE cipherazzi.metadata ADD database_id uniqueidentifier NOT NULL DEFAULT NEWID()" :
-            "ALTER TABLE cipherazzi.metadata ADD COLUMN IF NOT EXISTS " +
-            "database_id uuid NOT NULL DEFAULT gen_random_uuid()";
-        await command.ExecuteNonQueryAsync(cancellation);
-
-        // Existing observations have no recorded service identity.
-        foreach (var column in new[] { "source_service_name", "destination_service_name" })
-        {
-            command.CommandText = sqlServer ?
-                $"IF COL_LENGTH('cipherazzi.connections','{column}') IS NULL " +
-                $"ALTER TABLE cipherazzi.connections ADD {column} nvarchar(max) NOT NULL DEFAULT N''" :
-                $"ALTER TABLE cipherazzi.connections ADD COLUMN IF NOT EXISTS {column} text NOT NULL DEFAULT ''";
-            await command.ExecuteNonQueryAsync(cancellation);
-        }
-
-        // A null mask identifies rows that still need to read the original evidence document.
-        var projections = EvidenceColumns.Select(name => name + " " +
-            (TextColumns.Contains(name) ? TextType(name) : "bigint") + " NULL");
-        command.CommandText = sqlServer ?
-            "IF COL_LENGTH('cipherazzi.connections','policy_fields') IS NULL " +
-            $"ALTER TABLE cipherazzi.connections ADD {string.Join(',', projections)}," +
-            $"protocol_key AS CONVERT(nvarchar({Query.MaximumProtocolLength}),tls_name)" :
-            "ALTER TABLE cipherazzi.connections " +
-            string.Join(',', projections.Select(column => "ADD COLUMN IF NOT EXISTS " + column));
-        await command.ExecuteNonQueryAsync(cancellation);
 
         // Index journal paging, change tracking, certificate discovery, and collector health.
         var protocol = sqlServer ? "protocol_key" : $"left(tls_name,{Query.MaximumProtocolLength})";
@@ -438,7 +393,7 @@ public static class Replication
             StageTable(source, read, name, columns, condition, cursor, upper, cancellation);
 
         // A coalesced parent may have a newer revision than its links; publish their complete dependency closure.
-        var connections = Stage("connections", [.. ConnectionColumns, .. EvidenceColumns], connectionScope);
+        var connections = Stage("connections", ConnectionColumns, connectionScope);
         var sessions = Stage("capture_sessions", SessionColumns,
             $"({changed}) OR id IN " +
             $"(SELECT run_id FROM connections WHERE {connectionScope} " +
@@ -505,13 +460,10 @@ public static class Replication
         if (name == "connections")
         {
             // Evaluate policy hints and compact endpoint reports once per changed observation.
-            var services = DatabaseSource.HasServiceNames(source);
-            var policyFields = PqcInsights.RegisterPolicyFields(source) ?
-                "cipherazzi_policy_fields(crypto_json)" : "NULL";
+            PqcInsights.RegisterPolicyFields(source);
             names = string.Join(',', columns.Select(column => column switch
             {
-                "source_service_name" or "destination_service_name" when !services => $"'' AS {column}",
-                "policy_fields" => $"{policyFields} AS policy_fields",
+                "policy_fields" => "cipherazzi_policy_fields(crypto_json) AS policy_fields",
                 "crypto_profile" => "CASE WHEN json_valid(crypto_profile) THEN " +
                     $"json({PqcInsights.SqliteCryptoProfile()}) END AS crypto_profile",
                 _ => column

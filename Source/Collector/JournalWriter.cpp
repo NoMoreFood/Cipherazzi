@@ -213,13 +213,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             UNIQUE(run_id, flow_id)
         ) STRICT;
 
-        -- Release superseded indexes in the schema transaction so their pages can be reused.
-        DROP INDEX IF EXISTS connections_sni;
-        DROP INDEX IF EXISTS connections_run_time;
-        DROP INDEX IF EXISTS connections_analytics;
-        DROP INDEX IF EXISTS connections_time;
-        DROP INDEX IF EXISTS connections_tuple_time;
-
         CREATE INDEX IF NOT EXISTS connections_changes ON connections(change_revision);
         CREATE INDEX IF NOT EXISTS sessions_changes ON capture_sessions(change_revision);
         CREATE INDEX IF NOT EXISTS sessions_time ON capture_sessions(started_us DESC);
@@ -269,11 +262,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         CREATE INDEX IF NOT EXISTS endpoint_events_time_id ON endpoint_events(timestamp_us DESC,id DESC);
         CREATE INDEX IF NOT EXISTS endpoint_events_run ON endpoint_events(run_id);
     )SQL");
-    if (applicationId && !Sqlite::scalar(database,
-        "SELECT count(*) FROM pragma_table_info('connections') WHERE name='source_service_name'"))
-        Sqlite::execute(database,
-            "ALTER TABLE connections ADD COLUMN source_service_name TEXT NOT NULL DEFAULT '';"
-            "ALTER TABLE connections ADD COLUMN destination_service_name TEXT NOT NULL DEFAULT '';");
     Sqlite::execute(database, ("INSERT OR IGNORE INTO metadata(id,database_id,schema_version,revision) "
         "VALUES(1,lower(hex(randomblob(16)))," + std::to_string(CollectorSchemaVersion) + ",0);"
         "PRAGMA application_id=" + std::to_string(CollectorApplicationId) + ";"

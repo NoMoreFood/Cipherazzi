@@ -144,9 +144,8 @@ internal static class InvestigationSql
 
     internal static string AnyHttpHost(DatabaseSource source, Func<string, string> predicate)
     {
-        // Escaped keys retain full JSON evaluation; ordinary documents can skip an absent host array.
-        var document = source.JsonWithProperty("c.crypto_json", "http_hosts");
-        if (source.HasEvidenceColumns)
+        var document = source.SafeJson("c.crypto_json");
+        if (source.Provider != DatabaseProvider.Sqlite)
             document = $"CASE WHEN c.http_hosts=0 THEN '{{}}' ELSE {document} END";
         var rows = source.Provider switch
         {
@@ -175,8 +174,8 @@ internal static class InvestigationSql
         var endpoint = endpointTime is not null;
         var protocol = endpoint ? "e.protocol" : "c.tls_name";
         query.Validate(endpoint ? InvestigationTarget.Endpoints : InvestigationTarget.Connections);
-        var document = endpoint ? source.SafeJson("e.detail_json") : "c.crypto_json";
-        string Json(string path) => endpoint ? source.JsonValue(document, path) : source.Evidence(path);
+        var document = source.SafeJson(endpoint ? "e.detail_json" : "c.crypto_json");
+        string Json(string path) => source.JsonValue(document, path);
         var role = endpoint ? $"LOWER(COALESCE({Json("assessment.local_role")},{Json("role")},''))" : "";
         string EndpointValue(bool local, string field) => Json(field == "port" ?
             (local ? EndpointSocketFields.LocalPort : EndpointSocketFields.RemotePort) :
@@ -206,7 +205,7 @@ internal static class InvestigationSql
             ObservationField.ClientProcess => Process("client"),
             ObservationField.ServerProcess => Process("server"),
             ObservationField.ServerName => endpoint ? [$"COALESCE({Json("assessment.server_name")},e.peer)"] :
-                [$"COALESCE(NULLIF(c.sni,''),{Json("http_host")},c.destination_address)"],
+                ["COALESCE(NULLIF(c.sni,''),c.http_host,c.destination_address)"],
             ObservationField.ClientAddress => [Socket("client", "address")],
             ObservationField.ServerAddress => [Socket("server", "address")],
             ObservationField.ClientPort => [Socket("client", "port")],
@@ -214,11 +213,11 @@ internal static class InvestigationSql
             ObservationField.ProcessId => endpoint ? ["e.pid"] : ["c.source_pid", "c.destination_pid"],
             ObservationField.Protocol => [protocol],
             ObservationField.Transport => endpoint ? [Json("transport"), Json("assessment.crypto.transport")] :
-                [$"COALESCE({Json("transport")},'TCP')"],
+                ["COALESCE(c.transport,'TCP')"],
             ObservationField.Cipher => endpoint ? ["e.cipher"] : ["c.cipher_name", "c.encryption"],
             ObservationField.Group => [endpoint ? Json("assessment.group_name") : "c.group_name"],
             ObservationField.State => [endpoint ? "e.result" : "c.state"],
-            ObservationField.KeyClass => [Json(endpoint ? "assessment.crypto.group_class" : "group_class")],
+            ObservationField.KeyClass => [endpoint ? Json("assessment.crypto.group_class") : "c.group_class"],
             ObservationField.Provider => ["e.provider"],
             _ => throw new InvalidDataException("Unsupported observation field.")
         };
@@ -236,7 +235,8 @@ internal static class InvestigationSql
                 $"COALESCE({address},'') IN ('::1','0:0:0:0:0:0:0:1') OR " +
                 $"LOWER(COALESCE({address},'')) LIKE '::ffff:127.%' OR " +
                 $"LOWER(COALESCE({address},'')) LIKE '::ffff:7f__:%')";
-            var captured = endpoint ? Json("assessment.crypto.loopback") : Json("loopback");
+            var captured = endpoint ? Json("assessment.crypto.loopback") :
+                source.Provider == DatabaseProvider.Sqlite ? "c.loopback" : Json("loopback");
             predicates.Add($"NOT (COALESCE(CAST({captured} AS VARCHAR(5)),'') IN ('true','1') OR " +
                 $"{Loopback(local)} OR {Loopback(remote)} OR " +
                 $"(COALESCE({local},'')<>'' AND COALESCE({local},'')=COALESCE({remote},'')))");

@@ -117,23 +117,12 @@ public static class Database
         DbTransaction? transaction, CancellationToken cancellation)
     {
         using var command = connection.ReadCommand(source.QuickTimeoutSeconds, transaction);
-        command.CommandText = $"SELECT * FROM {source.Prefix}metadata WHERE id=1";
+        command.CommandText = $"SELECT database_id,observation_revision FROM {source.Prefix}metadata WHERE id=1";
         using var registration = cancellation.Register(command.Cancel);
         using var reader = command.ExecuteReader(cancellation);
         if (!reader.Read(cancellation))
             throw new InvalidDataException("Journal revision is unavailable.");
-        var revision = Convert.ToInt64(reader["observation_revision"]);
-        for (var index = 0; index < reader.FieldCount; ++index)
-            if (reader.GetName(index) == "database_id")
-                return (reader.GetValue(index).ToString()!, revision);
-
-        // Existing remote journals remain readable before the relay initializes their persistent identity.
-        reader.Close();
-        command.CommandText = source.Provider == DatabaseProvider.SqlServer ?
-            "SELECT service_broker_guid FROM sys.databases WHERE database_id=DB_ID()" :
-            "SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database()";
-        var identity = command.ExecuteScalar(cancellation);
-        return (source.Provider + ":" + source.DisplayName + ":" + identity, revision);
+        return (reader.GetValue(0).ToString()!, reader.GetInt64(1));
     }
 
     public static Snapshot Read(string path, Query query, CancellationToken cancellation,
@@ -158,13 +147,11 @@ public static class Database
         using var command = connection.ReadCommand(filtered && source.Provider != DatabaseProvider.Sqlite ?
             DatabaseSource.RemoteQueryTimeoutSeconds : source.QuickTimeoutSeconds);
         var where = ObservationSql.Where(source, query, command);
-        var services = DatabaseSource.HasServiceNames(connection) ? "" :
-            ",'' AS source_service_name,'' AS destination_service_name";
         var cursor = source.Provider == DatabaseProvider.SqlServer ?
             "c.first_us<=@time AND (c.first_us<@time OR c.id<@id)" : "(c.first_us,c.id)<(@time,@id)";
         command.CommandText = $"""
             SELECT {source.SelectTop(query.PageSize + 1)}
-                c.*,s.computer_name{services},{ObservationSql.SourceProcess} AS source_process_name,
+                c.*,s.computer_name,{ObservationSql.SourceProcess} AS source_process_name,
                 {ObservationSql.DestinationProcess} AS destination_process_name
             FROM {source.Prefix}connections c JOIN {source.Prefix}capture_sessions s ON s.id=c.run_id
             WHERE {cursor} AND {where}
@@ -381,13 +368,9 @@ public static class Database
 
             // A quiet destination with no backlog is healthy regardless of its last acknowledgement time.
             using var delivery = connection.ReadCommand(DatabaseSource.SqliteTimeoutSeconds);
-            delivery.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='delivery_names'";
-            var named = Convert.ToInt32(delivery.ExecuteScalar()) != 0;
-            var label = named ? "COALESCE(n.display_name, r.target_id)" : "r.target_id";
-            var join = named ? "LEFT JOIN delivery_names n ON n.target_id=r.target_id" : "";
-            delivery.CommandText = $"""
-                SELECT {label},r.acknowledged_revision,m.revision,r.updated_us
-                FROM replication_consumers r CROSS JOIN metadata m {join}
+            delivery.CommandText = """
+                SELECT r.display_name,r.acknowledged_revision,m.revision,r.updated_us
+                FROM replication_consumers r CROSS JOIN metadata m
                 WHERE m.id=1 ORDER BY r.acknowledged_revision,r.target_id LIMIT 129
                 """;
             using var destinations = delivery.ExecuteReader(cancellation);

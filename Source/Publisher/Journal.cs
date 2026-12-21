@@ -132,16 +132,14 @@ internal sealed class Journal(string path, string destination,
         Validate(connection, transaction);
         using var command = Command(connection, transaction);
         command.CommandText = $"""
-            {Replication.CreateConsumersSql}
             CREATE TABLE IF NOT EXISTS publishing_cursors (
                 target_id TEXT PRIMARY KEY, database_id TEXT NOT NULL, revision INTEGER NOT NULL,
                 kind INTEGER NOT NULL CHECK(kind BETWEEN 0 AND {KindComplete}), event_key TEXT NOT NULL) STRICT;
-            INSERT OR IGNORE INTO delivery_names VALUES(@target,@name);
             INSERT OR IGNORE INTO publishing_cursors
                 SELECT @target,database_id,CASE WHEN @now THEN revision ELSE 0 END,
                     CASE WHEN @now THEN {KindComplete} ELSE 0 END,'' FROM metadata WHERE id=1;
             INSERT OR IGNORE INTO replication_consumers
-                SELECT target_id,CASE WHEN kind={KindComplete} THEN revision ELSE max(0,revision-1) END,@time
+                SELECT target_id,@name,CASE WHEN kind={KindComplete} THEN revision ELSE max(0,revision-1) END,@time
                 FROM publishing_cursors WHERE target_id=@target;
             """;
         command.Parameters.AddWithValue("@target", target);
@@ -169,12 +167,9 @@ internal sealed class Journal(string path, string destination,
         command.CommandText = "SELECT count(*) FROM sqlite_schema WHERE name='publishing_cursors'";
         if (Convert.ToInt64(command.ExecuteScalar()) != 0)
         {
-            command.CommandText = "DELETE FROM publishing_cursors WHERE target_id=@target";
+            command.CommandText = "DELETE FROM publishing_cursors WHERE target_id=@target; " +
+                "DELETE FROM replication_consumers WHERE target_id=@target";
             command.Parameters.AddWithValue("@target", target);
-            command.ExecuteNonQuery();
-            command.CommandText = Replication.CreateConsumersSql +
-                "DELETE FROM replication_consumers WHERE target_id=@target; " +
-                "DELETE FROM delivery_names WHERE target_id=@target";
             command.ExecuteNonQuery();
         }
         transaction.Commit();

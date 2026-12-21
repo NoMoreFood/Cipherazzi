@@ -378,7 +378,7 @@ internal static class ObservationSql
                 "'ike_sa_offers','openvpn_control','openvpn_tls_client_hello')");
         if (query.Search.Length > 0)
         {
-            List<string> columns =
+            string[] columns =
             [
                 "c.sni", "c.source_address", "c.destination_address", SourceProcess, DestinationProcess,
                 "s.computer_name", "c.source_account", "c.source_account_domain", "c.source_account_sid",
@@ -386,44 +386,13 @@ internal static class ObservationSql
                 "CONCAT(c.source_account_domain,'\\',c.source_account)",
                 "CONCAT(c.destination_account_domain,'\\',c.destination_account)",
                 "c.group_name", "c.cipher_name", "c.tls_name", "c.key_exchange",
-                "c.authentication", "c.psk_mode", "c.encryption", "c.alert", "c.certificate_sha256", "c.state"
+                "c.authentication", "c.psk_mode", "c.encryption", "c.alert", "c.certificate_sha256", "c.state",
+                "c.source_service_name", "c.destination_service_name", "COALESCE(c.transport,'TCP')",
+                "c.handshake_confirmation", "c.group_class", "c.http_host"
             ];
-            if (DatabaseSource.HasServiceNames(command.Connection))
-                columns.AddRange(["c.source_service_name", "c.destination_service_name"]);
-            var jsonFields = new[] { "transport", "handshake_confirmation", "group_class", "http_host" };
-            string Matches(string field) => source.TextMatch(command, field, "@pattern", query.Search);
-            const string raw = "c.crypto_json";
-            var document = source.SafeJson(raw);
-            if (source.Provider != DatabaseProvider.Sqlite && !source.HasEvidenceColumns)
-            {
-                // An unescaped JSON value contains every literal substring present in its decoded text.
-                var ascii = new string(query.Search.ToLowerInvariant().Select(value =>
-                    value <= 127 ? value : '\0').ToArray()).Split('\0').MaxBy(part => part.Length)!;
-                if (ascii.Length >= 3)
-                {
-                    var possible = source.TextMatch(command, raw, "@jsonPattern", ascii);
-                    document = $"CASE WHEN {source.JsonHasEscapes(raw)} OR {possible} " +
-                        $"THEN {document} ELSE '{{}}' END";
-                }
-            }
-            var jsonValues = source.HasEvidenceColumns ? "" : source.Provider switch
-            {
-                DatabaseProvider.SqlServer => "(VALUES (1)) json_seed(value) OUTER APPLY " +
-                    $"OPENJSON({document}) WITH (" + string.Join(',', jsonFields.Select(field =>
-                        $"[{field}] NVARCHAR(MAX) '$.{field}'")) + ") evidence",
-                DatabaseProvider.PostgreSql => $"JSONB_TO_RECORD(({document})::jsonb) AS evidence(" +
-                    string.Join(',', jsonFields.Select(field => field + " TEXT")) + ")",
-                _ => ""
-            };
-            var jsonMatches = jsonValues.Length > 0 ? "EXISTS (SELECT 1 FROM " + jsonValues + " WHERE " +
-                string.Join(" OR ", jsonFields.Select(field => Matches(field == "transport" ?
-                    "COALESCE(evidence.transport,'TCP')" : "evidence." + field))) + ")" :
-                source.TextMatch(command, jsonFields.Select(field => field == "transport" ?
-                    $"COALESCE({source.Evidence(field)},'TCP')" : source.Evidence(field)).ToArray(),
-                    "@pattern", query.Search);
-            filters.Add("(" + source.TextMatch(command, columns, "@pattern", query.Search) +
-                " OR " + jsonMatches + " OR " +
-                InvestigationSql.AnyHttpHost(source, Matches) + ")");
+            filters.Add("(" + source.TextMatch(command, columns, "@pattern", query.Search) + " OR " +
+                InvestigationSql.AnyHttpHost(source, field =>
+                    source.TextMatch(command, field, "@pattern", query.Search)) + ")");
             DatabaseSource.AddParameter(command, "@pattern", "%" + InvestigationSql.Escape(query.Search) + "%");
         }
         return filters.Count == 0 ? "1=1" : string.Join(" AND ", filters);
@@ -592,7 +561,7 @@ public static class PqcInsights
         var (databaseId, revision) = Database.ReadStamp(source, connection, transaction, cancellation);
 
         var scope = ObservationSql.Where(source, query, command, sinceUs, untilUs);
-        var details = PolicyDetails(source, connection, compiled, readTls);
+        var details = PolicyDetails(connection, compiled);
 
         // Coalesce equivalent evidence and scope before evaluating policies and updating histograms.
         void Assess(Assessment profile)
@@ -693,7 +662,7 @@ public static class PqcInsights
             profiles.Clear();
         }
         using var registration = cancellation.Register(command.Cancel);
-        if (readTls && details != "1=1")
+        if (readTls)
         {
             // TLS policies and certificate readiness apply to TLS and DTLS, including partial hellos.
             var where = scope +
@@ -928,33 +897,26 @@ public static class PqcInsights
     private const int ApplicationBit = 1, IdentityBit = 2;
 
     // Partition observations between compact TLS assessment and full application or identity evidence.
-    private static string PolicyDetails(DatabaseSource source, DbConnection connection, CompiledPolicy[] compiled,
-        bool readTls)
+    private static string PolicyDetails(DbConnection connection, CompiledPolicy[] compiled)
     {
         var application = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application);
         var identity = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Identity);
         var mask = (application ? ApplicationBit : 0) | (identity ? IdentityBit : 0);
+        if (mask == 0)
+            return "";
         if (connection is Microsoft.Data.Sqlite.SqliteConnection sqlite)
         {
-            if (mask == 0)
-                return "";
-            return RegisterPolicyFields(sqlite) ? $"(cipherazzi_policy_fields(c.crypto_json) & {mask})<>0" : "1=1";
+            RegisterPolicyFields(sqlite);
+            return $"(cipherazzi_policy_fields(c.crypto_json) & {mask})<>0";
         }
-        if (mask == 0 && !readTls)
-            return "";
-        if (!source.HasEvidenceColumns)
-            return "1=1";
-        if (mask == 0)
-            return "c.policy_fields IS NULL";
 
         // Compare stored values directly so the optimizer can estimate the compact and detailed populations.
         const int both = ApplicationBit | IdentityBit;
-        var match = mask == both ? "c.policy_fields<>0" : $"c.policy_fields IN ({mask},{both})";
-        return $"(c.policy_fields IS NULL OR {match})";
+        return mask == both ? "c.policy_fields<>0" : $"c.policy_fields IN ({mask},{both})";
     }
 
     // Match public field names on SQLite's UTF-8 buffer before allocating strings or parsing entire documents.
-    internal static bool RegisterPolicyFields(Microsoft.Data.Sqlite.SqliteConnection sqlite)
+    internal static void RegisterPolicyFields(Microsoft.Data.Sqlite.SqliteConnection sqlite)
     {
         var result = SQLitePCL.raw.sqlite3_create_function(sqlite.Handle, "cipherazzi_policy_fields", 1,
             SQLitePCL.raw.SQLITE_DETERMINISTIC, null, static (context, _, arguments) =>
@@ -970,7 +932,7 @@ public static class PqcInsights
                     flags |= ApplicationBit | IdentityBit;
                 SQLitePCL.raw.sqlite3_result_int(context, flags);
             });
-        return result == SQLitePCL.raw.SQLITE_OK;
+        Microsoft.Data.Sqlite.SqliteException.ThrowExceptionForRC(result, sqlite.Handle);
     }
 
     private static IEnumerable<Assessment> ReadAdditionalAssessments(DatabaseSource source, DbCommand command,
@@ -978,7 +940,7 @@ public static class PqcInsights
         CancellationToken cancellation)
     {
         // Protocol policy observations remain outside the TLS readiness denominator.
-        if (details.Length > 0 || compiled.Any(policy => policy.Policy.Protocol != PolicyProtocol.Tls))
+        if (compiled.Any(policy => policy.Policy.Protocol != PolicyProtocol.Tls))
         {
             command.Parameters.Clear();
             var protocols = compiled.Select(policy => policy.Policy.Protocol).Distinct()

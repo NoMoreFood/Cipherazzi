@@ -24,8 +24,8 @@ Retention::Retention(sqlite3* database, RetentionLimits limits) : database_(data
 {
     const char* schema = R"SQL(
         CREATE TABLE IF NOT EXISTS replication_consumers (
-            target_id TEXT PRIMARY KEY, acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-            updated_us INTEGER NOT NULL
+            target_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+            acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0), updated_us INTEGER NOT NULL
         ) STRICT;
         CREATE TABLE IF NOT EXISTS retention_state (
             id INTEGER PRIMARY KEY CHECK(id=1), checked_us INTEGER NOT NULL,

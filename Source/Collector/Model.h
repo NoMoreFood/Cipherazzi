@@ -48,7 +48,7 @@ inline constexpr size_t MaximumDnsNameLength = 253;
 
 // Shared SQLite journal format and timeout constants.
 inline constexpr int64_t CollectorApplicationId = 0x435A5A49;
-inline constexpr int CollectorSchemaVersion = 5;
+inline constexpr int CollectorSchemaVersion = 6;
 inline constexpr int64_t HttpSpyApplicationId = 0x48545050;
 inline constexpr int HttpSpySchemaVersion = 4;
 inline constexpr int SqliteBusyTimeoutMs = 2000;

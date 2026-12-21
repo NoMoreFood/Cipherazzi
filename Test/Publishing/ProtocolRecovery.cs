@@ -48,7 +48,7 @@ internal static class ProtocolRecovery
                 DELETE FROM endpoint_events;
                 DELETE FROM connection_certificates;
                 DROP TABLE IF EXISTS publishing_cursors;
-                DROP TABLE IF EXISTS replication_consumers;
+                DELETE FROM replication_consumers;
                 UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
                 UPDATE connections SET tls_name=@protocol,tls_version=NULL,
                     sni=CASE WHEN id=(SELECT min(id) FROM connections) THEN 'damaged' ELSE 'healthy' END,

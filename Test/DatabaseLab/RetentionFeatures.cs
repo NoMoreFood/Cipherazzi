@@ -30,9 +30,6 @@ internal static class RetentionFeatures
                 UPDATE certificates SET change_revision=(SELECT revision FROM metadata);
                 UPDATE endpoint_events SET run_id=@prefix||run_id,timestamp_us=2,
                     change_revision=(SELECT revision FROM metadata);
-                CREATE TABLE IF NOT EXISTS replication_consumers(target_id TEXT PRIMARY KEY,
-                    acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-                    updated_us INTEGER NOT NULL) STRICT;
                 DELETE FROM replication_consumers;
                 COMMIT;
                 """;
@@ -196,7 +193,7 @@ internal static class RetentionFeatures
                     "Relay registration left an old destination acknowledgement active.");
                 await CatchUp();
             }
-            Modify("INSERT INTO replication_consumers VALUES('offline',0,0)");
+            Modify("INSERT INTO replication_consumers VALUES('offline','Offline',0,0)");
             await Maintain();
             Require(Local("SELECT count(*) FROM connections") == count, "An offline consumer lost retained data.");
             Modify("DELETE FROM replication_consumers WHERE target_id='offline'");
@@ -268,9 +265,6 @@ internal static class RetentionFeatures
                 UPDATE endpoint_events SET id=@prefix||id,run_id=@prefix||run_id,timestamp_us=2,
                     change_revision=@revision;
                 UPDATE endpoint_certificates SET event_id=@prefix||event_id;
-                CREATE TABLE IF NOT EXISTS replication_consumers(target_id TEXT PRIMARY KEY,
-                    acknowledged_revision INTEGER NOT NULL CHECK(acknowledged_revision>=0),
-                    updated_us INTEGER NOT NULL) STRICT;
                 DELETE FROM replication_consumers;
                 COMMIT;
                 SELECT count(*) FROM connections;

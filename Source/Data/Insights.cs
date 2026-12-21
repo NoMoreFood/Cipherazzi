@@ -20,14 +20,14 @@ public static class Insights
 {
     public static readonly IReadOnlyDictionary<string, string> Dimensions = new Dictionary<string, string>
     {
-        ["Transport"] = "json:transport",
-        ["Endpoint confirmation"] = "json:handshake_confirmation",
-        ["Group classification"] = "json:group_class",
+        ["Transport"] = "transport",
+        ["Endpoint confirmation"] = "handshake_confirmation",
+        ["Group classification"] = "group_class",
         ["Cipher suite"] = "cipher_name",
         ["Key-exchange group"] = "group_name",
         ["Key exchange"] = "key_exchange",
         ["Protocol"] = "tls_name",
-        ["Server name"] = "sni",
+        ["Server name"] = "COALESCE(NULLIF(sni,''),http_host,'')",
         ["Client process"] = ObservationSql.SourceProcess,
         ["Server process"] = ObservationSql.DestinationProcess,
         ["Client service name"] = "source_service_name",
@@ -57,19 +57,10 @@ public static class Insights
         if (!Dimensions.TryGetValue(dimension, out var field) || top is < MinimumTopGroups or > MaximumTopGroups)
             throw new ArgumentException("Choose a supported analytics dimension.");
         using var owned = source.OpenIfNeeded(ref connection, cancellation);
-        var jsonDimension = field.StartsWith("json:", StringComparison.Ordinal);
-        if (jsonDimension)
-        {
-            // A local journal's transport column already names TCP for documents without a transport.
-            var key = field[5..];
-            field = source.Evidence(key);
-            if (key == "transport" && source.Provider != DatabaseProvider.Sqlite)
-                field = $"COALESCE({field},'TCP')";
-        }
-        if (dimension == "Server name")
-            field = $"COALESCE(NULLIF(sni,''),{source.Evidence("http_host")},'')";
-        if (field is "source_service_name" or "destination_service_name" && !DatabaseSource.HasServiceNames(connection))
-            field = "''";
+        var materialize = source.Provider == DatabaseProvider.Sqlite || source.Provider == DatabaseProvider.SqlServer &&
+            field is "transport" or "handshake_confirmation" or "group_class";
+        if (field == "transport" && source.Provider != DatabaseProvider.Sqlite)
+            field = "COALESCE(transport,'TCP')";
         using var transaction = source.BeginRead(connection, cancellation);
         var count = source.Provider == DatabaseProvider.SqlServer ? "COUNT_BIG(*)" : "COUNT(*)";
         using var filters = connection.CreateCommand();
@@ -84,8 +75,6 @@ public static class Insights
                 DatabaseSource.AddParameter(command, parameter.ParameterName, parameter.Value!);
             return command;
         }
-        var materialize = source.Provider == DatabaseProvider.Sqlite ||
-            source.Provider == DatabaseProvider.SqlServer && jsonDimension;
         if (materialize)
         {
             // Reuse one narrow scope so every chart does not scan and decode the full journal independently.

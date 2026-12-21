@@ -34,13 +34,6 @@ internal static class RefreshUi
             original.BackupDatabase(writer);
         }
         using var command = writer.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM pragma_table_info('metadata') WHERE name='observation_revision'";
-        if (Convert.ToInt64(command.ExecuteScalar()) == 0)
-        {
-            command.CommandText = "ALTER TABLE metadata ADD observation_revision INTEGER NOT NULL DEFAULT 0;" +
-                "UPDATE metadata SET observation_revision=revision";
-            command.ExecuteNonQuery();
-        }
         var source = DatabaseSource.Sqlite(path);
         var settings = new ViewerSettings { Live = false, AnalyticsMinutes = 0, AnalyticsRefreshSeconds = 1 };
         using var window = new MainForm(source, settings)

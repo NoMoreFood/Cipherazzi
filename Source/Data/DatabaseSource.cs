@@ -14,7 +14,7 @@ public enum DatabaseProvider { Sqlite, SqlServer, PostgreSql }
 public sealed record DatabaseSource
 {
     public const long CollectorApplicationId = 0x435A5A49;
-    public const long CollectorSchemaVersion = 5;
+    public const long CollectorSchemaVersion = 6;
     public const int SqliteProgressStep = 1000;
     public const int SqliteTimeoutSeconds = 2;
     public const int RemoteShortTimeoutSeconds = 5;
@@ -122,37 +122,18 @@ public sealed record DatabaseSource
         SqliteTimeoutSeconds : RemoteShortTimeoutSeconds;
     public string Prefix => Provider == DatabaseProvider.Sqlite ? "" : "cipherazzi.";
 
-    // A read-only capture can lack optional service metadata until a collector writes to it.
-    internal static bool HasServiceNames(DbConnection? connection) => connection is not SqliteConnection sqlite ||
-        SQLitePCL.raw.sqlite3_table_column_metadata(sqlite.Handle, "main", "connections", "source_service_name",
-            out _, out _, out _, out _, out _) == SQLitePCL.raw.SQLITE_OK;
-
     public string FilePath { get; } = "";
     public string DisplayName { get; }
-
-    internal bool HasEvidenceColumns { get; private set; }
-
-    internal string Evidence(string key)
-    {
-        var projected = key is "transport" or "group_class" or "handshake_confirmation" or "http_host";
-        if (Provider == DatabaseProvider.Sqlite && (projected || key == "loopback"))
-            return "c." + key;
-        var value = JsonValue(key == "http_host" ? JsonWithProperty("c.crypto_json", key) :
-            SafeJson("c.crypto_json"), key);
-        if (!HasEvidenceColumns || !projected)
-            return value;
-        if (Provider == DatabaseProvider.SqlServer)
-            value += " COLLATE DATABASE_DEFAULT";
-        return $"CASE WHEN c.policy_fields IS NULL THEN {value} ELSE c.{key} END";
-    }
 
     // Seek by a bounded key while preserving the exact comparison for long or padded protocol names.
     internal string ProtocolMatch(string predicate)
     {
+        var match = "c.tls_name" + predicate;
+        if (Provider == DatabaseProvider.Sqlite)
+            return match;
         var key = Provider == DatabaseProvider.SqlServer ? "c.protocol_key" :
             $"left(c.tls_name,{Query.MaximumProtocolLength})";
-        var match = "c.tls_name" + predicate;
-        return HasEvidenceColumns ? $"({key}{predicate} AND {match})" : match;
+        return $"({key}{predicate} AND {match})";
     }
 
     // Rebuilds a local journal's evidence columns from crypto_json, as the collector writes them, for rows that
@@ -314,23 +295,6 @@ public sealed record DatabaseSource
                 $"CASE WHEN {predicate} THEN 1 ELSE 0 END ELSE 0 END=1";
         })) + ")";
     }
-
-    internal string JsonHasEscapes(string expression) => Provider switch
-    {
-        DatabaseProvider.SqlServer => $"CHARINDEX('\\',({expression}) COLLATE Latin1_General_100_BIN2)>0",
-        DatabaseProvider.PostgreSql => $"STRPOS({expression},'\\')>0",
-        _ => $"INSTR({expression},'\\')>0"
-    };
-
-    internal string JsonWithProperty(string expression, string key) => Provider switch
-    {
-        DatabaseProvider.SqlServer => $"CASE WHEN {JsonHasEscapes(expression)} OR " +
-            $"CHARINDEX('\"{key}\"',({expression}) COLLATE Latin1_General_100_BIN2)>0 " +
-            $"THEN {SafeJson(expression)} ELSE '{{}}' END",
-        DatabaseProvider.PostgreSql => $"CASE WHEN {JsonHasEscapes(expression)} OR " +
-            $"STRPOS({expression},'\"{key}\"')>0 THEN {SafeJson(expression)} ELSE '{{}}' END",
-        _ => SafeJson(expression)
-    };
 
     internal string JsonValue(string column, string key) => Provider switch
     {
@@ -514,18 +478,8 @@ public sealed record DatabaseSource
             command.ExecuteNonQuery(cancellation);
         }
         cancellation.ThrowIfCancellationRequested();
-        // Detect the optional relay projections in the existing validation round trip.
-        var projected = Provider switch
-        {
-            DatabaseProvider.SqlServer => "COL_LENGTH('cipherazzi.connections','policy_fields')",
-            DatabaseProvider.PostgreSql => "(SELECT attnum FROM pg_attribute WHERE " +
-                "attrelid='cipherazzi.connections'::regclass AND attname='policy_fields' AND NOT attisdropped)",
-            _ => "NULL"
-        };
-        command.CommandText = $"SELECT schema_version,{projected} FROM {Prefix}metadata WHERE id=1";
-        using var reader = command.ExecuteReader(cancellation);
-        if (!reader.Read(cancellation) || Convert.ToInt64(reader[0]) != CollectorSchemaVersion)
+        command.CommandText = $"SELECT schema_version FROM {Prefix}metadata WHERE id=1";
+        if (Convert.ToInt64(command.ExecuteScalar(cancellation)) != CollectorSchemaVersion)
             throw new InvalidDataException("This database schema is not supported. Use a new collector database.");
-        HasEvidenceColumns = !reader.IsDBNull(1);
     }
 }
