@@ -163,11 +163,15 @@ public sealed class PolicyEvaluator
     }
 
     public static FlowEvidence? EndpointEvidence(string json, string computer, string id, string runId = "",
-        long timestampUs = 0, string? recordedProtocol = null)
+        long timestampUs = 0, string? recordedProtocol = null, FindingPolicy? findings = null)
     {
         // Structured journal identity determines policy scope; JSON supplies only the corresponding evidence.
         var protocol = recordedProtocol is null ? null : ProtocolName(recordedProtocol);
-        try { return DecodeEndpoint(json, computer, id, protocol) is { } flow ? flow with { RunId = runId } : null; }
+        try
+        {
+            var flow = DecodeEndpoint(json, computer, id, protocol, findings);
+            return flow is null ? null : flow with { RunId = runId };
+        }
         catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or
             FormatException or OverflowException)
         {
@@ -184,7 +188,8 @@ public sealed class PolicyEvaluator
         }
     }
 
-    private static FlowEvidence? DecodeEndpoint(string json, string computer, string id, string? protocol)
+    private static FlowEvidence? DecodeEndpoint(string json, string computer, string id, string? protocol,
+        FindingPolicy? findings)
     {
         using var document = Insights.ParseEndpointEvidence(json);
         if (!document.RootElement.TryGetProperty("assessment", out var assessment))
@@ -226,6 +231,6 @@ public sealed class PolicyEvaluator
             Tls = assessment.GetProperty("tls_version").GetInt32()
         }.Decode(assessment.GetProperty("crypto").GetRawText(), Text("certificate_facts"),
             Text("key_exchange"), Text("authentication"), protocol: protocol,
-            keyContext: resumed ? "Session Resumed" : "");
+            keyContext: resumed ? "Session Resumed" : "", findings: findings);
     }
 }

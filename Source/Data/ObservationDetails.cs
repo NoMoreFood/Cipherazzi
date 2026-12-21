@@ -966,6 +966,34 @@ public static class ObservationDetails
     private static bool LegacyKerberos(string kerberos) => kerberos.Split(", ").Any(type =>
         type.StartsWith("rc4", StringComparison.Ordinal) || type.StartsWith("des", StringComparison.Ordinal));
 
+    // Evaluate the selected algorithms with the same thresholds as the connection inspector. An alert
+    // describes the outcome of an exchange and by itself says nothing about cryptographic strength.
+    internal static string? StrengthFinding(FindingPolicy policy, int tls, string encryption, string exchange,
+        string authentication, JsonElement crypto = default, string encoded = "")
+    {
+        if (encryption == "Unencrypted")
+            return "Unencrypted traffic observed";
+        var values = new Dictionary<string, string>
+        {
+            ["TlsNumber"] = tls.ToString(CultureInfo.InvariantCulture),
+            ["Encryption"] = encryption,
+            ["KeyExchange"] = exchange,
+            ["Authentication"] = authentication
+        };
+        if (crypto.ValueKind == JsonValueKind.Object)
+        {
+            var fields = new FieldIndex();
+            fields.Read(crypto);
+            values["Protocol"] = fields.Text("protocol");
+            values["DhBits"] = fields.Text("dh_parameter_bits");
+            values["Ems"] = Flag(fields.Text("ems_selected"));
+            var compression = fields.Text("compression_method");
+            values["Compression"] = compression == "0" ? "None" : compression;
+            AuthenticationValues(crypto, fields, encoded, values);
+        }
+        return Findings(values, policy).FirstOrDefault();
+    }
+
     public static IEnumerable<string> Findings(IReadOnlyDictionary<string, string> values, FindingPolicy policy)
     {
         var tls = int.TryParse(values.GetValueOrDefault("TlsNumber"), out var number) ? number : 0;

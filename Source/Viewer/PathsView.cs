@@ -18,6 +18,8 @@ internal sealed class PathsView : JournalView
     private readonly CommandButton fit = new() { Text = "Fit &Graph", AutoSize = true };
     private readonly OptionCheckBox either = new() { Text = "E&ither Direction", AutoSize = true };
     private readonly ChoiceBox route = new() { AccessibleName = "Highlighted Paths", Visible = false };
+    private readonly FlowLayoutPanel legend = Toolbar();
+    private readonly Dictionary<LinkRating, LinkLabel> ratings = [];
     private readonly ChoiceBox services = new() { Dock = DockStyle.Fill, AccessibleName = "Link Evidence" };
     private readonly CommandButton records = new() { Text = "&View Connections", AutoSize = true };
     private readonly TableLayoutPanel endpoints = new() { ColumnCount = 5, Dock = DockStyle.Fill, AutoSize = true };
@@ -45,7 +47,7 @@ internal sealed class PathsView : JournalView
 
     public PathsView(ViewerSettings settings) : base(settings)
     {
-        var root = ResultsLayout(6, contentRow: 3);
+        var root = ResultsLayout(7, contentRow: 3);
         var tools = Toolbar();
         evidence.Items.AddRange(["Connections", "Endpoint Reports"]);
         sort.Items.AddRange(["Observations", "Left Endpoint", "Right Endpoint", "Last Seen"]);
@@ -82,10 +84,37 @@ internal sealed class PathsView : JournalView
         details.Controls.Add(algorithms, 1, 0);
         details.Controls.Add(outcome, 2, 0);
         root.Controls.Add(details, 0, 4);
+
+        // The legend is outside the zoomable surface so counts and keyboard access survive a dense layout.
+        foreach (var rating in Enum.GetValues<LinkRating>())
+        {
+            var item = new LinkLabel
+            {
+                AutoSize = true, Margin = new Padding(5, 5, 9, 5), LinkBehavior = LinkBehavior.HoverUnderline,
+                LinkColor = NetworkCanvas.RatingColor(rating), ActiveLinkColor = NetworkCanvas.RatingColor(rating)
+            };
+            item.BackColorChanged += (_, _) =>
+                item.LinkColor = item.ActiveLinkColor = NetworkCanvas.RatingColor(rating);
+            item.LinkClicked += (_, _) => graph.SelectNext(rating);
+            var hint = rating switch
+            {
+                LinkRating.Weak => "Unencrypted traffic, a deprecated group or a cryptographic finding.",
+                LinkRating.Classical => "Classical key establishment without a detected weakness.",
+                LinkRating.PqKeys => "PQ or hybrid keys. Standardization, completion or PQ server auth is unconfirmed.",
+                LinkRating.PqAuthenticated => "Completed exchange with standardized PQ or hybrid keys and PQ server " +
+                    "authentication. Certificate trust is separate.",
+                _ => "Key evidence is missing, inconclusive or associated with a partial exchange or failure."
+            };
+            Hints.SetHints((item, hint + " For mixed records, the first matching category from the left wins. " +
+                "Click to select the next matching link."));
+            ratings.Add(rating, item);
+            legend.Controls.Add(item);
+        }
+        root.Controls.Add(legend, 0, 5);
         inspector.StretchColumns(0);
         inspector.Controls.Add(services, 0, 0);
         inspector.Controls.Add(records, 1, 0);
-        root.Controls.Add(inspector, 0, 5);
+        root.Controls.Add(inspector, 0, 6);
         Controls.Add(root);
         Hints.SetHints((all, "Show every address within the current filters (Escape in the diagram)."),
             (open, "Open the records for just this path, keeping the active filters (Enter in the diagram)."),
@@ -178,7 +207,7 @@ internal sealed class PathsView : JournalView
         ClearResult();
     }
 
-    protected override string ScopeKey => $"{Evidence}|{graphMode}|{Settings.PageSize}";
+    protected override string ScopeKey => $"{Evidence}|{graphMode}|{Settings.PageSize}|{Settings.Policy}";
     protected override bool HoldsPage => page > 0 || tracing;
     protected override bool PagedByJournal => true;
 
@@ -221,7 +250,10 @@ internal sealed class PathsView : JournalView
         var order = (PathOrder)sort.SelectedIndex;
         var selected = Evidence;
         if (graphMode)
-            return (connection, token) => CommunicationNetwork.Read(source, query, selected, token, connection);
+        {
+            var policy = Settings.Policy;
+            return (connection, token) => CommunicationNetwork.Read(source, query, selected, token, connection, policy);
+        }
         var reports = selected == NetworkEvidence.EndpointReports;
         var focus = address;
         var number = page;
@@ -235,6 +267,7 @@ internal sealed class PathsView : JournalView
         network = null;
         traces = [];
         graph.Clear();
+        legend.Visible = false;
         Inspect(null);
         from.Items.Clear();
         to.Items.Clear();
@@ -360,7 +393,10 @@ internal sealed class PathsView : JournalView
         // page off the UI thread and look ahead once so the final page never offers a spurious Next.
         tracing = true;
         if (!restore)
+        {
             graph.Clear();
+            legend.Visible = false;
+        }
         summary.Text = "";
         Status.Text = "Tracing paths…";
         var token = RestartDetailLoad();
@@ -390,8 +426,15 @@ internal sealed class PathsView : JournalView
                 route.Items.Clear();
                 route.Items.Add(number > 0 || more ? $"Paths {skip + 1:N0}–{skip + traces.Length:N0}" :
                     $"All {traces.Length:N0} Paths");
-                static string Length(NetworkEndpoint[] path) => path.Length == 2 ? "1 link" :
-                    $"{path.Length - 1:N0} links";
+                static string Length(NetworkEndpoint[] path)
+                {
+                    var weak = 0;
+                    for (var i = 1; i < path.Length; ++i)
+                        if (path[i - 1].Links[path[i]].Protection.Rating == LinkRating.Weak)
+                            ++weak;
+                    var length = path.Length == 2 ? "1 link" : $"{path.Length - 1:N0} links";
+                    return weak == 0 ? length : $"{length} · {weak:N0} weak";
+                }
                 for (var i = 0; i < traces.Length; i++)
                     route.Items.Add($"Path {skip + i + 1:N0} · {Length(traces[i])}");
                 route.SelectedIndex = index > 0 && index <= traces.Length ? index : 0;
@@ -431,6 +474,16 @@ internal sealed class PathsView : JournalView
             [traces[route.SelectedIndex - 1]] : traces;
         graph.ShowNetwork(network, from.SelectedItem as NetworkEndpoint, to.SelectedItem as NetworkEndpoint,
             paths, restore);
+        var counts = graph.Links.CountBy(item => item.Protection.Rating).ToDictionary();
+        legend.SuspendLayout();
+        foreach (var (rating, item) in ratings)
+        {
+            var count = counts.GetValueOrDefault(rating);
+            item.Text = $"● {NetworkCanvas.Caption(rating)} ({count:N0})";
+            item.Visible = count > 0;
+        }
+        legend.Visible = graph.Links.Count > 0;
+        legend.ResumeLayout();
         var link = evidence is null ? null :
             graph.Links.FirstOrDefault(item => item.Evidence.Any(path => path.Key == evidence));
         graph.SelectLink(link);
@@ -443,7 +496,8 @@ internal sealed class PathsView : JournalView
         // Keep services separate for exact record drilldown, including both directions of a shared link.
         inspector.Visible = link is not null;
         services.Items.Clear();
-        observations = link is null ? [] : [.. link.Evidence.OrderByDescending(row => row.Count)];
+        observations = link is null ? [] :
+            [.. link.Evidence.OrderBy(row => row.Protection.Rating).ThenByDescending(row => row.Count)];
         if (link is null)
             return;
         services.BeginUpdate();
@@ -456,8 +510,13 @@ internal sealed class PathsView : JournalView
             var port = key.Port > 0 ? $"Port {key.Port}" : "";
             var unit = key.Reports ? "report" : "connection";
             var count = row.Count == 1 ? $"1 {unit}" : $"{row.Count:N0} {unit}s";
-            var label = string.Join("  ·  ", new[] { $"{source} {arrow} {destination}", key.Protocol, key.Transport,
-                port, count, key.Peer, key.SourceProcess, key.ServerProcess, row.Cipher,
+            var rating = row.Protection.Rating;
+            var rated = row.Protection[rating];
+            var classification = NetworkCanvas.Caption(rating) +
+                (rated < row.Count ? $" ({rated:N0} of {row.Count:N0})" : "");
+            var label = string.Join("  ·  ", new[] { classification, row.Protection.Reason,
+                $"{source} {arrow} {destination}", key.Protocol, key.Transport, port, count, key.Peer,
+                key.SourceProcess, key.ServerProcess, row.Cipher,
                 row.KeyExchange, key.Computer }.Where(value => !string.IsNullOrEmpty(value)));
             services.Items.Add(label.ReplaceLineEndings(" "));
         }

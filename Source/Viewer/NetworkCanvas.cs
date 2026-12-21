@@ -283,8 +283,7 @@ internal sealed class NetworkCanvas : Control
         var text = item switch
         {
             NetworkEndpoint node => $"{node}\n{node.Links.Count:N0} links · Click to trace or drag to move.",
-            NetworkLink link => $"{link.First}  {Arrow(link)}  {link.Second}\n" +
-                $"{link.Count:N0} records · {link.Evidence.Count:N0} groups\nClick to inspect the evidence.",
+            NetworkLink link => Describe(link),
             _ => ""
         };
         hint.SetToolTip(this, text);
@@ -293,6 +292,56 @@ internal sealed class NetworkCanvas : Control
 
     private static string Arrow(NetworkLink link) =>
         link.Forward ? link.Reverse ? "↔" : "→" : link.Reverse ? "←" : "—";
+
+    internal static string Caption(LinkRating rating) => rating switch
+    {
+        LinkRating.Weak => "Weak",
+        LinkRating.Classical => "Classical",
+        LinkRating.PqKeys => "PQ / Hybrid",
+        LinkRating.PqAuthenticated => "PQ Keys + PQ Auth",
+        _ => "Unknown"
+    };
+
+    internal static Color RatingColor(LinkRating rating) => SystemInformation.HighContrast ?
+        SystemColors.WindowText : rating switch
+        {
+            LinkRating.Weak => UiTheme.Dark ? Color.FromArgb(255, 133, 130) : Color.FromArgb(191, 42, 53),
+            LinkRating.Classical => UiTheme.Dark ? Color.FromArgb(255, 194, 95) : Color.FromArgb(155, 89, 0),
+            LinkRating.PqKeys => UiTheme.Accent,
+            LinkRating.PqAuthenticated => UiTheme.Dark ? Color.FromArgb(87, 218, 157) : Color.FromArgb(0, 124, 76),
+            _ => UiTheme.Muted
+        };
+
+    private static string Describe(NetworkLink link)
+    {
+        var protection = link.Protection;
+        var counts = Enum.GetValues<LinkRating>().Where(rating => protection[rating] > 0)
+            .Select(rating => $"{Caption(rating)} ({protection[rating]:N0})");
+        var service = link.Service.Length > 0 ? link.Service + " · " : "";
+        var flags = link.Alerts > 0 ? $" · {link.Alerts:N0} alerts or failures" : "";
+        if (link.Unencrypted > 0)
+            flags += $" · {link.Unencrypted:N0} unencrypted";
+        if (link.Partial > 0)
+            flags += $" · {link.Partial:N0} partial";
+        return $"{link.First}  {Arrow(link)}  {link.Second}\n{service}{link.Count:N0} records{flags}\n" +
+            string.Join(" · ", counts) + $"\n{protection.Reason}\nClick to inspect the evidence.";
+    }
+
+    internal void SelectNext(LinkRating rating)
+    {
+        // Cycle through matching links in the displayed trace, including ones outside the panned viewport.
+        var start = selected is null ? 0 : Links.IndexOf(selected) + 1;
+        var index = Links.FindIndex(start, link => link.Protection.Rating == rating);
+        if (index < 0)
+            index = Links.FindIndex(link => link.Protection.Rating == rating);
+        if (index < 0)
+            return;
+        var link = Links[index];
+        SelectLink(link);
+        if (!ClientRectangle.Contains(Point.Round(ScreenPoint(positions[link.First]))) ||
+            !ClientRectangle.Contains(Point.Round(ScreenPoint(positions[link.Second]))))
+            Fit();
+    }
 
     internal void SelectLink(NetworkLink? link)
     {
@@ -427,11 +476,13 @@ internal sealed class NetworkCanvas : Control
                 Math.Min(Math.Min(a.Y, d.Y), b.Y) > Height || Math.Max(a.Y, d.Y) + 35 * scale < 0)
                 return;
             var active = link == selected || link == hover || hover == link.First || hover == link.Second;
-            var color = highContrast ? accent : link.Alerts + link.Unencrypted > 0 ? UiTheme.Error : link.Partial > 0 ?
-                UiTheme.Dark ? Color.FromArgb(255, 194, 95) : Color.FromArgb(158, 92, 5) : accent;
+            var rating = link.Protection.Rating;
+            var color = RatingColor(rating);
             var weight = MathF.Sqrt((float)link.Count / largest);
-            var width = Math.Max(1, scale * (1.4f + weight * 3 + (active ? 1.6f : 0)));
-            using var pen = new Pen(Color.FromArgb(active || highContrast ? 255 : 153, color), width);
+            var width = Math.Max(rating == LinkRating.Weak ? 2 : 1, scale * (1.6f + weight * 3));
+            var opacity = active || highContrast ? 255 : selected is not null ? 105 :
+                rating == LinkRating.Weak ? 255 : 206;
+            using var pen = new Pen(Color.FromArgb(opacity, color), width + (active ? 2 : 0));
             if (!link.Forward && !link.Reverse)
                 pen.DashStyle = DashStyle.Dash;
             g.DrawBezier(pen, a, b, c, d);
@@ -455,9 +506,10 @@ internal sealed class NetworkCanvas : Control
             // A link badge belongs at the midpoint of its curve, clear of cards and neighbouring badges.
             if (scale < 0.6f)
                 return;
-            var value = link.Alerts > 0 ? $"{link.Alerts:N0} " + (link.Evidence[0].Key.Reports ? "failed" : "alerts") :
-                link.Unencrypted > 0 ? $"{link.Unencrypted:N0} unencrypted" :
+            var value = rating == LinkRating.Weak ? $"{link.Protection[rating]:N0} weak" :
+                link.Alerts > 0 ? $"{link.Alerts:N0} " + (link.Evidence[0].Key.Reports ? "failed" : "alerts") :
                 link.Partial > 0 ? $"{link.Partial:N0} partial" :
+                highContrast ? Caption(rating) :
                 link.Service.Length is > 0 and <= 15 ? link.Service : $"{link.Count:N0} records";
             var size = TextRenderer.MeasureText(g, value, detail, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
@@ -473,8 +525,12 @@ internal sealed class NetworkCanvas : Control
             labels.Add((link, area));
             badges.Add((value, color));
         }
+        // Keep a single weak observation visible even when more frequent services cross the same curve.
         foreach (var link in Links)
-            if (link != selected)
+            if (link != selected && link.Protection.Rating != LinkRating.Weak)
+                DrawLink(link);
+        foreach (var link in Links)
+            if (link != selected && link.Protection.Rating == LinkRating.Weak)
                 DrawLink(link);
         if (selected is not null)
             DrawLink(selected);

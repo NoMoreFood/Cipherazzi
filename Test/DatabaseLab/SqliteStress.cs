@@ -31,6 +31,7 @@ internal static class SqliteStress
         {
             ("analytics", token => Insights.ReadAnalytics(slow, query, 0, "Protocol", 20, token)),
             ("paths", token => PathPage.Read(slow, query, false, "", PathOrder.Observations, 0, token)),
+            ("graph", token => CommunicationNetwork.Read(slow, query, NetworkEvidence.All, token)),
             ("readiness", token => PqcInsights.Read(slow, query, 0, long.MaxValue,
                 "Client application", [new CryptoPolicy()], token))
         })

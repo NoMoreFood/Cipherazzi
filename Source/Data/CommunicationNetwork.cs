@@ -1,9 +1,81 @@
 using System.Data.Common;
 using System.Net;
+using System.Text.Json;
 
 namespace Cipherazzi.Data;
 
 public enum NetworkEvidence { Connections, EndpointReports, All }
+
+// Order by display priority. Classical key establishment is a migration gap, independent of strength findings.
+public enum LinkRating { Weak, Classical, Unknown, PqKeys, PqAuthenticated }
+
+public sealed class LinkProtection
+{
+    private readonly long[] counts = new long[(int)LinkRating.PqAuthenticated + 1];
+    public LinkRating Rating { get; private set; } = LinkRating.Unknown;
+    public string Reason { get; private set; } = "";
+    public long this[LinkRating rating] => counts[(int)rating];
+
+    internal void Add(LinkProtection other)
+    {
+        for (var i = 0; i < counts.Length; ++i)
+            counts[i] += other.counts[i];
+        if (Reason.Length == 0 || other.Rating < Rating)
+            (Rating, Reason) = (other.Rating, other.Reason);
+    }
+
+    internal void Observe(CommunicationPath path, FindingPolicy policy, string json, int tls = 0,
+        string exchange = "", string authentication = "", string encryption = "")
+    {
+        // Keep a positive finding from the journal columns even if the optional evidence is unreadable.
+        FlowEvidence? flow = null;
+        if (path.Key.Reports)
+            flow = PolicyEvaluator.EndpointEvidence(json, path.Key.Computer, "", recordedProtocol: path.Key.Protocol,
+                findings: policy);
+        else if (json.Length is > 0 and <= DatabaseSource.MaximumJsonEvidenceBytes)
+        {
+            try
+            {
+                flow = new FlowEvidence { Tls = tls }.Decode(json, "", exchange, authentication,
+                    compact: tls == CryptoPolicy.Tls13Version && json[0] == '[', findings: policy,
+                    encryption: encryption);
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException or
+                FormatException or OverflowException) { }
+        }
+        var finding = flow is null ? ObservationDetails.StrengthFinding(policy, tls, encryption, exchange,
+            authentication) : flow.StrengthFinding;
+        var (rating, reason) = Classify(path, flow, finding);
+        counts[(int)rating] += path.Count;
+        if (Reason.Length == 0 || rating < Rating)
+            (Rating, Reason) = (rating, reason);
+    }
+
+    private static (LinkRating, string) Classify(CommunicationPath path, FlowEvidence? flow, string? finding)
+    {
+        if (finding is not null)
+            return (LinkRating.Weak, finding);
+        if (flow?.GroupStatus is "Deprecated" or "Obsolete")
+            return (LinkRating.Weak, $"{flow.GroupStatus} group selected");
+        if (flow is null || flow.EvidenceError.Length > 0)
+            return (LinkRating.Unknown, "Cryptographic evidence unavailable");
+        if (path.Partial > 0 || path.Alerts > 0 || flow.Completion is "Failed" or "Conflicting")
+            return (LinkRating.Unknown, "Partial exchange, alert or unsuccessful handshake");
+        if (flow.KeyClass == "Classical")
+            return (LinkRating.Classical, "Classical key establishment selected");
+        if (flow.KeyClass is not ("Post-quantum" or "Hybrid post-quantum"))
+            return (LinkRating.Unknown, flow.MissingEvidence.FirstOrDefault() ?? "Key classification unavailable");
+
+        // A PQ or hybrid group alone cannot establish the server's authentication method.
+        if (flow.ServerAuth != "Post-quantum")
+            return (LinkRating.PqKeys, $"Server authentication: {EvidenceLabels.Format(flow.ServerAuth)}");
+        if (flow.GroupStatus != "Standardized")
+            return (LinkRating.PqKeys, "PQ group standardization unconfirmed");
+        if (flow.Completion != "Completed" || flow.PeerVerification is "Unverified" or "Conflicting")
+            return (LinkRating.PqKeys, "Completion unconfirmed or peer verification rejected");
+        return (LinkRating.PqAuthenticated, "Standardized PQ or hybrid keys and PQ server authentication");
+    }
+}
 
 public sealed class NetworkEndpoint(string address)
 {
@@ -19,6 +91,7 @@ public sealed class NetworkLink(NetworkEndpoint first, NetworkEndpoint second)
     public NetworkEndpoint First { get; } = first;
     public NetworkEndpoint Second { get; } = second;
     public List<CommunicationPath> Evidence { get; } = [];
+    public LinkProtection Protection { get; } = new();
     public long Count { get; private set; }
     public bool Forward { get; private set; }
     public bool Reverse { get; private set; }
@@ -46,6 +119,7 @@ public sealed class NetworkLink(NetworkEndpoint first, NetworkEndpoint second)
         else if (Service != service)
             Service = "";
         Evidence.Add(path);
+        Protection.Add(path.Protection);
         Count += path.Count;
         Alerts += path.Alerts;
         Unencrypted += path.Unencrypted;
@@ -58,14 +132,14 @@ public sealed class NetworkLink(NetworkEndpoint first, NetworkEndpoint second)
 public sealed record CommunicationNetwork(NetworkEndpoint[] Endpoints, List<NetworkLink> Links, long Observations)
 {
     public static CommunicationNetwork Read(DatabaseSource source, Query query, NetworkEvidence evidence,
-        CancellationToken cancellation, DbConnection? connection = null)
+        CancellationToken cancellation, DbConnection? connection = null, FindingPolicy? policy = null)
     {
         // Read both evidence sources in one snapshot. A matched report and a captured connection are
         // separate records on the same link, each with its own drilldown key.
         using var owned = source.OpenIfNeeded(ref connection, cancellation);
         using var snapshot = evidence == NetworkEvidence.All ? source.BeginRead(connection, cancellation) : null;
         List<CommunicationPath> ReadRows(bool reports) => PathPage.ReadGroups(source, query, reports, "",
-            PathOrder.Observations, null, cancellation, connection, snapshot).Rows;
+            PathOrder.Observations, null, cancellation, connection, snapshot, policy).Rows;
         var rows = ReadRows(evidence == NetworkEvidence.EndpointReports);
         if (evidence == NetworkEvidence.All)
         {

@@ -62,9 +62,11 @@ public sealed record FlowEvidence
     internal ApplicationEvidence Application { get; set; }
     internal List<(ApplicationEvidence Kind, PolicyIssue Issue)> ApplicationIssues { get; } = [];
     internal JsonElement ProtocolEvidence { get; private set; }
+    internal string? StrengthFinding { get; private set; }
 
     internal FlowEvidence Decode(string json, string certificateFacts, string keyExchange, string authentication,
-        bool compact = false, string? protocol = null, string keyContext = "")
+        bool compact = false, string? protocol = null, string keyContext = "", FindingPolicy? findings = null,
+        string encryption = "")
     {
         // Classification describes observed operations; completion and trust retain independent outcomes.
         using var document = JsonDocument.Parse(json,
@@ -90,7 +92,11 @@ public sealed record FlowEvidence
         Protocol = protocol ?? (Text(crypto, "protocol") is { Length: > 0 } reported ? reported : "TLS");
         if (Protocol is not ("TLS" or "DTLS"))
             ProtocolEvidence = crypto.Clone();
-        if (!compact)
+        if (findings is not null)
+            StrengthFinding = ObservationDetails.StrengthFinding(findings, Tls,
+                encryption.Length > 0 ? encryption : Text(crypto, "encryption"), keyExchange, authentication,
+                crypto, json);
+        else if (!compact)
         {
             ObservationDetails.AssessApplication(this, crypto, json);
             if (crypto.TryGetProperty("server_identity", out var identity) && identity.ValueKind == JsonValueKind.Object)
@@ -561,7 +567,9 @@ public static class PqcInsights
         var (databaseId, revision) = Database.ReadStamp(source, connection, transaction, cancellation);
 
         var scope = ObservationSql.Where(source, query, command, sinceUs, untilUs);
-        var details = PolicyDetails(connection, compiled);
+        var details = PolicyDetails(connection,
+            compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application),
+            compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Identity));
 
         // Coalesce equivalent evidence and scope before evaluating policies and updating histograms.
         void Assess(Assessment profile)
@@ -897,10 +905,8 @@ public static class PqcInsights
     private const int ApplicationBit = 1, IdentityBit = 2;
 
     // Partition observations between compact TLS assessment and full application or identity evidence.
-    private static string PolicyDetails(DbConnection connection, CompiledPolicy[] compiled)
+    internal static string PolicyDetails(DbConnection connection, bool application, bool identity)
     {
-        var application = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Application);
-        var identity = compiled.Any(policy => policy.Policy.Protocol == PolicyProtocol.Identity);
         var mask = (application ? ApplicationBit : 0) | (identity ? IdentityBit : 0);
         if (mask == 0)
             return "";

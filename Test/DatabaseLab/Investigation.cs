@@ -283,6 +283,22 @@ internal static class Investigation
             network.Links.Single().Evidence.Count == paths.Paths &&
             CommunicationNetwork.Read(database, scoped, NetworkEvidence.Connections, default).Observations == matched,
             "The network groups every service by address and applies investigation filters before joining links");
+        var link = network.Links.Single();
+        LinkRating Rating(int scenario) => link.Evidence.Single(row =>
+            row.Key.Peer == $"case-{scenario}.migration.test").Protection.Rating;
+        Check(Rating(0) == LinkRating.Classical && Rating(1) == LinkRating.PqAuthenticated &&
+            Rating(2) == LinkRating.PqKeys && Rating(7) == LinkRating.PqAuthenticated &&
+            new[] { 3, 4, 5, 6, 9 }.All(index => Rating(index) == LinkRating.Unknown) &&
+            Enum.GetValues<LinkRating>().Sum(rating => link.Protection[rating]) == all,
+            "Link ratings retain PQ server roles and separate classical, failed, conflicting and incomplete evidence");
+        var strict = CommunicationNetwork.Read(database, query, NetworkEvidence.Connections, default,
+            policy: new(MinimumTls: CryptoPolicy.Tls13Version));
+        Check(strict.Links.Single().Protection.Rating == LinkRating.Weak &&
+            strict.Links.Single().Protection[LinkRating.Weak] == all / 10 &&
+            CommunicationNetwork.Read(database, scoped, NetworkEvidence.Connections, default,
+                policy: new(MinimumTls: CryptoPolicy.Tls13Version)).Links.Single().Protection.Rating ==
+                LinkRating.PqAuthenticated,
+            "The configured minimum affects only included selections and one weak service colors the whole link");
         var readiness = PqcInsights.Read(database, scoped, lastUs + 1, lastUs + 2, "Client application",
             [new CryptoPolicy()], CancellationToken.None);
         Check(readiness.Total == all / 10 && readiness.PolicyObservations == all / 10,
@@ -482,6 +498,9 @@ internal static class Investigation
             !CommunicationNetwork.Trace(unknown.First, unknown.Second, false, default).Any() &&
             CommunicationNetwork.Trace(unknown.First, unknown.Second, true, default).Single().Length == 2,
             "A loopback stays on one node and a missing role never creates a directed path");
+        Check(client.Links[server].Protection[LinkRating.Classical] == 399 &&
+            unknown.Protection.Rating == LinkRating.Classical,
+            "Report assessments retain the negotiated group independently of the local socket role");
         var combined = CommunicationNetwork.Read(database, query, NetworkEvidence.All, default);
         Check(combined.Observations == all + 600 && combined.Links.SelectMany(link => link.Evidence)
             .Where(row => row.Key.Reports).Sum(row => row.Count) == 600 &&

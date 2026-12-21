@@ -568,8 +568,18 @@ internal static class RefreshUi
                         WHERE id BETWEEN 100 AND 301 AND id%2=0;
                     UPDATE connections SET source_address='10.10.0.'||((id-100)/2+1)
                         WHERE id BETWEEN 100 AND 301 AND id%2=1;
+                    UPDATE connections SET tls_version=772,tls_name='TLS 1.3',state='hellos_observed',alert='',
+                        encryption='AES_128_GCM',authentication='',key_exchange='X25519MLKEM768',
+                        crypto_json='{"group_class":"Hybrid post-quantum","group_standardization":"Standardized",
+                            "endpoint_confirmations":[{"local_role":"Client","success":true,"peer_verified":1,
+                                "handshake_signature_id":2308,"authentication_class":"Post-quantum"}]}'
+                        WHERE id BETWEEN 2 AND 62;
+                    UPDATE connections SET tls_version=771,tls_name='TLS 1.2',key_exchange='ECDHE_RSA',
+                        group_name='X25519',crypto_json='{"group_class":"Classical","ems_selected":1}'
+                        WHERE id BETWEEN 2 AND 61;
+                    UPDATE connections SET key_exchange='RSA',group_name='' WHERE id=2;
                     UPDATE metadata SET revision=revision+1,observation_revision=revision+1;
-                    """;
+                    """ + DatabaseSource.RebuildEvidenceColumns;
                 edit.ExecuteNonQuery();
                 var mode = Field<Button>(paths, "mode");
                 mode.PerformClick();
@@ -595,7 +605,17 @@ internal static class RefreshUi
                 routes.SelectedIndex = 3;
                 Check(graph.Links.Count == 2 && graph.Links.Any(link => link.Count == 60),
                     "An individual route shows just its two links, including the shared IPv6 service");
-                graph.SelectLink(graph.Links.Single(link => link.Count == 60));
+                var ratings = Field<Dictionary<LinkRating, LinkLabel>>(paths, "ratings");
+                var weak = ratings[LinkRating.Weak];
+                var authenticated = ratings[LinkRating.PqAuthenticated];
+                Check(weak.Visible && weak.Text.Contains("Weak (1)") && !ratings[LinkRating.Classical].Visible &&
+                    authenticated.Visible && (SystemInformation.HighContrast ||
+                        weak.LinkColor != authenticated.LinkColor) && routes.Text.Contains("1 weak"),
+                    "The trace legend counts distinct links and flags the one weak hop in this route");
+                ((IButtonControl)weak).PerformClick();
+                Check(Field<ComboBox>(paths, "services").Text.Contains("Weak (1 of 60)") &&
+                    Field<ComboBox>(paths, "services").Text.Contains("Static RSA"),
+                    "Selecting Weak reveals one legacy selection within a high-volume service");
                 Field<Button>(paths, "records").PerformClick();
                 await Until(() => tabs.SelectedIndex == 0 && grid.RowCount == 60 && !Field<bool>(window, "loading"));
                 Field<Button>(window, "backToPaths").PerformClick();
@@ -604,7 +624,7 @@ internal static class RefreshUi
                     "Opening link evidence and returning preserves the route page, endpoints and selected service");
                 Field<Button>(paths, "swap").PerformClick();
                 await Until(() => !Field<bool>(paths, "tracing"));
-                Check(Field<NetworkEndpoint[][]>(paths, "traces").Length == 0,
+                Check(Field<NetworkEndpoint[][]>(paths, "traces").Length == 0 && !weak.Visible,
                     "Reversing a one-way trace finds no directed path");
                 Field<CheckBox>(paths, "either").Checked = true;
                 await Until(() => !Field<bool>(paths, "tracing"));
@@ -642,7 +662,8 @@ internal static class RefreshUi
                 from.SelectedItem = topology.Endpoints.Single(node => node.Address == "2001:db8::1");
                 to.SelectedItem = topology.Endpoints.Single(node => node.Address == "192.0.2.9");
                 await Until(() => !Field<bool>(paths, "tracing"));
-                Check(graph.Links.Count == 2 && graph.Links.Any(link => link.Count == 60),
+                Check(graph.Links.Count == 2 && graph.Links.Any(link => link.Count == 60) &&
+                    ratings[LinkRating.Unknown].Visible && weak.Visible,
                     "All Evidence joins captured connections to provider-only intermediate links");
                 graph.SelectLink(graph.Links.Single(link => link.Evidence[0].Key.Reports));
                 Field<Button>(paths, "records").PerformClick();
