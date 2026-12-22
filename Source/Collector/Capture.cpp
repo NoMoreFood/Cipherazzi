@@ -305,17 +305,25 @@ struct Subscription
         }
         Metadata metadata;
         std::memcpy(&metadata, static_cast<const uint8_t*>(data->data) + data->metadataOffset, sizeof(metadata));
-        if (metadata.packetType != 1 && metadata.packetType != 3)
+        const auto kind = static_cast<PacketKind>(metadata.packetType);
+        if (kind != PacketKind::Ethernet && kind != PacketKind::Ip)
         {
             ++self.counters.unsupported;
             return;
         }
 
         const Bytes bytes(static_cast<const uint8_t*>(data->data) + data->packetOffset, data->packetLength);
+        if (metadata.dropReason && kind == PacketKind::Ethernet)
+        {
+            // NDIS reports an unhandled MACsec frame again at drop, with a new packet group ID.
+            auto frame = bytes;
+            if (stripEthernet(frame) == EtherTypeMacsec)
+                return;
+        }
+
         const auto timestamp = filetimeUs(metadata.timestamp.QuadPart);
         // Packet Monitor reports the latest clock tick; receipt bounds its time without changing display timestamps.
-        if (!self.queue.push(bytes, static_cast<PacketKind>(metadata.packetType), timestamp,
-            PacketOrigin::PacketMonitor, nowUs()))
+        if (!self.queue.push(bytes, kind, timestamp, PacketOrigin::PacketMonitor, nowUs()))
             ++self.counters.queueLost;
     }
 
@@ -611,10 +619,10 @@ bool Capture::packetMonitorAvailable()
 
 void Capture::listSources()
 {
-    std::cout << "loopback\tSame-Host TCP/UDP (Default)\tUse --loopback-only or --no-loopback\n";
+    std::cout << "loopback\tSame-Host IP Traffic (Default)\tUse --loopback-only or --no-loopback\n";
     if (!packetMonitorAvailable())
     {
-        std::cout << "network\tNetwork TCP/UDP (Default)\tWinDivert, all interfaces. "
+        std::cout << "network\tNetwork IP Traffic (Default)\tWinDivert, all interfaces. "
             "Packet Monitor components are unavailable.\n";
         return;
     }
