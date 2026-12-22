@@ -1,7 +1,7 @@
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [ValidateRange(0, 64)][int]$NativeJobs = 0,
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ProductVersion = '1.3.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ProductVersion = '1.4.0',
     [switch]$Sign,
     [switch]$SkipTests,
     [switch]$UiTests,
