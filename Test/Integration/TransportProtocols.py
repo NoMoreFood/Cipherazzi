@@ -175,6 +175,10 @@ def tunnels(capture):
     message = avp(0, b'\0\x01')
     request = tunnel(2, message + avp(9, b'\0\x11') + avp(11, MARKER))
     capture.udp(CLIENT, SERVER, 42301, 1701, request)
+    capture.udp(SERVER, CLIENT, 1701, 42301, struct.pack('>6H', 0xc802, 12, 17, 0, 1, 2))
+    capture.udp(CLIENT, SERVER, 42302, 1701, struct.pack('>HHIHH', 0xc803, 12, 500, 2, 3))
+    capture.udp(CLIENT, SERVER, 42906, 1701, tunnel(2, b''))
+    capture.udp(CLIENT, SERVER, 42907, 1701, request[:12])
     capture.udp(CLIENT, SERVER, 42301, 1701, struct.pack('>HHH', 2, 17, 2) + lcp)
     capture.udp(CLIENT, SERVER, 42301, 1701, struct.pack('>HHH', 2, 17, 2) + ccp)
     capture.udp(CLIENT, SERVER, 42905, 1701, request[:-1])
@@ -265,6 +269,10 @@ def main():
     assert gre['ppp_authentication_requested'] == 'MS-CHAPv2' and gre['ppp_mppe_key_bits_acknowledged'] == [128]
     control = one(42301, 'L2TP', 'UDP', 'l2tp_message')
     assert control['l2tp_assigned_tunnel_id'] == 17 and control['l2tp_challenge_present']
+    ack = one(1701, 'L2TP', 'UDP')
+    assert ack['l2tp_message'] == 'ZLB ACK' and ack['l2tp_tunnel_id'] == 17
+    ack = one(42302, 'L2TP', 'UDP')
+    assert ack['l2tp_message'] == 'ZLB ACK' and ack['l2tp_control_id'] == 500
     assert one(42301, 'L2TP', 'UDP', 'ppp_authentication_requested')['ppp_mppe_stateless_acknowledged']
     assert one(0, 'L2TP', 'IP')['l2tp_assigned_control_id'] == 500
     macsec = one(0, 'MACsec', 'Ethernet', 'macsec_secure_channel_id')

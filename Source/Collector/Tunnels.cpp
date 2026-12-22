@@ -112,9 +112,18 @@ static bool pppNegotiation(Bytes bytes, Json& fields)
 
 static bool l2tpControl(Bytes bytes, bool v3, Json& fields)
 {
-    // Accept only complete control envelopes starting with an unhidden standard Message Type AVP.
-    if (bytes.size() < 20 || be16(bytes, 2) != bytes.size())
+    // A zero-length body acknowledges an assigned tunnel or control connection without any AVPs.
+    if (bytes.size() < 12 || be16(bytes, 2) != bytes.size())
         return false;
+    if (bytes.size() == 12)
+    {
+        if (!(v3 ? be32(bytes, 4) : be16(bytes, 4)))
+            return false;
+        fields["l2tp_message"] = "ZLB ACK";
+        return true;
+    }
+
+    // Other control messages must start with an unhidden standard Message Type AVP.
     auto attributes = bytes.subspan(12);
     for (unsigned count = 0; !attributes.empty(); ++count)
     {
