@@ -91,6 +91,14 @@ def google_quic(capture):
         capture.udp(CLIENT, SERVER, 42000 + version, 443, packet)
         capture.udp(CLIENT, SERVER, 42901, 443, packet[:-1])
 
+    # A rejected inchoate CHLO is followed by a full CHLO at a nonzero crypto stream offset.
+    header = b'\x19' + b'clientidQ043'
+    first = b'CHLO' + struct.pack('<HH4sI', 1, 0, b'PAD\0', 1024) + bytes(1024)
+    capture.udp(CLIENT, SERVER, 42044, 443, header + b'\0\x01' + bytes(12) + b'\x80\x01' + first)
+    retry = header + b'\0\x02' + bytes(12) + b'\x84\x01' + struct.pack('>H', len(first))
+    capture.udp(CLIENT, SERVER, 42044, 443, retry + table + data)
+    capture.udp(CLIENT, SERVER, 42905, 443, retry[:-1] + table + data)
+
 
 def dtls_reply():
     body = b'\xfe\xfd' + bytes(range(32)) + bytes.fromhex('00c02f00')
@@ -229,6 +237,8 @@ def main():
         hello = one(42000 + number, 'Google QUIC', 'UDP')
         assert hello['gquic_version'] == f'Q{number:03}' and hello['gquic_aead_offers'] == 'AESG, CC20'
         assert hello['gquic_key_exchange_offers'] == 'C255'
+    retry = one(42044, 'Google QUIC', 'UDP', 'gquic_aead_offers')
+    assert retry['gquic_version'] == 'Q043' and retry['gquic_key_exchange_offers'] == 'C255'
     for number in range(27, 35):
         hello = one(42400 + number, 'TLS 1.3', 'QUIC')
         assert hello['quic_draft'] == number and hello['quic_version'] == 0xff000000 | number

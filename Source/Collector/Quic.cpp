@@ -94,15 +94,23 @@ bool googleQuicHello(Bytes bytes, Observation& observation, Json& fields)
         offset = 13 + numberBytes[(bytes[0] >> 4) & 3];
     }
 
-    // Skip the clear packet's authentication tag. Only the start of crypto stream 1 can carry this CHLO.
+    // A server rejection can prompt another complete CHLO later in crypto stream 1.
     offset += 12;
     while (offset < bytes.size() && bytes[offset] == 0)
         ++offset;
     if (offset + 2 > bytes.size())
         return false;
     const auto flags = bytes[offset++];
-    if ((flags & 0xdf) != 0x80 || bytes[offset++] != 1)
+    if ((flags & 0xc3) != 0x80 || bytes[offset++] != 1)
         return false;
+    const size_t offsetCode = (flags >> 2) & 7;
+    if (offsetCode)
+    {
+        // The three-bit length code represents zero or two through eight stream offset bytes.
+        offset += offsetCode + 1;
+        if (offset > bytes.size())
+            return false;
+    }
     auto hello = bytes.subspan(offset);
     if (flags & 0x20)
     {
