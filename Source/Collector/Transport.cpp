@@ -135,6 +135,24 @@ std::optional<TransportPacket> decodePacket(Bytes packet, PacketKind kind, Count
         ++counters.malformed;
         return {};
     }
+
+    // Native SCTP and tunnel headers must be complete before their own framing can be checked.
+    if (protocol == IpProtocolSctp || protocol == IpProtocolGre || protocol == IpProtocolL2tp)
+    {
+        if (total > packet.size() || offset > total)
+        {
+            ++(total > packet.size() ? counters.truncated : counters.malformed);
+            return {};
+        }
+        result.protocol = protocol;
+        result.payload = packet.subspan(offset, total - offset);
+        if (protocol == IpProtocolSctp && result.payload.size() >= 12)
+        {
+            result.source.port = be16(result.payload, 0);
+            result.destination.port = be16(result.payload, 2);
+        }
+        return result;
+    }
     if (protocol == IpProtocolEsp || (result.ipsecSpi && !isTcpOrUdp(protocol)))
     {
         if (offset > std::min(total, packet.size()) || (protocol == IpProtocolEsp &&

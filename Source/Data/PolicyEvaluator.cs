@@ -102,7 +102,7 @@ public sealed class PolicyEvaluator
     {
         "SSH 2.0", "Unknown", "WireGuard", "IKEv1", "IKEv2", "OpenVPN", "SMB", "RDP", "TDS", "Kerberos", "LDAP",
         "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3", "FTP", "PostgreSQL", "MySQL", "IPsec", "DNS", "RADIUS",
-        "Redis", "MongoDB", "MQTT", "AMQP"
+        "Redis", "MongoDB", "MQTT", "AMQP", "SSH 1.x", "Google QUIC", "SCTP", "RDP-UDP", "PPTP", "L2TP", "MACsec"
     };
     internal static string NonTlsProtocolNamesSql { get; } =
         string.Join(',', RecordedNonTlsProtocols.Select(name => $"'{name}'"));

@@ -362,6 +362,19 @@ struct Subscription
         wcscpy_s(constraint.name, L"IPsec AH");
         constraint.protocol = IpProtocolAh;
         require(api.addConstraint(session, &constraint), "Packet Monitor AH filter");
+        wcscpy_s(constraint.name, L"SCTP");
+        constraint.protocol = IpProtocolSctp;
+        require(api.addConstraint(session, &constraint), "Packet Monitor SCTP filter");
+        wcscpy_s(constraint.name, L"PPTP GRE");
+        constraint.protocol = IpProtocolGre;
+        require(api.addConstraint(session, &constraint), "Packet Monitor GRE filter");
+        wcscpy_s(constraint.name, L"L2TPv3");
+        constraint.protocol = IpProtocolL2tp;
+        require(api.addConstraint(session, &constraint), "Packet Monitor L2TP filter");
+        wcscpy_s(constraint.name, L"MACsec");
+        constraint.present = 1U << 3;
+        constraint.etherType = EtherTypeMacsec;
+        require(api.addConstraint(session, &constraint), "Packet Monitor MACsec filter");
         const Configuration configuration{
             this, eventCallback, dataCallback, 10, PacketMonitorCaptureLimit};
         require(api.createStream(api.handle, &configuration, &stream), "Packet Monitor stream");

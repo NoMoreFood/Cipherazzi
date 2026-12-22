@@ -43,7 +43,8 @@ internal sealed class FilterDialog : Form
         "SSL 3.0", "SSL 2.0", "DTLS 1.3", "DTLS 1.2", "DTLS 1.0", "SSH 2.0", "WireGuard", "IKEv1", "IKEv2",
         "OpenVPN", "SMB", "RDP", "TDS", "Kerberos", "LDAP", "HTTP", "DCE/RPC", "SMTP", "IMAP", "POP3",
         "FTP", "PostgreSQL", "MySQL", "IPsec", "DNS", "RADIUS",
-        "Redis", "MongoDB", "MQTT", "AMQP", "Unknown"];
+        "Redis", "MongoDB", "MQTT", "AMQP", "SSH 1.x", "Google QUIC", "QUIC Drafts", "SMB over QUIC",
+        "SCTP", "RDP-UDP", "PPTP", "L2TP", "MACsec", "Unknown"];
 
     public FilterDialog(ViewerSettings settings, Query query, InvestigationTarget target, Font font)
     {

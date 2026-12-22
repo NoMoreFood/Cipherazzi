@@ -29,6 +29,7 @@ struct Hello
     bool client{};
     bool retry{};
     bool ech{};
+    bool smbOffered{};
     TlsRandom random{};
     uint16_t version{};
     uint32_t cipher{};

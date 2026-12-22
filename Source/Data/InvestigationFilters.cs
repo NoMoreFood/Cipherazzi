@@ -298,7 +298,13 @@ internal static class InvestigationSql
             predicates.Add(time + "<=@until");
             DatabaseSource.AddParameter(command, "@until", to);
         }
-        if (query.Protocol.Length > 0)
+        // QUIC carries TLS observations. Filter by the outer wire version or SMB evidence without changing them.
+        if (!endpoint && query.Protocol == "QUIC Drafts")
+            predicates.Add($"c.transport='QUIC' AND {Json("quic_draft")} IS NOT NULL");
+        else if (!endpoint && query.Protocol == "SMB over QUIC")
+            predicates.Add($"c.transport='QUIC' AND ({Json("smb_quic_evidence")} IS NOT NULL OR " +
+                $"{Json("smb_quic_selected_alpn")}='smb')");
+        else if (query.Protocol.Length > 0)
         {
             predicates.Add(endpoint ? "e.protocol=@version" : source.ProtocolMatch("=@version"));
             DatabaseSource.AddParameter(command, "@version", query.Protocol);

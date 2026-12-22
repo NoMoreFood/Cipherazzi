@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Json.h"
 #include "Tls.h"
 #include "TlsDecrypt.h"
 #include <optional>
@@ -25,7 +26,7 @@ namespace QuicDetail
 {
 inline std::string label(uint32_t version, std::string_view purpose)
 {
-    std::string result = version == QuicVersion1 ? "quic " : "quicv2 ";
+    std::string result = version == QuicVersion2 ? "quicv2 " : "quic ";
     return result.append(purpose);
 }
 [[nodiscard]] bool quicInteger(Bytes bytes, size_t& offset, uint64_t& value);
@@ -44,12 +45,13 @@ struct QuicHeader
     uint8_t type{};
     Bytes destinationId, sourceId, packet;
     size_t numberOffset{};
-    bool initial() const { return type == (version == QuicVersion1 ? 0 : 1); }
-    bool handshake() const { return type == (version == QuicVersion1 ? 2 : 3); }
-    bool retry() const { return type == (version == QuicVersion1 ? 3 : 0); }
+    bool initial() const { return type == (version == QuicVersion2 ? 1 : 0); }
+    bool handshake() const { return type == (version == QuicVersion2 ? 3 : 2); }
+    bool retry() const { return type == (version == QuicVersion2 ? 0 : 3); }
 };
 
 [[nodiscard]] std::optional<QuicHeader> quicHeader(Bytes bytes);
+[[nodiscard]] bool googleQuicHello(Bytes bytes, Observation& observation, Json& fields);
 
 class QuicConnection
 {

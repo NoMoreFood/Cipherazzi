@@ -73,8 +73,21 @@ void EndpointCorrelation::writeCrypto(const Sqlite::Statement& statement, const 
 namespace EndpointCorrelationDetail
 {
 // Summarizes what the endpoints matched to one connection reported about it.
-const char* confirmationSummary(const Json& confirmations, bool raw)
+const char* confirmationSummary(Json& crypto, bool raw)
 {
+    // Recompute the selected application if a late tuple collision removes an endpoint association.
+    const auto& confirmations = crypto["endpoint_confirmations"];
+    if (crypto.value("transport", "") == "QUIC")
+    {
+        if (std::ranges::any_of(confirmations, [](const Json& value)
+        {
+            return value.value("success", false) && value.value("selected_alpn", "") == "smb";
+        }))
+            crypto["smb_quic_selected_alpn"] = "smb";
+        else
+            crypto.erase("smb_quic_selected_alpn");
+    }
+
     const bool success = std::ranges::any_of(confirmations,
         [](const Json& value) { return value.value("success", false); });
     const bool failure = std::ranges::any_of(confirmations,
@@ -396,7 +409,7 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
             }
             if (flow)
             {
-                crypto["handshake_confirmation"] = confirmationSummary(confirmations, report.raw);
+                crypto["handshake_confirmation"] = confirmationSummary(crypto, report.raw);
                 writeCrypto(updateConnectionCrypto_, crypto, flow);
                 detail["matched_flow_id"] = flow;
                 detail["matched_run_id"] = journal_.runId_;
@@ -413,7 +426,7 @@ void EndpointCorrelation::resolve(bool final, const JournalBatch& batch)
                 {
                     return value.value("event_id", "") == event.id;
                 });
-                previous["handshake_confirmation"] = confirmationSummary(confirmations, report.raw);
+                previous["handshake_confirmation"] = confirmationSummary(previous, report.raw);
                 writeCrypto(updateConnectionCryptoUnconditional_, previous, it->linkedFlow);
             }
         }

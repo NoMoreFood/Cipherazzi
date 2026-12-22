@@ -228,7 +228,7 @@ internal sealed class CollectorDialog : Form
             (target, "Choose an application to start after capture is ready. It must support SSLKEYLOGFILE. " +
                 "Close existing instances first. A blank key log path is filled in automatically."),
             (processes, "Identify the local process behind each live connection when Windows reports an owner."),
-            (schannel, "Record Schannel and CAPI2 events from Windows applications. " +
+            (schannel, "Record Schannel, CAPI2 and SMB over QUIC client events from Windows. " +
                 "Select Endpoint Events Only to skip packet capture."),
             (http, "Record HTTP request metadata. Clearing this still retains authentication and tunnel evidence."),
             (endpoint, "Select Collect Schannel Events first. Endpoint-only collection skips packet capture " +

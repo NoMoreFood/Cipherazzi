@@ -87,7 +87,7 @@ bool ProcessEnrichment::apply(JournalBatch& batch, std::vector<HttpExchange>& ex
             if (observation.lifecycleOnly)
                 continue;
             enricher_(observation);
-            if (!refineProcesses_ || !observation.source.family || observation.protocol == Observation::Protocol::Ipsec)
+            if (!refineProcesses_ || !observation.hasSocket())
                 continue;
             if (pending_.size() < StorageQueueLimit)
             {

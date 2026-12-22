@@ -869,6 +869,8 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
             }
             else if (pending.size() < 8)
                 break;
+            else if (be16(pending, 2) == 1 && be32(pending, 4) == 0x1a2b3c4d)
+                mode_ = Mode::Pptp;
             else if (pending[0] == 0 && pending[4] >= 0xfc &&
                 pending[5] == 'S' && pending[6] == 'M' && pending[7] == 'B')
                 mode_ = Mode::Smb;
@@ -965,6 +967,7 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
         if (mode_ == Mode::Rpc && pending.size() < RpcHeaderBytes)
             break;
         const size_t length = mode_ == Mode::OpenVpn ? be16(pending, 0) + 2 :
+            mode_ == Mode::Pptp ? be16(pending, 0) :
             mode_ == Mode::Smb ? (static_cast<size_t>(pending[1]) << 16) + be16(pending, 2) + 4 :
             mode_ == Mode::Kerberos ? static_cast<size_t>(be32(pending, 0)) + 4 :
             mode_ == Mode::Rpc ? rpcLength(pending) :
@@ -993,6 +996,12 @@ bool FramedStream::feed(Bytes bytes, const Sink& sink)
                 return false;
             message.kind = FramedMessage::Kind::OpenVpn;
             message.payload = pending.subspan(2);
+        }
+        else if (mode_ == Mode::Pptp)
+        {
+            message.kind = FramedMessage::Kind::Pptp;
+            if (!parsePptpControl(pending, message.fields))
+                return false;
         }
         else if (mode_ == Mode::Smb)
         {

@@ -117,6 +117,9 @@
     <ClCompile Include="ProxyTargets.cpp" />
     <ClCompile Include="Smb.cpp" />
     <ClCompile Include="Transport.cpp" />
+    <ClCompile Include="TransportProtocols.cpp" />
+    <ClCompile Include="Tunnels.cpp" />
+    <ClCompile Include="RdpUdp.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

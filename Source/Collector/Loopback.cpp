@@ -97,9 +97,11 @@ struct DivertCapture::Impl
         load(parameter, "WinDivertSetParam");
 
         // Use a single read-only handle when Packet Monitor cannot supply network traffic.
-        const char* filter = mode == CaptureMode::Loopback ? "loopback and (tcp or udp)" :
-            mode == CaptureMode::Network ? "not loopback and (tcp or udp)" : "tcp or udp";
-        const auto opened = open(filter, WINDIVERT_LAYER_NETWORK, 0, WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
+        std::string filter = mode == CaptureMode::Loopback ? "loopback and " :
+            mode == CaptureMode::Network ? "not loopback and " : "";
+        filter += "(tcp or udp or protocol == 47 or protocol == 115 or protocol == 132)";
+        const auto opened = open(filter.c_str(), WINDIVERT_LAYER_NETWORK, 0,
+            WINDIVERT_FLAG_SNIFF | WINDIVERT_FLAG_RECV_ONLY);
         if (opened == INVALID_HANDLE_VALUE)
         {
             const auto error = GetLastError();

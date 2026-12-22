@@ -10,6 +10,7 @@
 namespace Cipherazzi
 {
 [[nodiscard]] bool parseSmb(Bytes bytes, Json& fields, bool& limited);
+[[nodiscard]] bool parsePptpControl(Bytes bytes, Json& fields);
 
 // Derives the outcomes that depend on both peers' messages from a connection's merged evidence.
 void resolveNegotiation(Json& fields);
@@ -20,6 +21,7 @@ struct FramedMessage
     {
         Tls,
         OpenVpn,
+        Pptp,
         Smb,
         Rdp,
         Tds,
@@ -83,7 +85,10 @@ private:
             if (isCleartextServicePort(port))
                 servicePort_ = port;
     }
-    enum class Mode { Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Kerberos, Ldap, Text, Rpc, Kafka, Xmpp, Finished };
+    enum class Mode
+    {
+        Probe, Direct, Tds, Rdp, RdpData, Smb, OpenVpn, Pptp, Kerberos, Ldap, Text, Rpc, Kafka, Xmpp, Finished
+    };
     Mode mode_{};
     std::unique_ptr<IwarpStream> iwarp_;
     DatabaseNegotiation* databaseState_{};

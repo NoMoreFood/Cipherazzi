@@ -49,6 +49,28 @@ if (args.FirstOrDefault() == "--verify-offline")
         throw new Exception("An idle destination without pending deliveries was marked stalled.");
     Replication.Unregister(journal, target, false, default);
 
+    // Filter the replay through the same queries and property expansion as the Viewer.
+    var transports = Path.Combine(outputDir, "transports", "transports.db");
+    if (File.Exists(transports))
+    {
+        var source = DatabaseSource.Sqlite(transports);
+        foreach (var (name, category) in new[]
+        {
+            ("SSH 1.x", "SSH 1.x Negotiation"), ("Google QUIC", "Google QUIC Client Hello"),
+            ("SCTP", "SCTP Association"), ("RDP-UDP", "RDP-UDP Negotiation"), ("PPTP", "PPTP Tunnel"),
+            ("L2TP", "L2TP Tunnel"), ("MACsec", "MACsec Security Tag"), ("QUIC Drafts", "QUIC"),
+            ("SMB over QUIC", "SMB over QUIC")
+        })
+        {
+            var rows = Database.Read(source, new("", name, false, PageCursor.Newest), default).Rows;
+            if (rows.Count == 0 || rows.Any(row => !row.Properties.Any(property => property.Category == category)) ||
+                name == "QUIC Drafts" && (rows.Count != 8 || rows.Any(row =>
+                    !row.Value("QuicVersion").StartsWith("Draft ", StringComparison.Ordinal))) ||
+                name == "SMB over QUIC" && rows.Count != 9)
+                throw new Exception($"The Viewer did not identify the expected {name} evidence.");
+        }
+    }
+
     // Evaluate both key types on the collector's replay, including configured first use and approved rotations.
     var identity = Path.Combine(outputDir, "identity", "identity.db");
     if (File.Exists(identity))

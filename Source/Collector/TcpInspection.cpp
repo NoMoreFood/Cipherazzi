@@ -172,7 +172,8 @@ bool TcpInspection::applyApplication(int frameDirection, const FramedMessage& fr
                 Observation::Protocol::MongoDb : framed.kind == FramedMessage::Kind::Mqtt ?
                 Observation::Protocol::Mqtt : framed.kind == FramedMessage::Kind::Amqp ?
                 Observation::Protocol::Amqp : framed.kind == FramedMessage::Kind::Kafka ?
-                Observation::Protocol::Kafka : Observation::Protocol::Tds;
+                Observation::Protocol::Kafka : framed.kind == FramedMessage::Kind::Pptp ?
+                Observation::Protocol::Pptp : Observation::Protocol::Tds;
         updated = true;
     }
     return true;
@@ -223,6 +224,8 @@ TcpInspection::Result TcpInspection::feed(const TransportPacket& packet, int64_t
         {
             if (!ssh[direction].feed(bytes, [&](const SshMessage& message)
             {
+                if (message.legacy)
+                    ssh[1 - direction].selectLegacy();
                 applySsh(observation, direction == sourceDirection ? 0 : 1, message);
                 observation.ssh->rolesKnown = rolesKnown;
                 updated = true;

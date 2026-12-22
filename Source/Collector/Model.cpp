@@ -55,6 +55,39 @@ size_t FlowHash::operator()(const FlowKey& key) const noexcept
     return static_cast<size_t>(hash);
 }
 
+// Reflected CRC-32 lookup for the Castagnoli and IEEE polynomials.
+static constexpr std::array<uint32_t, 256> crcTable(uint32_t polynomial)
+{
+    std::array<uint32_t, 256> result{};
+    for (uint32_t index = 0; index < result.size(); ++index)
+    {
+        auto value = index;
+        for (int bit = 0; bit < 8; ++bit)
+            value = (value >> 1) ^ ((value & 1) ? polynomial : 0);
+        result[index] = value;
+    }
+    return result;
+}
+
+static uint32_t crcUpdate(const std::array<uint32_t, 256>& table, uint32_t value, Bytes bytes)
+{
+    for (const auto byte : bytes)
+        value = table[(value ^ byte) & 255] ^ (value >> 8);
+    return value;
+}
+
+uint32_t crc32c(Bytes bytes)
+{
+    static constexpr auto table = crcTable(0x82f63b78u);
+    return ~crcUpdate(table, 0xffffffffu, bytes);
+}
+
+uint32_t crc32Update(uint32_t value, Bytes bytes)
+{
+    static constexpr auto table = crcTable(0xedb88320u);
+    return crcUpdate(table, value, bytes);
+}
+
 uint16_t be16(Bytes bytes, size_t offset)
 {
     return static_cast<uint16_t>((bytes[offset] << 8) | bytes[offset + 1]);

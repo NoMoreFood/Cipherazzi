@@ -237,6 +237,8 @@ bool parseHello(Bytes bytes, Hello& hello, bool dtls)
                 Bytes protocol;
                 if (!protocolCursor.vector8(protocol) || protocol.empty() || ++count > 64)
                     return false;
+                if (hello.client && protocol.size() == 3 && std::memcmp(protocol.data(), "smb", 3) == 0)
+                    hello.smbOffered = true;
                 if (!hello.alpn.empty())
                     hello.alpn += ", ";
                 hello.alpn += printable(protocol);
@@ -465,6 +467,7 @@ void applyHello(Observation& observation, Hello&& hello, int64_t timestampUs)
         observation.offeredCiphers = std::move(hello.ciphers);
         observation.offeredAlpn = std::move(hello.alpn);
         observation.echOffered = hello.ech;
+        observation.smbOffered = hello.smbOffered;
         auto& c = hello.crypto;
         crypto.offeredGroups = std::move(c.offeredGroups);
         crypto.srtpProfiles = std::move(c.srtpProfiles);

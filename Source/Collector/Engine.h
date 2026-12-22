@@ -44,12 +44,12 @@ private:
     size_t flowCount() const
     {
         return flows_.size() + closedHttp_.size() + quicFlows_ + raw_.size() + dtls_.size() + kerberosFlows_ +
-            roce_.count() + ipsec_.count();
+            roce_.count() + ipsec_.count() + transports_.size() + rdpUdp_.size();
     }
     size_t memory() const
     {
         return buffered_ + plusBytes_ + quicBytes_ + rawBytes_ + dtlsBytes_ + kerberosBytes_ + roce_.memory() +
-            fragments_.memory() + ipsec_.memory();
+            fragments_.memory() + ipsec_.memory() + transportBytes_;
     }
     struct Flow
     {
@@ -122,6 +122,46 @@ private:
         }
     };
     struct CidOwner { QuicFlow* flow; bool client; };
+
+    // Tunnel and link identifiers are directional. Keep simultaneous sessions on the same path distinct.
+    struct TransportKey
+    {
+        FlowKey path;
+        Observation::Protocol protocol;
+        uint64_t channel{};
+        uint32_t domain{};
+        auto operator<=>(const TransportKey&) const = default;
+    };
+    struct TransportHash
+    {
+        size_t operator()(const TransportKey& key) const
+        {
+            return FlowHash{}(key.path) ^ (key.channel * Fnv1a64Prime) ^ key.domain ^ std::to_underlying(key.protocol);
+        }
+    };
+    struct TransportFlow
+    {
+        Observation row;
+        uint64_t packets{};
+        uint32_t packetNumber{};
+        int64_t published{};
+    };
+    struct RdpUdpFlow
+    {
+        Observation row;
+        uint32_t clientSequence{}, serverSequence{};
+        uint16_t version{};
+        bool lossy{}, replied{};
+        struct Direction
+        {
+            TlsStream tls;
+            DtlsStream dtls;
+            std::optional<uint32_t> next;
+            bool done{};
+        };
+        Direction sides[2];
+        size_t memory() const;
+    };
     struct CidEntry { std::vector<CidOwner> owners; size_t references{}; };
     struct CidHash
     {
@@ -134,6 +174,14 @@ private:
     [[nodiscard]] bool observeQuic(const TransportPacket& packet, int64_t timestampUs);
     void quicPath(QuicFlow& flow, const TransportPacket& packet, bool client, int64_t timestampUs);
     void inspectIpsec(const TransportPacket& packet, int64_t timestampUs);
+    void inspectMacsec(Bytes frame, int64_t timestampUs);
+    void inspectSctp(const TransportPacket& packet, int64_t timestampUs);
+    bool inspectTunnel(const TransportPacket& packet, int64_t timestampUs);
+    bool inspectRdpUdp(const TransportPacket& packet, int64_t timestampUs);
+    void noteTransport(const TransportKey& key, int64_t timestampUs, Json fields, bool loopback,
+        uint32_t packetNumber = 0);
+    void publishTransport(TransportFlow& flow);
+    void expireTransports(int64_t timestampUs, bool all);
     [[nodiscard]] bool inspectDtls(const TransportPacket& packet, int64_t timestampUs);
     void udp(const TransportPacket& packet, int64_t timestampUs);
     [[nodiscard]] bool inspectVpn(const TransportPacket& packet, int64_t timestampUs);
@@ -160,6 +208,9 @@ private:
     std::unordered_map<FlowKey, std::vector<std::unique_ptr<QuicFlow>>, FlowHash> quic_;
     std::unordered_map<FlowKey, RawFlow, FlowHash> raw_;
     std::unordered_map<FlowKey, DtlsFlow, FlowHash> dtls_;
+    std::unordered_map<TransportKey, TransportFlow, TransportHash> transports_;
+    std::unordered_map<FlowKey, RdpUdpFlow, FlowHash> rdpUdp_;
+    size_t transportBytes_{};
     std::unordered_map<FlowKey, std::vector<PendingKerberos>, FlowHash> kerberos_;
     std::unordered_map<std::string, CidEntry, CidHash, std::equal_to<>> quicIds_;
     std::bitset<QuicMaxConnectionIdLength + 1> cidLengths_;

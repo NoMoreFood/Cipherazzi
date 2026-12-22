@@ -2,6 +2,7 @@
 #include "Vpn.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <sstream>
 #include <tuple>
@@ -9,6 +10,57 @@
 
 namespace Cipherazzi
 {
+static std::string ssh1Cipher(unsigned id)
+{
+    static constexpr const char* names[]{"None", "IDEA", "DES", "3DES", "TSS", "RC4", "Blowfish"};
+    return id < std::size(names) ? std::string(names[id]) : "Cipher " + std::to_string(id);
+}
+
+static bool ssh1KeyPacket(Bytes payload, SshMessage& message)
+{
+    // Validate the bit-counted integers and skip the cookie and encrypted session key.
+    size_t cursor = 0;
+    auto integer = [&](uint32_t expected = 0)
+    {
+        if (cursor + 2 > payload.size())
+            return false;
+        const auto bits = be16(payload, cursor);
+        cursor += 2;
+        const size_t size = (bits + 7) / 8;
+        if (!bits || (expected && bits != expected) || cursor + size > payload.size() ||
+            std::bit_width(payload[cursor]) != (bits - 1) % 8 + 1)
+            return false;
+        cursor += size;
+        return true;
+    };
+    message.legacy = true;
+    if (payload[0] == 3 && payload.size() >= 17)
+    {
+        message.type = SshMessage::Type::SessionKey1;
+        message.cipher = payload[1];
+        cursor = 10;
+        return message.cipher < 32 && integer() && cursor + 4 == payload.size();
+    }
+    if (payload[0] != 2 || payload.size() < 41)
+        return false;
+    message.type = SshMessage::Type::PublicKey1;
+    cursor = 9;
+    for (auto* bits : {&message.serverBits, &message.hostBits})
+    {
+        if (cursor + 4 > payload.size())
+            return false;
+        *bits = be32(payload, cursor);
+        cursor += 4;
+        if (!*bits || !integer() || !integer(*bits))
+            return false;
+    }
+    if (cursor + 12 != payload.size())
+        return false;
+    message.cipherMask = be32(payload, cursor + 4);
+    message.authenticationMask = be32(payload, cursor + 8);
+    return true;
+}
+
 bool SshStream::feed(Bytes bytes, const Sink& sink)
 {
     if (finished_)
@@ -49,19 +101,45 @@ bool SshStream::feed(Bytes bytes, const Sink& sink)
         scanned_ += length + 1;
         if (!line.starts_with("SSH-"))
             continue;
-        constexpr std::string_view current = "SSH-2.0-", compatible = "SSH-1.99-";
-        const auto prefix = line.starts_with(current) ? current : compatible;
-        if (!line.starts_with(prefix) || line.size() <= prefix.size() || line.contains('\r'))
+        const auto delimiter = line.find('-', 4);
+        const auto version = std::string_view(line).substr(4, delimiter - 4);
+        if (delimiter == line.npos || delimiter + 1 == line.size() || line.contains('\r'))
+            return finish();
+        if (version.starts_with("1.") && version != "1.99" && version.size() >= 3 && version.size() <= 4 &&
+            version.find_first_not_of("0123456789", 2) == version.npos)
+            legacy_ = true;
+        else if (version != "2.0" && version != "1.99")
             return finish();
         identified_ = true;
         SshMessage message;
         message.type = SshMessage::Type::Banner;
+        message.legacy = legacy_;
         message.banner = std::move(line);
         sink(message);
     }
 
+    // SSH 1.x counts the type and checksum in the length and pads before the message.
+    if (identified_ && legacy_ && buffer_.size() - consumed >= 4)
+    {
+        const auto pending = Bytes(buffer_).subspan(consumed);
+        const size_t length = be32(pending, 0);
+        if (length < 5 || length > 65536)
+            return false;
+        const size_t padding = 8 - length % 8;
+        if (pending.size() >= 4 + padding + length)
+        {
+            const auto body = pending.subspan(4, padding + length - 4);
+            SshMessage message;
+            if (crc32Update(0, body) != be32(pending, 4 + body.size()) ||
+                !ssh1KeyPacket(body.subspan(padding), message))
+                return false;
+            sink(message);
+            return finish();
+        }
+    }
+
     // Initial SSH packets are unencrypted and aligned to eight bytes; stop at each direction's NEWKEYS.
-    while (identified_ && buffer_.size() - consumed >= 5)
+    while (identified_ && !legacy_ && buffer_.size() - consumed >= 5)
     {
         const auto pending = Bytes(buffer_).subspan(consumed);
         const size_t length = be32(pending, 0);
@@ -289,7 +367,10 @@ using namespace ProtocolsDetail;
 
 void applySsh(Observation& observation, int peer, const SshMessage& message)
 {
-    observation.protocol = Observation::Protocol::Ssh;
+    if (message.legacy)
+        observation.protocol = Observation::Protocol::Ssh1;
+    else if (observation.protocol != Observation::Protocol::Ssh1)
+        observation.protocol = Observation::Protocol::Ssh;
     if (!observation.ssh)
         observation.ssh = std::make_shared<Observation::Ssh>();
     else if (observation.ssh.use_count() != 1)
@@ -299,6 +380,18 @@ void applySsh(Observation& observation, int peer, const SshMessage& message)
     auto& side = ssh.peers[peer];
     if (message.type == SshMessage::Type::Banner)
         side.banner = message.banner;
+    else if (message.type == SshMessage::Type::PublicKey1 && (!ssh.rolesKnown || peer == 1))
+    {
+        ssh.serverKeyBits = message.serverBits;
+        ssh.hostKeyBits = static_cast<int>(message.hostBits);
+        ssh.cipherMask = message.cipherMask;
+        ssh.authenticationMask = message.authenticationMask;
+    }
+    else if (message.type == SshMessage::Type::SessionKey1 && (!ssh.rolesKnown || peer == 0))
+    {
+        ssh.legacyCipher = message.cipher;
+        ssh.selected[2] = ssh.selected[3] = ssh1Cipher(message.cipher);
+    }
     else if (message.type == SshMessage::Type::KexInit)
     {
         side.algorithms = message.algorithms;
@@ -409,7 +502,10 @@ static CryptoSummary summarizeApplication(const Observation& observation)
     const auto protocol = observation.protocol;
     CryptoSummary summary;
     JsonObjectWriter data(fields.size() + 14, 512, true);
-    data.text("transport", protocol == Protocol::Eapol ? "Ethernet" : observation.udp ? "UDP" : "TCP");
+    const auto transport = protocol == Protocol::Eapol || protocol == Protocol::Macsec ? "Ethernet" :
+        protocol == Protocol::Sctp ? "SCTP" : protocol == Protocol::Pptp && !observation.source.port ? "GRE" :
+        protocol == Protocol::L2tp && !observation.udp ? "IP" : observation.udp ? "UDP" : "TCP";
+    data.text("transport", transport);
     data.value("loopback", observation.loopback);
     data.value("ownership_until_us", observation.ownershipUntilUs);
     data.raw("selected_group_id", "null");
@@ -426,6 +522,20 @@ static CryptoSummary summarizeApplication(const Observation& observation)
     if (protocol == Protocol::Dns || protocol == Protocol::Redis || protocol == Protocol::MongoDb ||
         protocol == Protocol::Mqtt || (protocol == Protocol::Amqp && fields.value("amqp_client_layer", "") == "AMQP"))
         summary.encryption = "Unencrypted";
+    else if (protocol == Protocol::Macsec)
+    {
+        summary.encryption = fields.value("macsec_encrypted", false) ?
+            "MACsec encryption indicated" : "MACsec integrity only";
+        data.text("encryption", summary.encryption);
+    }
+    else if (protocol == Protocol::Sctp || protocol == Protocol::RdpUdp)
+    {
+        // Attribute an inner cipher only when a decoded server hello actually selected it.
+        summary.encryption = fields.value(protocol == Protocol::Sctp ?
+            "sctp_selected_cipher" : "rdp_udp_selected_cipher", "");
+        if (!summary.encryption.empty())
+            data.text("encryption", summary.encryption);
+    }
     else if (protocol == Protocol::Snmp)
     {
         const bool privacy = fields.value("snmp_security_level", "") == "authPriv";
@@ -496,7 +606,37 @@ CryptoSummary summarizeProtocol(const Observation& observation)
         {"handshake_confirmation", "Not confirmed by endpoint"}, {"selected_group_id", nullptr},
         {"group_class", "Not observed"}, {"server_certificates", Json::array()},
         {"client_certificates", Json::array()}};
-    if (observation.vpn)
+    if (observation.protocol == Observation::Protocol::Ssh1)
+    {
+        const auto& ssh = *observation.ssh;
+        data["protocol"] = "SSH 1.x";
+        data["evidence_source"] = "Packet";
+        data["ssh1_identification"] = Json::array();
+        for (const auto& peer : ssh.peers)
+            if (!peer.banner.empty())
+                data["ssh1_identification"].push_back(peer.banner);
+        if (ssh.serverKeyBits)
+        {
+            data["ssh1_server_rsa_bits"] = ssh.serverKeyBits;
+            data["ssh1_host_rsa_bits"] = ssh.hostKeyBits;
+            data["ssh1_authentication_mask"] = hex32(ssh.authenticationMask);
+            data["ssh1_cipher_offers"] = Json::array();
+            for (unsigned id = 0; id < 32; ++id)
+                if (ssh.cipherMask & (1u << id))
+                    data["ssh1_cipher_offers"].push_back(ssh1Cipher(id));
+        }
+        if (ssh.legacyCipher >= 0)
+        {
+            summary.exchange = "RSA";
+            summary.encryption = ssh.selected[2];
+            data["key_exchange"] = summary.exchange;
+            data["encryption"] = summary.encryption;
+            data["ssh1_selected_cipher"] = summary.encryption;
+            if (ssh.serverKeyBits)
+                data["ssh1_selection_offered"] = (ssh.cipherMask & (1u << ssh.legacyCipher)) != 0;
+        }
+    }
+    else if (observation.vpn)
     {
         data.update(observation.vpn->fields);
         data["protocol"] = protocolName(observation.protocol);

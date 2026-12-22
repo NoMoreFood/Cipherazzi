@@ -17,6 +17,13 @@ std::string protocolName(Observation::Protocol protocol)
     switch (protocol)
     {
     case Observation::Protocol::Ssh: return "SSH 2.0";
+    case Observation::Protocol::Ssh1: return "SSH 1.x";
+    case Observation::Protocol::GoogleQuic: return "Google QUIC";
+    case Observation::Protocol::Sctp: return "SCTP";
+    case Observation::Protocol::RdpUdp: return "RDP-UDP";
+    case Observation::Protocol::Pptp: return "PPTP";
+    case Observation::Protocol::L2tp: return "L2TP";
+    case Observation::Protocol::Macsec: return "MACsec";
     case Observation::Protocol::Unknown: return "Unknown";
     case Observation::Protocol::WireGuard: return "WireGuard";
     case Observation::Protocol::Ike: return "IKEv2";

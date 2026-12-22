@@ -413,6 +413,7 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
             "destination_pid,destination_process_started_us,transport,ownership_until_us "
             "FROM connections WHERE run_id=?1 AND " + eligible + " AND "
             "(" + time + ",id)>(?3,?4) AND ip_version<>0 AND tls_name<>'IPsec' AND " +
+            "transport IN ('TCP','UDP','DTLS','QUIC') AND " +
             ownerPredicates[index] + " ORDER BY " + time + ",id LIMIT " + std::to_string(OwnerBatchLimit);
         ownerQueries_[index] = Sqlite::prepare(database, sql.c_str());
     }
@@ -533,7 +534,8 @@ void JournalWriter::write(const Observation& o)
     auto crypto = summarize(o);
     const bool tls = o.protocol == Observation::Protocol::Tls;
     const auto protocol = tls ? versionName(o.dtlsVersion ? o.dtlsVersion : o.version) : protocolName(o.protocol);
-    const auto cipher = o.protocol == Observation::Protocol::Ssh ?
+    const auto cipher = o.protocol == Observation::Protocol::Ssh1 ? o.ssh->selected[2] :
+        o.protocol == Observation::Protocol::Ssh ?
         (o.ssh->selected[2] == o.ssh->selected[3] ? o.ssh->selected[2] : "Directional ciphers; see SSH evidence") :
         tls && o.cipherSelected() ? cipherName(o.cipher) : "";
     // The observation, its summary, and these locals outlive the step, so their text is bound without copies.

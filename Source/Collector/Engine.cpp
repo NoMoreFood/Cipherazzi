@@ -40,6 +40,12 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
     // Only native RoCE and UDP need a queue-pair lookup. Leave ordinary packets on the decoder path.
     auto ip = bytes;
     const auto type = kind == PacketKind::Ethernet ? stripEthernet(ip) : std::nullopt;
+    if (type == EtherTypeMacsec)
+    {
+        inspectMacsec(bytes, timestampUs);
+        publishUsage();
+        return;
+    }
     if (type == EtherTypeEapol)
     {
         // EAPOL is link-local. Keep the actual MAC direction without inventing IP endpoints or process owners.
@@ -91,8 +97,16 @@ void Engine::packet(Bytes bytes, PacketKind kind, int64_t timestampUs, PacketOri
             return;
         if (decoded->protocol == IpProtocolUdp)
             udp(*decoded, timestampUs);
-        else
+        else if (decoded->protocol == IpProtocolTcp)
             tcp(*decoded, timestampUs, origin == PacketOrigin::PacketMonitor ? ownershipUntilUs : 0);
+        else
+        {
+            if (decoded->protocol == IpProtocolSctp)
+                inspectSctp(*decoded, timestampUs);
+            else
+                inspectTunnel(*decoded, timestampUs);
+            publishUsage();
+        }
     }
 }
 
@@ -152,6 +166,12 @@ std::string_view applicationState(Protocol protocol, const Json& fields)
     case Protocol::Stun: return "stun_observed";
     case Protocol::Turn: return "turn_observed";
     case Protocol::Snmp: return "snmp_observed";
+    case Protocol::GoogleQuic: return "gquic_client_hello";
+    case Protocol::Sctp: return "sctp_observed";
+    case Protocol::RdpUdp: return "rdp_udp_negotiation";
+    case Protocol::Pptp: return "pptp_observed";
+    case Protocol::L2tp: return "l2tp_observed";
+    case Protocol::Macsec: return "macsec_observed";
     case Protocol::Eapol: return "eapol_observed";
     case Protocol::Radius: return fields.value("eap_method_id", 0) == 13 ? "eap_tls_observed" : "radius_observed";
     case Protocol::Ipsec:
@@ -193,6 +213,9 @@ std::string_view observationState(const Observation& observation)
 {
     if (observation.vpn)
         return vpnState(observation);
+    if (observation.protocol == Protocol::Ssh1 && observation.ssh)
+        return observation.ssh->legacyCipher >= 0 ? "ssh1_cipher_selection" :
+            observation.ssh->serverKeyBits ? "ssh1_public_key" : "ssh_identification";
     if (observation.protocol == Protocol::Ssh && observation.ssh && observation.ssh->observed)
     {
         const auto& ssh = *observation.ssh;
@@ -425,7 +448,8 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
         inspectIpsec(esp, timestampUs);
         return;
     }
-    if (inspectDatagram(packet, timestampUs) || observeQuic(packet, timestampUs) || inspectDtls(packet, timestampUs) ||
+    if (inspectRdpUdp(packet, timestampUs) || inspectTunnel(packet, timestampUs) ||
+        inspectDatagram(packet, timestampUs) || observeQuic(packet, timestampUs) || inspectDtls(packet, timestampUs) ||
         inspectVpn(packet, timestampUs) || inspectKerberos(packet, timestampUs) ||
         inspectLdap(packet, timestampUs))
     {
@@ -457,7 +481,7 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
             if ((bytes[0] & 0x80) && bytes.size() >= 7)
             {
                 const auto version = be32(bytes, 1);
-                if (version == QuicVersion1 || version == QuicVersion2)
+                if (isQuicVersion(version))
                     ++counters_.malformed;
                 else
                     ++counters_.unsupported;
@@ -515,7 +539,7 @@ void Engine::udp(const TransportPacket& packet, int64_t timestampUs)
             o.firstUs = timestampUs;
             o.flowId = ++nextId_;
             flow->inspection = std::make_unique<QuicConnection>(header->destinationId, header->version);
-            if (plus_)
+            if (plus_ && !isQuicDraft(header->version))
                 flow->http = std::make_unique<Http3Flow>(*plus_, o);
             client = true;
         }
@@ -632,6 +656,17 @@ bool Engine::inspectDatagram(const TransportPacket& packet, int64_t timestampUs)
     const bool management = !dns && (snmp(from) || snmp(to));
     const auto bytes = packet.payload;
     const bool stun = bytes.size() >= 20 && !(bytes[0] & 0xc0) && be32(bytes, 4) == 0x2112a442;
+    if (!packet.truncated && bytes.size() >= 36 && (bytes[9] == 'Q' || bytes[1] == 'Q'))
+    {
+        auto observation = datagramObservation(packet, timestampUs, true, Protocol::GoogleQuic);
+        auto evidence = std::make_shared<ProtocolEvidence>();
+        if (googleQuicHello(bytes, observation, evidence->fields))
+        {
+            observation.closeReason = "Google QUIC client hello observed";
+            emitMessage(observation, std::move(evidence));
+            return true;
+        }
+    }
     if (packet.truncated || (!stun && !dns && !management && !radius(from) && !radius(to)))
         return false;
     auto evidence = std::make_shared<ProtocolEvidence>();
@@ -1049,6 +1084,7 @@ void Engine::expire(int64_t timestampUs, bool all)
 {
     const auto publish = protocolSink();
     ipsec_.expire(timestampUs, all, limits_.idleUs, publish);
+    expireTransports(timestampUs, all);
 
     // RDMA state shares the capture memory and flow budgets, including pending connection management.
     roce_.expire(timestampUs, all, limits_.idleUs, publish);

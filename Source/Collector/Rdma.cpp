@@ -7,44 +7,7 @@
 
 namespace Cipherazzi
 {
-namespace RdmaDetail
-{
 constexpr size_t RdmaInspectionLimit = 262144;
-
-// Reflected CRC-32 lookup: iWARP's MPA frames use the Castagnoli polynomial and RoCE's invariant CRC the IEEE one.
-constexpr std::array<uint32_t, 256> crcTable(uint32_t polynomial)
-{
-    std::array<uint32_t, 256> result{};
-    for (uint32_t index = 0; index < result.size(); ++index)
-    {
-        auto value = index;
-        for (int bit = 0; bit < 8; ++bit)
-            value = (value >> 1) ^ ((value & 1) ? polynomial : 0);
-        result[index] = value;
-    }
-    return result;
-}
-
-uint32_t crcUpdate(const std::array<uint32_t, 256>& table, uint32_t value, Bytes bytes)
-{
-    for (const auto byte : bytes)
-        value = table[(value ^ byte) & 255] ^ (value >> 8);
-    return value;
-}
-
-uint32_t rdmaCrc32c(Bytes bytes)
-{
-    static constexpr auto table = crcTable(0x82f63b78u);
-    return ~crcUpdate(table, 0xffffffffu, bytes);
-}
-
-uint32_t roceCrc(uint32_t value, Bytes bytes)
-{
-    static constexpr auto table = crcTable(0xedb88320u);
-    return crcUpdate(table, value, bytes);
-}
-}
-using namespace RdmaDetail;
 
 bool SmbDirectStream::feed(Bytes message, const Sink& sink)
 {
@@ -179,7 +142,7 @@ bool IwarpStream::feed(Bytes bytes, const SmbDirectStream::Sink& sink)
         }
         if (pending.size() < wireLength)
             break;
-        if (crc_ && rdmaCrc32c(pending.first(wireLength - 4)) != little32(pending, wireLength - 4))
+        if (crc_ && crc32c(pending.first(wireLength - 4)) != little32(pending, wireLength - 4))
             return false;
         std::vector<uint8_t> clean;
         clean.reserve(logicalLength);
@@ -389,8 +352,8 @@ bool RoceConnections::decode(Bytes bytes, bool ethernet, Packet& packet, bool& v
     if (!v1)
         invariant[header - 2] = invariant[header - 1] = 0xff;
     invariant[header + 4] = 0xff;
-    auto crc = roceCrc(0xdebb20e3u, Bytes(invariant).first(header + 12));
-    crc = ~roceCrc(crc, bth.subspan(12, bth.size() - 16));
+    auto crc = crc32Update(0xdebb20e3u, Bytes(invariant).first(header + 12));
+    crc = ~crc32Update(crc, bth.subspan(12, bth.size() - 16));
     if (crc != little32(bth, bth.size() - 4))
         return malformed();
     packet.opcode = bth[0];
@@ -432,7 +395,7 @@ bool RoceConnections::decode(Bytes bytes, bool ethernet, Packet& packet, bool& v
     if (!packet.path.partition || !packet.qp || transportHeader + padding + 4 > bth.size())
         return malformed();
     packet.payload = bth.subspan(transportHeader, bth.size() - transportHeader - padding - 4);
-    packet.fingerprint = packet.send ? ~roceCrc(0xffffffffu, bth.subspan(12, bth.size() - 16)) : packet.opcode;
+    packet.fingerprint = packet.send ? ~crc32Update(0xffffffffu, bth.subspan(12, bth.size() - 16)) : packet.opcode;
     if (packet.opcode == 0x0c)
     {
         packet.readLength = be32(bth, 24);

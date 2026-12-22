@@ -38,6 +38,8 @@ Check $python @((Join-Path $cipherRoot 'Test/Integration/MigrationFixture.py'), 
     '--certificate-source', $negotiation, '--count', '1000')
 Check $python @((Join-Path $cipherRoot 'Test/Integration/Applications.py'),
     (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'applications'))
+Check $python @((Join-Path $cipherRoot 'Test/Integration/TransportProtocols.py'),
+    (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'transports'))
 Check $python @((Join-Path $cipherRoot 'Test/Integration/ServerIdentity.py'),
     (Join-Path $native 'Cipherazzi.Collector.exe'), (Join-Path $output 'identity'))
 Check $python @((Join-Path $cipherRoot 'Test/Integration/HttpMonitoring.py'),

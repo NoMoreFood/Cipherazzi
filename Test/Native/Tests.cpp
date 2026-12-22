@@ -887,6 +887,10 @@ void quicSocketMultiplexing()
             observation.sourceOwner.pid = 4242;
             observation.sourceOwner.startedUs = 1699999000000000;
         });
+
+        // The matched endpoint selects SMB from multiple offers on just one of the shared socket's connections.
+        rows.at(1).offeredAlpn = "h3, smb";
+        rows.at(1).smbOffered = true;
         for (const auto& [id, row] : rows)
             storage.enqueue(row, true);
         std::ifstream endpointFixture(std::filesystem::path(CIPHERAZZI_FIXTURE_DIRECTORY) / "endpoint-pq.json");
@@ -897,7 +901,7 @@ void quicSocketMultiplexing()
         report["cipher_id"] = rows.at(1).cipher;
         report["group_id"] = -1;
         report["signature_scheme"] = -1;
-        report["selected_alpn"] = "h3";
+        report["selected_alpn"] = "smb";
         report["server_certificates_der"] = Json::array();
         report["client_certificates_der"] = Json::array();
         {
@@ -915,8 +919,10 @@ void quicSocketMultiplexing()
         storage.finish();
         const auto reader = openDb(database, SQLITE_OPEN_READONLY);
         require(scalar(reader.get(), "SELECT count(*) FROM connections WHERE flow_id=1 AND "
+            "json_extract(crypto_json,'$.smb_quic_selected_alpn')='smb' AND "
             "json_extract(crypto_json,'$.handshake_confirmation')='Endpoint confirmed completion'") == 1 &&
             scalar(reader.get(), "SELECT count(*) FROM connections WHERE flow_id=2 AND "
+            "json_extract(crypto_json,'$.smb_quic_selected_alpn') IS NULL AND "
             "json_extract(crypto_json,'$.handshake_confirmation')='Not confirmed by endpoint'") == 1 &&
             scalar(reader.get(), "SELECT count(*) FROM endpoint_events WHERE provider='QUIC unmatched ID adapter' "
             "AND json_extract(detail_json,'$.correlation') LIKE 'Unmatched%'") == 1,

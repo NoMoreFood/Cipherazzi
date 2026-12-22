@@ -304,6 +304,7 @@ public static class ObservationDetails
             {
                 "1" => "v1",
                 var value when value == QuicV2Version.ToString(CultureInfo.InvariantCulture) => "v2",
+                _ when Json("quic_draft") is { Length: > 0 } draft => $"Draft {draft}",
                 var value => value
             },
             ["QuicOriginalId"] = Json("quic_original_dcid"),
@@ -539,6 +540,15 @@ public static class ObservationDetails
         foreach (var field in crypto.EnumerateObject())
         {
             var category = field.Name == "smb_named_pipe_rpc_observed" ? "DCE/RPC Bind" :
+                field.Name.StartsWith("smb_quic_", StringComparison.Ordinal) ? "SMB over QUIC" :
+                field.Name.StartsWith("ssh1_", StringComparison.Ordinal) ? "SSH 1.x Negotiation" :
+                field.Name.StartsWith("gquic_", StringComparison.Ordinal) ? "Google QUIC Client Hello" :
+                field.Name.StartsWith("sctp_", StringComparison.Ordinal) ? "SCTP Association" :
+                field.Name.StartsWith("rdp_udp_", StringComparison.Ordinal) ? "RDP-UDP Negotiation" :
+                field.Name.StartsWith("pptp_", StringComparison.Ordinal) ? "PPTP Tunnel" :
+                field.Name.StartsWith("l2tp_", StringComparison.Ordinal) ? "L2TP Tunnel" :
+                field.Name.StartsWith("ppp_", StringComparison.Ordinal) ? "PPP Negotiation" :
+                field.Name.StartsWith("macsec_", StringComparison.Ordinal) ? "MACsec Security Tag" :
                 field.Name.StartsWith("smb_", StringComparison.Ordinal) ? "SMB Negotiation" :
                 field.Name.StartsWith("roce_", StringComparison.Ordinal) ? "RoCE Transport" :
                 field.Name.StartsWith("rdp_", StringComparison.Ordinal) ? "RDP Negotiation" :
@@ -690,6 +700,18 @@ public static class ObservationDetails
             // Resolved outcomes state how they were derived instead of sharing the description of fields as sent.
             properties.Add(new(category, Insights.Label(field.Name), value, field.Name switch
             {
+                "smb_quic_selected_alpn" =>
+                    "A matched endpoint reported a successful QUIC handshake with SMB selected.",
+                "smb_quic_evidence" =>
+                    "The client included smb in its ALPN list. Only an endpoint can confirm selection.",
+                _ when category == "MACsec Security Tag" =>
+                    "Visible Ethernet security tag fields. The integrity check value is unverified.",
+                _ when category is "PPP Negotiation" or "PPTP Tunnel" or "L2TP Tunnel" =>
+                    "Clear tunnel and PPP fields. Acknowledging an option does not establish authentication.",
+                _ when category is "SCTP Association" or "RDP-UDP Negotiation" =>
+                    "Visible transport and hello fields. A server selection does not establish session completion.",
+                _ when category is "Google QUIC Client Hello" or "SSH 1.x Negotiation" =>
+                    "Initial handshake fields. Server identity and session completion are unverified.",
                 _ when field.Name.StartsWith("http_", StringComparison.Ordinal) && category == "HTTP" =>
                     "Public metadata from cleartext HTTP. Distinct values " +
                     "are limited to 16 per field; request targets, cookies, bodies, and credentials are not stored. " +

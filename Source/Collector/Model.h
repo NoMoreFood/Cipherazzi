@@ -61,6 +61,7 @@ inline constexpr uint16_t EtherTypeVlan = 0x8100;
 inline constexpr uint16_t EtherTypeIpv6 = 0x86dd;
 inline constexpr uint16_t EtherTypeQinQ = 0x88a8;
 inline constexpr uint16_t EtherTypeEapol = 0x888e;
+inline constexpr uint16_t EtherTypeMacsec = 0x88e5;
 inline constexpr uint16_t EtherTypeRoceV1 = 0x8915;
 inline constexpr size_t Ipv4MinimumBytes = 20, Ipv6HeaderBytes = 40;
 inline constexpr uint16_t Ipv4OffsetMask = 0x1fff, Ipv4MoreFragments = 0x2000;
@@ -69,8 +70,11 @@ constexpr size_t ipv4HeaderBytes(uint8_t first) { return (first & 15) * 4ULL; }
 inline constexpr uint8_t IpProtocolTcp = 6;
 inline constexpr uint8_t IpProtocolUdp = 17;
 inline constexpr uint8_t IpProtocolFragment = 44;
+inline constexpr uint8_t IpProtocolGre = 47;
 inline constexpr uint8_t IpProtocolEsp = 50;
 inline constexpr uint8_t IpProtocolAh = 51;
+inline constexpr uint8_t IpProtocolL2tp = 115;
+inline constexpr uint8_t IpProtocolSctp = 132;
 inline constexpr int MaximumIpv6Extensions = 8;
 inline constexpr size_t Ipv6FragmentBytes = 8;
 inline constexpr uint16_t Ipv6OffsetMask = 0xfff8, Ipv6MoreFragments = 1;
@@ -109,6 +113,11 @@ inline constexpr size_t TlsMaximumHandshakeBytes = 131072;
 inline constexpr size_t TlsMaximumHandshakeBufferBytes = TlsMaximumHandshakeBytes + TlsHandshakeHeaderBytes;
 inline constexpr uint32_t QuicVersion1 = 1;
 inline constexpr uint32_t QuicVersion2 = 0x6b3343cf;
+constexpr bool isQuicDraft(uint32_t version) { return version >= 0xff00001b && version <= 0xff000022; }
+constexpr bool isQuicVersion(uint32_t version)
+{
+    return version == QuicVersion1 || version == QuicVersion2 || isQuicDraft(version);
+}
 inline constexpr size_t QuicMaxConnectionIdLength = 20;
 inline constexpr uint64_t Fnv1a64OffsetBasis = 14695981039346656037ULL;
 inline constexpr uint64_t Fnv1a64Prime = 1099511628211ULL;
@@ -201,7 +210,7 @@ struct Observation
     {
         Tls, Ssh, Unknown, WireGuard, Ike, OpenVpn, Smb, Rdp, Tds, Kerberos, Ldap, IkeV1, Http, Rpc, Smtp, Imap,
         Pop3, Ftp, PostgreSql, MySql, Ipsec, Dns, Radius, Redis, MongoDb, Mqtt, Amqp, Kafka,
-        Snmp, Eapol, Xmpp, Stun, Turn
+        Snmp, Eapol, Xmpp, Stun, Turn, Ssh1, GoogleQuic, Sctp, RdpUdp, Pptp, L2tp, Macsec
     };
     Protocol protocol{Protocol::Tls};
     bool udp{};
@@ -220,6 +229,8 @@ struct Observation
         std::string hostKeyType, hostKeySha256, exchangeSignature, hostCertificate;
         std::vector<uint8_t> pendingReply;
         int hostKeyBits{};
+        uint32_t serverKeyBits{}, cipherMask{}, authenticationMask{};
+        int legacyCipher{-1};
         bool observed{}, rolesKnown{}, pendingReplySpeculative{};
         size_t memory() const;
     };
@@ -269,6 +280,7 @@ struct Observation
     bool clientHello{};
     bool serverHello{};
     bool echOffered{};
+    bool smbOffered{};
     bool retrySeen{};
     struct Crypto
     {
@@ -295,6 +307,13 @@ struct Observation
     std::string closeReason;
     bool lifecycleOnly{};
     size_t memory() const;
+
+    // Only ordinary IP socket transports can be matched against Windows TCP and UDP owners.
+    bool hasSocket() const
+    {
+        return source.family && protocol != Protocol::Ipsec && protocol != Protocol::Sctp &&
+            !(protocol == Protocol::Pptp && !source.port) && !(protocol == Protocol::L2tp && !udp);
+    }
 
     // Whether the flow's own messages have identified its protocol.
     bool recognized() const
@@ -361,6 +380,8 @@ uint32_t be24(Bytes bytes, size_t offset);
 uint32_t be32(Bytes bytes, size_t offset);
 uint16_t little16(Bytes bytes, size_t offset);
 uint32_t little32(Bytes bytes, size_t offset);
+uint32_t crc32Update(uint32_t value, Bytes bytes);
+uint32_t crc32c(Bytes bytes);
 uint64_t little64(Bytes bytes, size_t offset);
 
 // Removes an Ethernet header and up to two VLAN tags, leaving the payload, and returns the EtherType; a frame

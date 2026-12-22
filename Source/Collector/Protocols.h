@@ -6,12 +6,15 @@ namespace Cipherazzi
 {
 struct SshMessage
 {
-    enum class Type : uint8_t { Banner, KexInit, NewKeys, KeyReply };
+    enum class Type : uint8_t { Banner, KexInit, NewKeys, KeyReply, PublicKey1, SessionKey1 };
     Type type{};
     std::string banner;
     std::array<std::string, 10> algorithms;
     Bytes reply;
     bool speculative{};
+    bool legacy{};
+    uint32_t serverBits{}, hostBits{}, cipherMask{}, authenticationMask{};
+    uint8_t cipher{};
 };
 
 class SshStream
@@ -22,11 +25,12 @@ public:
     size_t memory() const { return buffer_.capacity(); }
     bool finished() const { return finished_; }
     bool limited() const { return limited_; }
+    void selectLegacy() { legacy_ = true; }
 
 private:
     std::vector<uint8_t> buffer_;
     size_t scanned_{};
-    bool identified_{}, kexInit_{}, finished_{}, limited_{}, guessNext_{};
+    bool identified_{}, kexInit_{}, finished_{}, limited_{}, guessNext_{}, legacy_{};
 };
 
 class PayloadSample

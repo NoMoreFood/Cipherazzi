@@ -71,13 +71,108 @@ bool readAck(Bytes bytes, size_t& offset, uint64_t type)
 }
 using namespace QuicDetail;
 
+bool googleQuicHello(Bytes bytes, Observation& observation, Json& fields)
+{
+    // The original public header and Q046 long header carry different connection ID and packet number layouts.
+    if (bytes.size() < 36)
+        return false;
+    const bool longHeader = (bytes[0] & 0xc0) == 0xc0;
+    const auto version = be32(bytes, longHeader ? 1 : 9);
+    constexpr size_t numberBytes[]{1, 2, 4, 6};
+    size_t offset;
+    if (longHeader)
+    {
+        if (version != 0x51303436 || bytes[5] != 0x50)
+            return false;
+        offset = 14 + (bytes[0] & 3) + 1;
+    }
+    else
+    {
+        if ((bytes[0] & 0xcb) != 0x09 || version < 0x51303334 || version > 0x51303433 ||
+            bytes[12] < '0' || bytes[12] > '9')
+            return false;
+        offset = 13 + numberBytes[(bytes[0] >> 4) & 3];
+    }
+
+    // Skip the clear packet's authentication tag. Only the start of crypto stream 1 can carry this CHLO.
+    offset += 12;
+    while (offset < bytes.size() && bytes[offset] == 0)
+        ++offset;
+    if (offset + 2 > bytes.size())
+        return false;
+    const auto flags = bytes[offset++];
+    if ((flags & 0xdf) != 0x80 || bytes[offset++] != 1)
+        return false;
+    auto hello = bytes.subspan(offset);
+    if (flags & 0x20)
+    {
+        if (hello.size() < 2)
+            return false;
+        const size_t length = version < 0x51303339 ? little16(hello, 0) : be16(hello, 0);
+        if (length > hello.size() - 2)
+            return false;
+        hello = hello.subspan(2, length);
+    }
+    if (hello.size() < 8 || be32(hello, 0) != 0x43484c4f || little16(hello, 6))
+        return false;
+
+    // Tag indexes use little-endian end offsets even on versions with big-endian frame lengths.
+    const size_t count = little16(hello, 4);
+    if (!count || count > 128 || 8 + count * 8 > hello.size())
+        return false;
+    const auto values = hello.subspan(8 + count * 8);
+    size_t start = 0;
+    uint32_t previous = 0;
+    for (size_t entry = 8; entry < 8 + count * 8; entry += 8)
+    {
+        const auto tag = little32(hello, entry);
+        const size_t end = little32(hello, entry + 4);
+        if (tag <= previous || end < start || end > values.size())
+            return false;
+        previous = tag;
+        const auto value = values.subspan(start, end - start);
+        start = end;
+        const auto name = be32(hello, entry);
+        if (name == 0x534e4900) // SNI
+        {
+            if (value.empty() || value.size() > MaximumDnsNameLength ||
+                std::ranges::any_of(value, [](uint8_t c) { return c < 0x21 || c > 0x7e; }))
+                return false;
+            observation.sni.assign(reinterpret_cast<const char*>(value.data()), value.size());
+        }
+        else if (name == 0x41454144 || name == 0x4b455853) // AEAD or KEXS
+        {
+            if (value.empty() || value.size() > 128 || value.size() % 4)
+                return false;
+            std::string offers;
+            for (size_t i = 0; i < value.size(); i += 4)
+            {
+                if (i)
+                    offers += ", ";
+                const auto id = be32(value, i);
+                offers += id == 0x41455347 ? "AESG" : id == 0x43433230 ? "CC20" :
+                    id == 0x43323535 ? "C255" : id == 0x50323536 ? "P256" : hex32(id);
+            }
+            if (name == 0x41454144)
+                observation.offeredCiphers = offers;
+            fields[name == 0x41454144 ? "gquic_aead_offers" : "gquic_key_exchange_offers"] = offers;
+        }
+    }
+    if (start != values.size())
+        return false;
+    fields["gquic_version"] = std::string(reinterpret_cast<const char*>(bytes.data() + (longHeader ? 1 : 9)), 4);
+    fields["gquic_connection_id"] = hex(bytes.subspan(longHeader ? 6 : 1, 8));
+    fields["gquic_client_hello"] = true;
+    return true;
+}
+
 std::optional<QuicHeader> quicHeader(Bytes bytes)
 {
     if (bytes.size() < 7 || !(bytes[0] & 0x80))
         return {};
     QuicHeader header;
     header.version = be32(bytes, 1);
-    if (header.version != QuicVersion1 && header.version != QuicVersion2)
+    if (!isQuicVersion(header.version))
         return {};
     header.type = (bytes[0] >> 4) & 3;
     size_t offset = 6;
@@ -120,14 +215,24 @@ QuicConnection::QuicConnection(Bytes destinationId, uint32_t version) :
     derive(destinationId);
 }
 
+// Drafts 27–28 and 29–32 each share an Initial and Retry profile. Drafts 33–34 use the v1 profile.
+static size_t initialProfile(uint32_t version)
+{
+    if (isQuicDraft(version) && version < 0xff000021)
+        return version < 0xff00001d ? 2 : 3;
+    return version == QuicVersion2 ? 1 : 0;
+}
+
 void QuicConnection::derive(Bytes destinationId)
 {
-    static constexpr uint8_t salts[2][20]
+    static constexpr uint8_t salts[][20]
     {
         {0x38,0x76,0x2c,0xf7,0xf5,0x59,0x34,0xb3,0x4d,0x17,0x9a,0xe6,0xa4,0xc8,0x0c,0xad,0xcc,0xbb,0x7f,0x0a},
-        {0x0d,0xed,0xe3,0xde,0xf7,0x00,0xa6,0xdb,0x81,0x93,0x81,0xbe,0x6e,0x26,0x9d,0xcb,0xf9,0xbd,0x2e,0xd9}
+        {0x0d,0xed,0xe3,0xde,0xf7,0x00,0xa6,0xdb,0x81,0x93,0x81,0xbe,0x6e,0x26,0x9d,0xcb,0xf9,0xbd,0x2e,0xd9},
+        {0xc3,0xee,0xf7,0x12,0xc7,0x2e,0xbb,0x5a,0x11,0xa7,0xd2,0x43,0x2b,0xb4,0x63,0x65,0xbe,0xf9,0xf5,0x02},
+        {0xaf,0xbf,0xec,0x28,0x99,0x93,0xd2,0x4c,0x9e,0x97,0x86,0xf1,0x9c,0x61,0x11,0xe0,0x43,0x90,0xa8,0x99}
     };
-    const auto secret = TlsDetail::hmac(false, salts[version_ != QuicVersion1], destinationId);
+    const auto secret = TlsDetail::hmac(false, salts[initialProfile(version_)], destinationId);
     for (size_t side = 0; side < 2; ++side)
     {
         auto& direction = directions_[side];
@@ -149,17 +254,21 @@ bool QuicConnection::retry(const QuicHeader& header)
         return false;
 
     // Retry integrity binds the token and connection IDs to the original client destination ID.
-    static constexpr uint8_t keys[2][16]
+    static constexpr uint8_t keys[][16]
     {
         {0xbe,0x0c,0x69,0x0b,0x9f,0x66,0x57,0x5a,0x1d,0x76,0x6b,0x54,0xe3,0x68,0xc8,0x4e},
-        {0x8f,0xb4,0xb0,0x1b,0x56,0xac,0x48,0xe2,0x60,0xfb,0xcb,0xce,0xad,0x7c,0xcc,0x92}
+        {0x8f,0xb4,0xb0,0x1b,0x56,0xac,0x48,0xe2,0x60,0xfb,0xcb,0xce,0xad,0x7c,0xcc,0x92},
+        {0x4d,0x32,0xec,0xdb,0x2a,0x21,0x33,0xc8,0x41,0xe4,0x04,0x3d,0xf2,0x7d,0x44,0x30},
+        {0xcc,0xce,0x18,0x7e,0xd0,0x9a,0x09,0xd0,0x57,0x28,0x15,0x5a,0x6c,0xb9,0x6b,0xe1}
     };
-    static constexpr uint8_t nonces[2][12]
+    static constexpr uint8_t nonces[][12]
     {
         {0x46,0x15,0x99,0xd3,0x5d,0x63,0x2b,0xf2,0x23,0x98,0x25,0xbb},
-        {0xd8,0x69,0x69,0xbc,0x2d,0x7c,0x6d,0x99,0x90,0xef,0xb0,0x4a}
+        {0xd8,0x69,0x69,0xbc,0x2d,0x7c,0x6d,0x99,0x90,0xef,0xb0,0x4a},
+        {0x4d,0x16,0x11,0xd0,0x55,0x13,0xa5,0x52,0xc5,0x87,0xd5,0x75},
+        {0xe5,0x49,0x30,0xf9,0x7f,0x21,0x36,0xf0,0x53,0x0a,0x8c,0x1c}
     };
-    const size_t index = version_ != QuicVersion1;
+    const size_t index = initialProfile(version_);
     auto key = TlsDetail::makeKey(BCRYPT_AES_GCM_ALG_HANDLE, keys[index], "QUIC Retry cipher initialization failed");
     std::vector<uint8_t> aad{static_cast<uint8_t>(originalId_.size())};
     aad.insert(aad.end(), originalId_.begin(), originalId_.end());

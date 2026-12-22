@@ -599,6 +599,10 @@ CryptoSummary CryptoCatalog::summarize(const Observation& observation, const Cer
     if (observation.quic)
     {
         data.value("quic_version", observation.quicVersion);
+        if (isQuicDraft(observation.quicVersion))
+            data.value("quic_draft", observation.quicVersion & 255);
+        if (observation.smbOffered)
+            data.text("smb_quic_evidence", "SMB over QUIC offered by client ALPN");
         data.text("quic_original_dcid", observation.quicOriginalId);
         data.text("quic_client_scid", observation.quicClientId);
         data.text("quic_server_scid", observation.quicServerId);

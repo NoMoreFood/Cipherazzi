@@ -574,10 +574,12 @@ Telemetry::Telemetry(Storage& storage, Counters& counters, bool schannel, std::f
     // Subscribe without changing machine-wide event logging settings.
     if (schannel)
     {
-        for (const auto* channel : {L"System", L"Microsoft-Windows-CAPI2/Operational"})
+        for (const auto* channel : {L"System", L"Microsoft-Windows-CAPI2/Operational",
+            L"Microsoft-Windows-SMBClient/Connectivity"})
         {
+            const bool smb = std::wstring_view(channel) == L"Microsoft-Windows-SMBClient/Connectivity";
             const auto query = std::wstring_view(channel) == L"System" ?
-                L"*[System[Provider[@Name='Schannel']]]" : L"*";
+                L"*[System[Provider[@Name='Schannel']]]" : smb ? L"*[System[EventID=30832]]" : L"*";
             auto subscription = EvtSubscribe(nullptr, nullptr, channel, query, nullptr, this,
                 eventCallback, EvtSubscribeToFutureEvents);
             if (subscription)
@@ -588,7 +590,8 @@ Telemetry::Telemetry(Storage& storage, Counters& counters, bool schannel, std::f
             else
             {
                 const auto error = GetLastError();
-                ++counters_.telemetryLost;
+                if (!smb || error != ERROR_EVT_CHANNEL_NOT_FOUND)
+                    ++counters_.telemetryLost;
                 report("Windows events", "Subscription unavailable: " + utf8(channel) +
                     " (error " + std::to_string(error) + ")");
             }
@@ -734,6 +737,31 @@ void Telemetry::event(EVT_HANDLE event)
         "Provider diagnostic; inspect event details";
     row.id = row.provider + "-" + std::to_string(values[EvtSystemEventRecordId].UInt64Val) + "-" +
         std::to_string(row.timestampUs);
+    if (row.provider == "Microsoft-Windows-SMBClient" && id == 30832)
+    {
+        // Keep the server name without logging share paths, certificate identifiers or the raw event XML.
+        const wchar_t* server = L"Event/EventData/Data[@Name='ServerName']";
+        EventHandle fields(EvtCreateRenderContext(1, &server, EvtRenderContextValues), EvtClose);
+        alignas(EVT_VARIANT) BYTE data[sizeof(EVT_VARIANT) + (MaximumDnsNameLength + 3) * sizeof(wchar_t)]{};
+        if (fields && EvtRender(fields.get(), event, EvtRenderEventValues, sizeof(data), data, &bytes, &count) &&
+            count == 1)
+        {
+            const auto& value = *reinterpret_cast<const EVT_VARIANT*>(data);
+            if (value.Type == EvtVarTypeString && value.StringVal)
+            {
+                std::wstring_view name(value.StringVal);
+                if (name.starts_with(L"\\\\"))
+                    name.remove_prefix(2);
+                if (name.size() <= MaximumDnsNameLength && name.find_first_of(L"\\/\r\n") == name.npos)
+                    row.peer = utf8(name);
+            }
+        }
+        row.protocol = "SMB over QUIC";
+        row.result = "Windows SMB client reported a QUIC connection";
+        row.detail = Json{{"transport", "QUIC"}, {"correlation", "Standalone Windows client event"}}.dump();
+        storage_.enqueue(std::move(row));
+        return;
+    }
     EvtRender(nullptr, event, EvtRenderEventXml, 0, nullptr, &bytes, &count);
     if (bytes > MaximumEventRenderBytes)
         throw std::runtime_error("Event XML exceeds the metadata limit");

@@ -44,7 +44,7 @@ void printHelp()
         "  --config <file>    Load JSON command options; relative paths resolve beside the file\n"
         "  --endpoint-only    Collect endpoint evidence without packet capture\n"
         "  --source <id>       Capture a specific Packet Monitor component; repeatable\n"
-        "  --loopback-only     Capture same-host TCP/UDP using the packaged signed driver\n"
+        "  --loopback-only     Capture same-host IP traffic using the packaged signed driver\n"
         "  --no-loopback       Capture network sources without same-host traffic\n"
         "  --max-flows <n>     Maximum tracked connections (default 32768)\n"
         "  --buffer-mb <n>     Reassembly memory budget (default 128 MiB)\n"
@@ -63,7 +63,7 @@ void printHelp()
         "  --httpspy-credentials Keep cookies, Authorization, and token header values (masked by default)\n"
         "  --httpspy-retention-days <n> Keep decoded messages 7 days by default; 0 disables age cleanup\n"
         "  --httpspy-retention-mb <n> Target decoded message store size (default 1024 MiB); 0 disables\n\n"
-        "  --schannel         Subscribe to emitted Schannel and CAPI2 Windows events\n"
+        "  --schannel         Subscribe to Schannel, CAPI2 and SMB over QUIC client events\n"
         "  --jfr-directory <dir> Watch atomic Java Flight Recorder JSON exports\n"
         "  --endpoint-directory <dir> Watch atomic TLS/raw socket JSON reports\n"
         "  --import-jfr <file> Import a JFR JSON export without packet capture\n\n"
@@ -74,10 +74,11 @@ void printHelp()
         "Uninstall preserves journals and logs. A running installer image is retired until reboot.\n"
         "Restart the service to apply changes to --config. Uninstall before replacing its binary or CLI options.\n\n"
         "Live capture requires an elevated console. When Packet Monitor streaming is unavailable, the signed\n"
-        "WinDivert driver captures network TCP/UDP on all interfaces, including in network-only mode.\n"
+        "WinDivert captures TCP, UDP, GRE, L2TP and SCTP on all interfaces, including in network-only mode.\n"
         "Use --list-sources for available capture layers.\n"
         "Observes SSL 3.0 and TLS 1.0-1.3 over TCP, including STARTTLS on any port.\n"
-        "Observes QUIC v1/v2 Initial hello messages over UDP, including Retry.\n"
+        "Observes QUIC v1/v2 and draft 27-34 Initial hellos, Retry, SMB ALPN offers and Google QUIC CHLO.\n"
+        "Observes SSH 1.x keys and cipher negotiation, SCTP, RDP-UDP, PPTP, L2TP and MACsec metadata.\n"
         "Observes initial SSH 2.0 identification, algorithm negotiation, and NEWKEYS messages.\n"
         "Records supported visible SSH host-key metadata without establishing host trust.\n"
         "Observes UDP WireGuard handshakes, IKEv1 exchanges, IKEv2 SA_INIT, and clear OpenVPN control TLS.\n"
@@ -95,7 +96,7 @@ void printHelp()
         "Tracks QUIC paths by visible IDs; encrypted ID rotation and path validation are unknown.\n"
         "Observes SSL 2.0 hellos, cipher choices, and errors at connection start or after STARTTLS.\n"
         "ECH inner SNI and TLS 1.3 selected ALPN are encrypted and cannot be read.\n"
-        "Live capture includes network sources and same-host TCP/UDP by default.\n"
+        "Live capture includes network sources and same-host IP traffic by default.\n"
         "The signed loopback driver starts on demand with administrator privileges.\n"
         "Process attribution is best effort; missing packets leave incomplete evidence.\n"
         "Endpoint adapter directories must be writable only by trusted reporters.\n"
@@ -155,13 +156,13 @@ void collect(const Options& options)
     const bool fallback = mode != CaptureMode::Loopback && options.replay.empty() && !options.endpointOnly &&
         !Capture::packetMonitorAvailable();
     if (fallback && options.sources.empty())
-        std::cout << "Packet Monitor streaming is unavailable. Using WinDivert for network TCP/UDP on all "
+        std::cout << "Packet Monitor streaming is unavailable. Using WinDivert for network IP traffic on all "
             "interfaces." << std::endl;
-    const auto captureSource = mode == CaptureMode::Loopback ? "Loopback / WinDivert / TCP+UDP" :
-        fallback ? (mode == CaptureMode::Network ? "WinDivert network / TCP+UDP" :
-            "WinDivert network + loopback / TCP+UDP") :
-        mode == CaptureMode::Network ? "Packet Monitor / TCP+UDP+IPsec" :
-        "Packet Monitor + WinDivert loopback / TCP+UDP+IPsec";
+    const auto captureSource = mode == CaptureMode::Loopback ? "Loopback / WinDivert / TCP+UDP+GRE+L2TP+SCTP" :
+        fallback ? (mode == CaptureMode::Network ? "WinDivert network / TCP+UDP+GRE+L2TP+SCTP" :
+            "WinDivert network + loopback / TCP+UDP+GRE+L2TP+SCTP") :
+        mode == CaptureMode::Network ? "Packet Monitor / TCP+UDP+IPsec+GRE+L2TP+SCTP+MACsec" :
+        "Packet Monitor + WinDivert loopback / TCP+UDP+IPsec+GRE+L2TP+SCTP+MACsec";
     IpsecAssociations associations;
 
     // A supplied key log selects passive decryption; otherwise live HTTP Spy intercepts TLS.
