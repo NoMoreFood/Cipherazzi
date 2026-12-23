@@ -306,7 +306,7 @@ public static class CertificateInventory
                     limited |= element.GetArrayLength() > MaximumMetadataArrayItems;
                 }
                 else
-                    value = element.ToString();
+                    value = AlgorithmCatalog.DescribeField(name, element.ToString());
             }
             catch (InvalidOperationException) { unreadable = true; continue; }
             var label = ClipMetadata(name, MaximumMetadataLabelLength);

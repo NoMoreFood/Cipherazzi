@@ -4,18 +4,41 @@ namespace Cipherazzi.Viewer;
 
 internal sealed class PoliciesView : JournalView
 {
-    // Keep identity and scope bound to the policy while editing another set of TLS requirements.
-    private sealed class AlternativeEditor(CryptoPolicy policy, TlsRequirements set) : CustomTypeDescriptor
+    // Bind shared scope to the policy and TLS requirements to the selected set.
+    internal sealed class PolicyEditor(CryptoPolicy policy, TlsRequirements set, PropertyGrid grid) :
+        CustomTypeDescriptor
     {
+        public CryptoPolicy Policy => policy;
+        public TlsRequirements Set => set;
+        public PropertyGrid Grid => grid;
         public override object GetPropertyOwner(PropertyDescriptor? descriptor) =>
             descriptor?.ComponentType == typeof(TlsRequirements) ? set : policy;
         public override PropertyDescriptor? GetDefaultProperty() => GetProperties()[nameof(TlsRequirements.MinimumTls)];
         public override PropertyDescriptorCollection GetProperties() => GetProperties(null);
-        public override PropertyDescriptorCollection GetProperties(Attribute[]? attributes) => new([
-            .. TypeDescriptor.GetProperties(policy, attributes).Cast<PropertyDescriptor>()
-                .Where(property => property.Category is "Identity" or "Scope"),
-            .. TypeDescriptor.GetProperties(set, attributes).Cast<PropertyDescriptor>()
-        ], readOnly: true);
+        public override PropertyDescriptorCollection GetProperties(Attribute[]? attributes)
+        {
+            // Keep protocol settings out of unrelated policies.
+            var fields = TypeDescriptor.GetProperties(typeof(CryptoPolicy), attributes).Cast<PropertyDescriptor>()
+                .Where(property => property.Category is "Identity" or "Scope" || policy.Protocol switch
+                {
+                    PolicyProtocol.Tls => false,
+                    PolicyProtocol.Identity => property.Category == "Server Identity",
+                    PolicyProtocol.Application => property.Category == "Application",
+                    PolicyProtocol.Ssh => property.Category == "SSH",
+                    PolicyProtocol.Smb => property.Category == "SMB",
+                    PolicyProtocol.Ldap => property.Category == "LDAP",
+                    PolicyProtocol.OpenVpn => property.Category is "VPN" or "OpenVPN Control",
+                    _ => property.Category == "VPN"
+                });
+            if (policy.Protocol == PolicyProtocol.Tls)
+                fields = fields.Concat(TypeDescriptor.GetProperties(typeof(TlsRequirements), attributes)
+                    .Cast<PropertyDescriptor>());
+            return new(fields.Select(property =>
+                policy.TlsAlternatives.Count > 0 && property.Name == nameof(CryptoPolicy.Protocol) ?
+                    TypeDescriptor.CreateProperty(typeof(CryptoPolicy), property, ReadOnlyAttribute.Yes,
+                        new DescriptionAttribute("Remove extra TLS sets to change the protocol.")) :
+                    AlgorithmEditor.Decorate(property)).ToArray(), readOnly: true);
+        }
     }
 
     private readonly ListBox list = new()
@@ -102,7 +125,7 @@ internal sealed class PoliciesView : JournalView
         void FitEditor()
         {
             var available = split.ClientSize.Width - split.Panel2MinSize - split.SplitterWidth;
-            var label = TextRenderer.MeasureText("Server Signature IDs", editor.Font).Width + LogicalToDeviceUnits(26);
+            var label = TextRenderer.MeasureText("PQ Server Signature", editor.Font).Width + LogicalToDeviceUnits(26);
             if (available > 0)
                 split.Panel1MinSize = Math.Min(available, 2 * label + SystemInformation.VerticalScrollBarWidth);
             var rows = Math.Clamp(split.Height / (4 * list.ItemHeight), 1, 4);
@@ -162,8 +185,8 @@ internal sealed class PoliciesView : JournalView
         sets.SelectedIndexChanged += (_, _) =>
         {
             if (list.SelectedItem is CryptoPolicy policy && sets.SelectedIndex >= 0)
-                editor.SelectedObject = sets.SelectedIndex == 0 ? policy :
-                    new AlternativeEditor(policy, policy.TlsAlternatives[sets.SelectedIndex - 1]);
+                editor.SelectedObject = new PolicyEditor(policy,
+                    policy.TlsSets().ElementAt(sets.SelectedIndex), editor);
         };
 
         // Refresh only the labels affected by an edit so the selected set stays in view.
@@ -276,7 +299,8 @@ internal sealed class PoliciesView : JournalView
         {
             setTools.Visible = false;
             note.Text = "Matching protocol policies apply. Missing evidence is separate from observed violations.";
-            editor.SelectedObject = list.SelectedItem;
+            editor.SelectedObject = list.SelectedItem is CryptoPolicy other ?
+                new PolicyEditor(other, other, editor) : null;
             return;
         }
 

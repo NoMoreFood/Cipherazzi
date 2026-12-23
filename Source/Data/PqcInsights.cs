@@ -179,9 +179,11 @@ public sealed record FlowEvidence
                 var signature = Text(crypto, name);
                 if (signature.Length == 0)
                     continue;
-                classes.Add(SignatureClass(signature));
-                if (SignatureId(signature) is >= 0 and var id)
+                var id = AlgorithmCatalog.Signatures.Id(signature);
+                if (id is >= 0 and <= ushort.MaxValue)
                     ids.Add(id);
+                classes.Add(id is >= 0x0904 and <= 0x0906 or >= 0x0911 and <= 0x091c ? "Post-quantum" :
+                    AlgorithmCatalog.Signatures.Find(signature) != null ? "Classical" : "Unknown");
             }
             if (serverClasses.Count == 0 && authentication is "RSA" or "ECDSA" or "DSS" or "DSA")
                 serverClasses.Add("Classical");
@@ -255,38 +257,6 @@ public sealed record FlowEvidence
             return "Unknown";
         return classes.Length > 1 ? "Mixed classical/PQ" : classes[0];
     }
-
-    private static readonly Dictionary<string, int> SignatureIds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["rsa_pkcs1_sha1"] = 0x0201,
-        ["dsa_sha1"] = 0x0202,
-        ["ecdsa_sha1"] = 0x0203,
-        ["rsa_pkcs1_sha256"] = 0x0401,
-        ["dsa_sha256"] = 0x0402,
-        ["ecdsa_secp256r1_sha256"] = 0x0403,
-        ["rsa_pkcs1_sha384"] = 0x0501,
-        ["ecdsa_secp384r1_sha384"] = 0x0503,
-        ["rsa_pkcs1_sha512"] = 0x0601,
-        ["ecdsa_secp521r1_sha512"] = 0x0603,
-        ["rsa_pss_rsae_sha256"] = 0x0804,
-        ["rsa_pss_rsae_sha384"] = 0x0805,
-        ["rsa_pss_rsae_sha512"] = 0x0806,
-        ["ed25519"] = 0x0807,
-        ["ed448"] = 0x0808,
-        ["rsa_pss_pss_sha256"] = 0x0809,
-        ["rsa_pss_pss_sha384"] = 0x080a,
-        ["rsa_pss_pss_sha512"] = 0x080b,
-        ["mldsa44"] = 0x0904,
-        ["mldsa65"] = 0x0905,
-        ["mldsa87"] = 0x0906
-    };
-    private const int MinimumMlDsaSignatureId = 0x0904;
-    private const int MaximumMlDsaSignatureId = 0x0906;
-    private static int SignatureId(string name) => SignatureIds.GetValueOrDefault(name, -1);
-    private static string SignatureClass(string name) =>
-        SignatureId(name) is >= MinimumMlDsaSignatureId and <= MaximumMlDsaSignatureId ||
-        name.StartsWith("slhdsa_", StringComparison.OrdinalIgnoreCase) ? "Post-quantum" :
-        SignatureId(name) >= 0 ? "Classical" : "Unknown";
 }
 
 public sealed class ReadinessRow

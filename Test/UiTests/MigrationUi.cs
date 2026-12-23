@@ -232,7 +232,7 @@ internal static class MigrationUi
                 {
                     var editor = controls.OfType<PropertyGrid>().Single(control =>
                         control.AccessibleName == "Cryptographic Policy Editor");
-                    var candidate = (CryptoPolicy)editor.SelectedObject!;
+                    var candidate = ((PoliciesView.PolicyEditor)editor.SelectedObject!).Policy;
                     candidate.Name = "Scoped UI policy";
                     candidate.ServerName = "case-1.migration.test";
                     candidate.RequirePostQuantumServerAuthentication = true;

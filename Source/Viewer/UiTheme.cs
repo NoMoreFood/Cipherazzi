@@ -58,6 +58,18 @@ internal sealed class OptionCheckBox : CheckBox
     }
 }
 
+internal sealed class OptionList : CheckedListBox
+{
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        // The selected drawing flag overrides both supplied colors with the system highlight palette.
+        if (UiTheme.Dark && (e.State & DrawItemState.Selected) != 0)
+            e = new DrawItemEventArgs(e.Graphics, e.Font, e.Bounds, e.Index,
+                e.State & ~DrawItemState.Selected, UiTheme.Foreground, UiTheme.Selection);
+        base.OnDrawItem(e);
+    }
+}
+
 internal sealed class InputTextBox : TextBox
 {
     public InputTextBox()

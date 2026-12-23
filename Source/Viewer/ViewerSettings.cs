@@ -307,18 +307,6 @@ internal sealed class SettingsDialog : Form
         public override string ToString() => Caption;
     }
 
-    private sealed class ColumnList : CheckedListBox
-    {
-        protected override void OnDrawItem(DrawItemEventArgs e)
-        {
-            // The selected drawing flag overrides both supplied colors with the system highlight palette.
-            if (UiTheme.Dark && (e.State & DrawItemState.Selected) != 0)
-                e = new DrawItemEventArgs(e.Graphics, e.Font, e.Bounds, e.Index,
-                    e.State & ~DrawItemState.Selected, UiTheme.Foreground, UiTheme.Selection);
-            base.OnDrawItem(e);
-        }
-    }
-
     public SettingsDialog(ViewerSettings settings, DataGridView grid, ColumnViews? editor = null,
         string? editName = null)
     {
@@ -415,7 +403,7 @@ internal sealed class SettingsDialog : Form
         {
             AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 6)
         };
-        var list = new ColumnList
+        var list = new OptionList
         {
             Dock = DockStyle.Fill,
             CheckOnClick = true,

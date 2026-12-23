@@ -41,25 +41,6 @@ void appendRegistryName(std::string& output, const std::pair<uint32_t, std::stri
 }
 using namespace CryptoDetail;
 
-// SSL 2.0 cipher kinds are three bytes; each names its cipher, key length, and hash, and all use RSA key transport.
-struct LegacyCipher
-{
-    uint32_t id;
-    const char* name;
-    const char* encryption;
-    int keyBits;
-};
-constexpr LegacyCipher LegacyCiphers[]
-{
-    {0x010080, "SSL_CK_RC4_128_WITH_MD5", "RC4_128", 128},
-    {0x020080, "SSL_CK_RC4_128_EXPORT40_WITH_MD5", "RC4_40", 40},
-    {0x030080, "SSL_CK_RC2_128_CBC_WITH_MD5", "RC2_CBC_128", 128},
-    {0x040080, "SSL_CK_RC2_128_CBC_EXPORT40_WITH_MD5", "RC2_CBC_40", 40},
-    {0x050080, "SSL_CK_IDEA_128_CBC_WITH_MD5", "IDEA_CBC", 128},
-    {0x060040, "SSL_CK_DES_64_CBC_WITH_MD5", "DES_CBC", 56},
-    {0x0700c0, "SSL_CK_DES_192_EDE3_CBC_WITH_MD5", "3DES_EDE", 168}
-};
-
 std::string cipherName(uint32_t id)
 {
     if (id <= 0xffff)

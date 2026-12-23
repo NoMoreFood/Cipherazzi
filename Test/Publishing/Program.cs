@@ -364,9 +364,10 @@ try
         new CryptoPolicy { Name = "Completion", RequirePostQuantumKeyExchange = false },
         new CryptoPolicy
         {
-            Name = "Approved TLS", ExactTls = true, AllowedTlsCiphers = "0xc02f",
+            Name = "Approved TLS", ExactTls = true, AllowedTlsCiphers = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
             RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false,
-            TlsAlternatives = { new() { MinimumTls = 772, ExactTls = true, AllowedTlsCiphers = "0x1301,0x1302" } }
+            TlsAlternatives = { new() { MinimumTls = 772, ExactTls = true,
+                AllowedTlsCiphers = "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384" } }
         },
         new CryptoPolicy { Name = "Strong TLS", MinimumTls = 772,
             RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false }

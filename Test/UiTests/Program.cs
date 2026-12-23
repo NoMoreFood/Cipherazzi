@@ -234,9 +234,9 @@ internal static class Program
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "Not Present",
                     "A captured empty list was treated as missing evidence.");
                 Require(identityProperties[("Negotiation 01 · ClientHello", "Key Shares")]
-                    .GetValue(details.Grid.SelectedObject)?.ToString() == "0x001D (32 bytes)" &&
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == "x25519 (0x001D) (32 bytes)" &&
                     identityProperties[("Negotiation 03 · ClientHello", "Key Shares")]
-                    .GetValue(details.Grid.SelectedObject)?.ToString() == "0x11EC (1216 bytes)",
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == "X25519MLKEM768 (0x11EC) (1216 bytes)",
                     "The inspector did not preserve distinct key shares across the retry.");
                 var firstVisible = grid.Rows[5].Cells["Sni"].Value!.ToString();
                 var watch = Stopwatch.StartNew();

@@ -423,8 +423,10 @@ static constexpr std::pair<uint32_t, std::string_view> GroupNames[]
 static constexpr std::pair<uint32_t, std::string_view> SignatureNames[]
 {
     {0x0201, "rsa_pkcs1_sha1"},
+    {0x0202, "dsa_sha1"},
     {0x0203, "ecdsa_sha1"},
     {0x0401, "rsa_pkcs1_sha256"},
+    {0x0402, "dsa_sha256"},
     {0x0403, "ecdsa_secp256r1_sha256"},
     {0x0420, "rsa_pkcs1_sha256_legacy"},
     {0x0501, "rsa_pkcs1_sha384"},
@@ -471,4 +473,23 @@ static constexpr std::pair<uint32_t, std::string_view> SignatureNames[]
     {0x091a, "slhdsa_shake_192f"},
     {0x091b, "slhdsa_shake_256s"},
     {0x091c, "slhdsa_shake_256f"},
+};
+
+// SSL 2.0 cipher kinds are three bytes; each names its cipher, key length, and hash, and all use RSA key transport.
+struct LegacyCipher
+{
+    uint32_t id;
+    const char* name;
+    const char* encryption;
+    int keyBits;
+};
+constexpr LegacyCipher LegacyCiphers[]
+{
+    {0x010080, "SSL_CK_RC4_128_WITH_MD5", "RC4_128", 128},
+    {0x020080, "SSL_CK_RC4_128_EXPORT40_WITH_MD5", "RC4_40", 40},
+    {0x030080, "SSL_CK_RC2_128_CBC_WITH_MD5", "RC2_CBC_128", 128},
+    {0x040080, "SSL_CK_RC2_128_CBC_EXPORT40_WITH_MD5", "RC2_CBC_40", 40},
+    {0x050080, "SSL_CK_IDEA_128_CBC_WITH_MD5", "IDEA_CBC", 128},
+    {0x060040, "SSL_CK_DES_64_CBC_WITH_MD5", "DES_CBC", 56},
+    {0x0700c0, "SSL_CK_DES_192_EDE3_CBC_WITH_MD5", "3DES_EDE", 168}
 };

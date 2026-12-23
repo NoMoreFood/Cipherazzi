@@ -306,7 +306,8 @@ public static class Insights
                         catch (System.Xml.XmlException) { }
                     }
                     else
-                        properties.Add(new("Provider Metadata", Label(item.Name), item.Value.ToString()));
+                        properties.Add(new("Provider Metadata", Label(item.Name),
+                            AlgorithmCatalog.DescribeField(item.Name, item.Value.ToString())));
                 }
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException)

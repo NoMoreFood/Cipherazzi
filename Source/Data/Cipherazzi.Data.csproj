@@ -4,6 +4,7 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../Collector/TlsRegistry.inc" LogicalName="Cipherazzi.Data.TlsRegistry" />
     <InternalsVisibleTo Include="DatabaseLab" />
     <InternalsVisibleTo Include="PerformanceAudit" />
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="$(SqliteCoreVersion)" />

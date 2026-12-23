@@ -196,9 +196,11 @@ internal static class ProtocolUi
                                 Value("SSL 2.0 Handshake", "SSL 2.0 Server Ciphers") ==
                                     "SSL_CK_RC4_128_WITH_MD5, SSL_CK_RC4_128_EXPORT40_WITH_MD5" &&
                                 Value("Client Offers", "Protocol Versions") == "SSL 2.0" &&
-                                Value("Client Offers", "Cipher Suites") == "0x0700C0, 0x010080, 0x020080" &&
+                                Value("Client Offers", "Cipher Suites") ==
+                                    "SSL_CK_DES_192_EDE3_CBC_WITH_MD5 (0x0700C0), " +
+                                    "SSL_CK_RC4_128_WITH_MD5 (0x010080), SSL_CK_RC4_128_EXPORT40_WITH_MD5 (0x020080)" &&
                                 Value("Negotiation 01 · ClientHello", "Cipher Suite IDs") ==
-                                    "0x0700C0, 0x010080, 0x020080" &&
+                                    Value("Client Offers", "Cipher Suites") &&
                                 Value("Certificates", "Server Certificate SHA-256").Length == 64 &&
                                 Rows("Cipher Suite", "SSL_CK_RC4_128_WITH_MD5") == 1 &&
                                 answered.Tls == "TLS 1.0" && answered.Cipher == "TLS_RSA_WITH_RC4_128_MD5" &&

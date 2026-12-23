@@ -667,6 +667,12 @@ public static class ObservationDetails
             }
             var value = category == "HTTP" && field.Value.ValueKind == JsonValueKind.Array ?
                 Value(crypto, field.Name) : field.Value.ToString();
+            if (field.Name is "smb_selected_cipher" or "smb_offered_ciphers" or "smb_selected_signing_algorithm" or
+                "smb_offered_signing_algorithms" or "smb_selected_dialect" or "smb_offered_dialects")
+                value = field.Value.ValueKind == JsonValueKind.Array ?
+                    string.Join(", ", field.Value.EnumerateArray()
+                        .Select(item => AlgorithmCatalog.DescribeField(field.Name, item.ToString()))) :
+                    AlgorithmCatalog.DescribeField(field.Name, value);
             string RdpSecurity(uint selected) => selected switch
             {
                 0 => "Standard RDP security",
@@ -787,15 +793,19 @@ public static class ObservationDetails
         if (stages.ValueKind == JsonValueKind.Array)
         {
             string Id(JsonElement element, string name) => element.TryGetProperty(name, out var value) &&
-                value.ValueKind == JsonValueKind.Number && value.TryGetUInt16(out var number) ? $"0x{number:X4}" : "";
+                value.ValueKind == JsonValueKind.Number && value.TryGetUInt16(out var number) ?
+                    AlgorithmCatalog.DescribeField(name, $"0x{number:X4}") : "";
             string Ids(JsonElement element, string name)
             {
                 if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array)
                     return "";
                 if (value.GetArrayLength() == 0)
                     return EvidenceLabels.NotPresent;
-                return string.Join(", ", value.EnumerateArray()
-                    .Select(item => item.GetUInt32() is var id && id > 0xffff ? $"0x{id:X6}" : $"0x{id:X4}"));
+                return string.Join(", ", value.EnumerateArray().Select(item =>
+                {
+                    var id = item.GetUInt32();
+                    return AlgorithmCatalog.DescribeField(name, id > 0xffff ? $"0x{id:X6}" : $"0x{id:X4}");
+                }));
             }
             foreach (var stage in stages.EnumerateArray())
             {
@@ -862,14 +872,14 @@ public static class ObservationDetails
                 ("Process ID", "pid"), ("Process Started", "process_started_us"), ("Local Role", "local_role"),
                 ("Event ID", "event_id"), ("Reported At", "timestamp_us"),
                 ("Peer Handshake Signature", "handshake_signature"),
-                    ("Peer Signature Scheme ID", "handshake_signature_id"),
+                ("Peer Signature Scheme ID", "handshake_signature_id"),
                 ("Local Handshake Signature", "local_handshake_signature"),
                 ("Local Signature Scheme ID", "local_handshake_signature_id"),
                 ("Local Authentication Classification", "local_authentication_class"),
                 ("Authentication Classification", "authentication_class"), ("Selected ALPN", "selected_alpn")
             })
                 properties.Add(new(category, name, field.EndsWith("_us") ? At(Value(evidence, field)) :
-                    Value(evidence, field),
+                    AlgorithmCatalog.DescribeField(field, Value(evidence, field)),
                     "Public result reported by the endpoint adapter; see Match for packet association."));
             properties.Add(new(category, "Peer Verification", Value(evidence, "peer_verified") switch
             {
@@ -1121,6 +1131,9 @@ public sealed record ColumnDefinition(string Name, string Caption, string Catego
     internal string Display(Dictionary<string, string> values)
     {
         var value = values.GetValueOrDefault(Name, "");
+        if (Name == "OfferedCiphers" && value.Length > 0)
+            return string.Join(", ", value.Split(',', StringSplitOptions.TrimEntries)
+                .Select(AlgorithmCatalog.Ciphers.Describe));
         if (Name == "Findings" && value.Length == 0)
             return EvidenceLabels.NotPresent;
         if (Name == "Process" && value == "Unattributed")

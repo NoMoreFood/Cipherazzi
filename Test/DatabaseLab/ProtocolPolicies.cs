@@ -127,7 +127,7 @@ internal static class ProtocolPolicies
                 AllowedSshHostKeyFingerprints = new string('A', 64) },
             new CryptoPolicy { Name = "SMB", Protocol = PolicyProtocol.Smb, MinimumSmbDialect = 0x0311,
                 RequireSmbSigningRequired = true, RequireSmbSigning = true, RequireSmbEncryption = true,
-                AllowedSmbCiphers = "0x0002", AllowedSmbSigningAlgorithms = "2" },
+                AllowedSmbCiphers = "AES-128-GCM", AllowedSmbSigningAlgorithms = "AES-GMAC" },
             new CryptoPolicy { Name = "WireGuard", Protocol = PolicyProtocol.WireGuard,
                 AllowedVpnCiphers = "ChaCha20-Poly1305",
                 AllowedVpnKeyExchanges = "Curve25519", MinimumVpnKeyBits = 256 },
@@ -136,7 +136,7 @@ internal static class ProtocolPolicies
             new CryptoPolicy { Name = "IKE", Protocol = PolicyProtocol.IkeV2, AllowedVpnCiphers = "AES-GCM-16",
                 AllowedVpnKeyExchanges = "Curve25519", MinimumVpnKeyBits = 256 },
             new CryptoPolicy { Name = "OpenVPN control", Protocol = PolicyProtocol.OpenVpn,
-                AllowedOpenVpnControlCiphers = "TLS_AES_256_GCM_SHA384" },
+                AllowedOpenVpnControlCiphers = "0x1302" },
             new CryptoPolicy { Name = "OpenVPN data", Protocol = PolicyProtocol.OpenVpn,
                 AllowedVpnCiphers = "AES-256-GCM", RequireVpnAuthentication = true },
             new CryptoPolicy { Name = "TLS", RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false }
@@ -181,6 +181,11 @@ internal static class ProtocolPolicies
         var snapshot = PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application",
             policies, CancellationToken.None);
         var displayed = Database.Read(sourceDatabase, query, CancellationToken.None).Rows;
+        var smb = displayed.Single(row => row.Value("Sni") == "smb-good").Properties;
+        Check(smb.Any(item => item.Value == "AES-128-GCM (0x0002)") &&
+            smb.Any(item => item.Value == "AES-GMAC (0x0002)") &&
+            smb.Any(item => item.Value == "SMB 3.1.1 (0x0311)"),
+            "The inspector interprets the same SMB identifier in its negotiation context");
         Check(displayed.Single(row => row.Value("Sni") == "postgresql").Value("Findings")
                 .Contains("Plaintext PostgreSQL password observed", StringComparison.Ordinal) &&
             displayed.Single(row => row.Value("Sni") == "mysql").Value("Findings")
@@ -230,17 +235,44 @@ internal static class ProtocolPolicies
         command.CommandText = "UPDATE connections SET cipher_id=47,key_bits=128,key_exchange='RSA' WHERE sni='tls'";
         command.ExecuteNonQuery();
         cipherRule.MinimumTlsKeyBits = 256;
-        cipherRule.ProhibitedTlsCiphers = "47";
+        cipherRule.ProhibitedTlsCiphers = "TLS_RSA_WITH_AES_128_CBC_SHA";
         Check(CipherResult() is { Violations: 1, Issues.Count: 3 }, "Cipher, key bits and exchange fail independently");
         command.CommandText = "UPDATE connections SET cipher_id=NULL,key_bits=NULL,key_exchange='' WHERE sni='tls'";
         command.ExecuteNonQuery();
         Check(CipherResult().Insufficient == 1, "Missing selections cannot satisfy cipher requirements");
 
+        // Evaluate names from a file against packet signatures and certificate OIDs.
+        var named = CryptoPolicy.FromXml(XElement.Parse("""
+            <policy name="Authentication" requirePostQuantumKeyExchange="false" requireEndpointCompletion="false"
+                allowedServerSignatures="ecdsa_secp256r1_sha256" allowedClientSignatures="rsa_pss_rsae_sha256"
+                allowedCertificateKeys="EC,1.2.3.4" allowedCertificateSignatures="ECDSA-SHA256"/>
+            """));
+        var signed = new FlowEvidence { Tls = 771 }.Decode("""
+            {"handshake_signature":"ecdsa_secp256r1_sha256","client_handshake_signature":"rsa_pss_rsae_sha256"}
+            """, "server|1.2.840.10045.2.1|1.2.840.10045.4.3.2|Classical|Classical", "", "");
+        Check(new PolicyEvaluator([named]).Evaluate(signed).Single().Status == PolicyResult.Pass,
+            "Named handshake and certificate requirements accept matching identifiers");
+        named.AllowedClientSignatures = "ed25519";
+        named.AllowedCertificateKeys = "RSA";
+        Check(new PolicyEvaluator([named]).Evaluate(signed).Single() is { Status: PolicyResult.Violation,
+            Issues.Count: 2 }, "Signature and key mismatches remain independent");
+        foreach (var invalid in new[] { "x25519", "TLS_AES_128_GCM_SHA256", "TLS_AES_128_GCM_SHA256 (0x1302)" })
+        {
+            named.AllowedTlsCiphers = invalid;
+            named.ProhibitedTlsCiphers = "4865";
+            var rejected = false;
+            try { named.Validate(); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected, $"Rejected a wrong registry or contradictory cipher selection for {invalid}");
+        }
+
         // Keep negotiated versions, suites and groups together in one scoped assessment.
         var alternatives = CryptoPolicy.FromXml(XElement.Parse("""
             <policy name="Approved TLS" process="policy-client" processRole="Client">
-              <tls minimumTls="771" exactTls="true" allowedTlsCiphers="0xc02f" allowedGroups="23" />
-              <tls minimumTls="772" exactTls="true" allowedTlsCiphers="0x1301,0x1302" allowedGroups="29" />
+              <tls minimumTls="TLS 1.2" exactTls="true"
+                allowedTlsCiphers="TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256" allowedGroups="secp256r1" />
+              <tls minimumTls="TLS 1.3" exactTls="true" allowedTlsCiphers="tls_aes_128_gcm_sha256,0x1302"
+                allowedGroups="X25519" />
             </policy>
             """));
         var tlsFile = Path.Combine(output, "tls-sets.config");
@@ -249,7 +281,7 @@ internal static class ProtocolPolicies
         var edited = approved.Policies.Single();
         edited.TlsAlternatives.Single().AllowedGroups = "23";
         Check(approved.Fingerprint != new PolicyEvaluator([edited]).Fingerprint &&
-            approved.Policies.Single().TlsAlternatives.Single().AllowedGroups == "29",
+            approved.Policies.Single().TlsAlternatives.Single().AllowedGroups == "X25519",
             "Editing an alternative changes the policy fingerprint without altering the active evaluator");
         foreach (var (version, cipher, group, expected) in new[]
         {

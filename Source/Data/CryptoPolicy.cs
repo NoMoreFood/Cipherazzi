@@ -4,6 +4,7 @@ using System.IO.Enumeration;
 using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
+using static Cipherazzi.Data.AlgorithmCatalog;
 
 namespace Cipherazzi.Data;
 
@@ -20,11 +21,11 @@ public class TlsRequirements
     [Category("Allowed TLS Settings"), DisplayName("Exact Version"),
         Description("Accept only the selected TLS version.")]
     public bool ExactTls { get; set; }
-    [Category("Allowed TLS Settings"), DisplayName("Allow Cipher IDs"),
-        Description("Enter IDs like 0x1301,0x1302 or leave blank for any.")]
+    [Category("Allowed TLS Settings"), DisplayName("Allow Ciphers"),
+        Description("Choose negotiated cipher suites. Leave empty to allow any.")]
     public string AllowedTlsCiphers { get; set; } = "";
-    [Category("Allowed TLS Settings"), DisplayName("Block Cipher IDs"),
-        Description("Block negotiated suites by ID, ignoring offers.")]
+    [Category("Allowed TLS Settings"), DisplayName("Block Ciphers"),
+        Description("Choose negotiated cipher suites to block. Offers are ignored.")]
     public string ProhibitedTlsCiphers { get; set; } = "";
     [Category("Allowed TLS Settings"), DisplayName("Min. Key Bits"),
         Description("Minimum symmetric key size. Zero skips this check.")]
@@ -35,8 +36,8 @@ public class TlsRequirements
     [Category("Key Establishment"), DisplayName("Standardized"),
         Description("Require a standardized PQ group when a PQ group is selected.")]
     public bool RequireStandardizedPqGroup { get; set; }
-    [Category("Key Establishment"), DisplayName("Group IDs"),
-        Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
+    [Category("Key Establishment"), DisplayName("Groups"),
+        Description("Choose key exchange groups. Leave empty to allow any.")]
     public string AllowedGroups { get; set; } = "";
     [Category("Key Establishment"), DisplayName("Forward Secrecy"),
         Description("Require an ephemeral key exchange. A selected PSK alone is insufficient.")]
@@ -47,11 +48,11 @@ public class TlsRequirements
     [Category("Authentication"), DisplayName("PQ Client Signature"),
         Description("Require fully post-quantum client authentication during the handshake.")]
     public bool RequirePostQuantumClientAuthentication { get; set; }
-    [Category("Authentication"), DisplayName("Server Signature IDs"),
-        Description("Comma-separated server CertificateVerify scheme IDs. Empty permits any.")]
+    [Category("Authentication"), DisplayName("Server Signatures"),
+        Description("Choose server handshake signatures. Leave empty to allow any.")]
     public string AllowedServerSignatures { get; set; } = "";
-    [Category("Authentication"), DisplayName("Client Signature IDs"),
-        Description("Comma-separated client CertificateVerify scheme IDs. Empty permits any.")]
+    [Category("Authentication"), DisplayName("Client Signatures"),
+        Description("Choose client handshake signatures. Leave empty to allow any.")]
     public string AllowedClientSignatures { get; set; } = "";
     [Category("Certificates"), DisplayName("Certificate Role"),
         Description("Apply certificate requirements to the server, the client or both.")]
@@ -62,11 +63,11 @@ public class TlsRequirements
     [Category("Certificates"), DisplayName("PQ Chain Signatures"),
         Description("Require PQ signatures on every observed certificate in the selected role.")]
     public bool RequirePostQuantumCertificateSignatures { get; set; }
-    [Category("Certificates"), DisplayName("Public-Key OIDs"),
-        Description("Comma-separated public-key algorithm OIDs. Empty permits any.")]
+    [Category("Certificates"), DisplayName("Public Keys"),
+        Description("Choose certificate public-key algorithms by name or OID.")]
     public string AllowedCertificateKeys { get; set; } = "";
-    [Category("Certificates"), DisplayName("Signature OIDs"),
-        Description("Comma-separated certificate signature OIDs. Empty permits any.")]
+    [Category("Certificates"), DisplayName("Signatures"),
+        Description("Choose certificate signature algorithms by name or OID.")]
     public string AllowedCertificateSignatures { get; set; } = "";
     [Category("Evidence"), DisplayName("Confirm Completion"),
         Description("Require an endpoint report confirming that the handshake completed successfully.")]
@@ -75,7 +76,7 @@ public class TlsRequirements
         Description("Require the reporting endpoint to state that peer verification succeeded.")]
     public bool RequirePeerVerification { get; set; }
 
-    public string VersionLabel() => TlsVersionConverter.Name(MinimumTls) + (ExactTls ? "" : "+");
+    public string VersionLabel() => TlsVersionConverter.Versions[MinimumTls] + (ExactTls ? "" : "+");
 
     internal static readonly PropertyInfo[] Properties = typeof(TlsRequirements).GetProperties();
 
@@ -94,7 +95,7 @@ public class TlsRequirements
     }
 }
 
-public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
+public sealed class CryptoPolicy : TlsRequirements
 {
     public const int Ssl30Version = 0x0300;
     public const int Tls10Version = 0x0301;
@@ -105,16 +106,9 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
     private const int MaximumNameLength = 128;
     private const int MaximumScopeLength = 256;
     private const int MaximumKeyBits = 65536;
-    private const int MaximumAlgorithmId = 65535;
-    private const int MaximumOidLength = 128;
     private const int MaximumAlgorithmNameLength = 256;
-    private const int MaximumAlgorithmListLength = 4096;
-    private const int MaximumAlgorithmListEntries = 128;
-    private const int Smb202Dialect = 0x0202;
-    private const int Smb210Dialect = 0x0210;
-    private const int Smb300Dialect = 0x0300;
-    private const int Smb302Dialect = 0x0302;
-    private const int Smb311Dialect = 0x0311;
+    private const int MaximumAlgorithmListLength = 8192;
+    public const int MaximumAlgorithmListEntries = 128;
 
     [Category("Identity"), Description("Every enabled policy whose scope matches is evaluated.")]
     public string Name { get; set; } = "PQC Migration";
@@ -180,8 +174,8 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
     [Category("SSH"), DisplayName("Fingerprints"),
         Description("SHA-256 fingerprints in hexadecimal, comma-separated; captured keys do not establish trust.")]
     public string AllowedSshHostKeyFingerprints { get; set; } = "";
-    [Category("SMB"), DisplayName("Min. Dialect"),
-        Description("SMB dialect ID in decimal: 514, 528, 768, 770, or 785; zero disables the requirement.")]
+    [Category("SMB"), DisplayName("Min. Dialect"), TypeConverter(typeof(SmbDialectConverter)),
+        Description("Lowest accepted SMB dialect. Choose No Minimum to skip this check.")]
     public int MinimumSmbDialect { get; set; }
     [Category("SMB"), DisplayName("Signing Req."),
         Description("Require the server's negotiation to mandate signing; this does not prove signed traffic.")]
@@ -192,9 +186,11 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
     [Category("SMB"), DisplayName("Encryption"),
         Description("Require observed encrypted transform framing; authenticity is not verified.")]
     public bool RequireSmbEncryption { get; set; }
-    [Category("SMB"), DisplayName("Encryption IDs"), Description("Approved selected SMB encryption context IDs.")]
+    [Category("SMB"), DisplayName("Encryption Ciphers"),
+        Description("Choose accepted SMB encryption algorithms. Leave empty to allow any.")]
     public string AllowedSmbCiphers { get; set; } = "";
-    [Category("SMB"), DisplayName("Signing IDs"), Description("Approved selected SMB signing context IDs.")]
+    [Category("SMB"), DisplayName("Signing Algorithms"),
+        Description("Choose accepted SMB signing algorithms. Leave empty to allow any.")]
     public string AllowedSmbSigningAlgorithms { get; set; } = "";
     [Category("LDAP"), DisplayName("SASL Protection"),
         Description("Require signed or sealed LDAP messages after a successful bind outside TLS.")]
@@ -238,41 +234,6 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
         return copy;
     }
 
-    // Present only requirements applicable to the selected protocol in the native property editor.
-    AttributeCollection ICustomTypeDescriptor.GetAttributes() => TypeDescriptor.GetAttributes(this, true);
-    string? ICustomTypeDescriptor.GetClassName() => TypeDescriptor.GetClassName(this, true);
-    string? ICustomTypeDescriptor.GetComponentName() => TypeDescriptor.GetComponentName(this, true);
-    TypeConverter ICustomTypeDescriptor.GetConverter() => TypeDescriptor.GetConverter(this, true);
-    EventDescriptor? ICustomTypeDescriptor.GetDefaultEvent() => TypeDescriptor.GetDefaultEvent(this, true);
-    PropertyDescriptor? ICustomTypeDescriptor.GetDefaultProperty() => Protocol == PolicyProtocol.Tls ?
-        VisibleProperties(null)[nameof(MinimumTls)] : TypeDescriptor.GetDefaultProperty(this, true);
-    object? ICustomTypeDescriptor.GetEditor(Type editorBaseType) =>
-        TypeDescriptor.GetEditor(this, editorBaseType, true);
-    EventDescriptorCollection ICustomTypeDescriptor.GetEvents() => TypeDescriptor.GetEvents(this, true);
-    EventDescriptorCollection ICustomTypeDescriptor.GetEvents(Attribute[]? attributes) =>
-        TypeDescriptor.GetEvents(this, attributes ?? [], true);
-    object ICustomTypeDescriptor.GetPropertyOwner(PropertyDescriptor? descriptor) => this;
-    PropertyDescriptorCollection ICustomTypeDescriptor.GetProperties() => VisibleProperties(null);
-    PropertyDescriptorCollection ICustomTypeDescriptor.GetProperties(Attribute[]? attributes) =>
-        VisibleProperties(attributes);
-
-    private PropertyDescriptorCollection VisibleProperties(Attribute[]? attributes) => new(TypeDescriptor
-        .GetProperties(this, attributes ?? [], true).Cast<PropertyDescriptor>().Where(property =>
-            property.Category is "Identity" or "Scope" || Protocol switch
-            {
-                PolicyProtocol.Tls => TlsProperties.ContainsKey(AttributeName(property.Name)),
-                PolicyProtocol.Identity => property.Category == "Server Identity",
-                PolicyProtocol.Application => property.Category == "Application",
-                PolicyProtocol.Ssh => property.Category == "SSH",
-                PolicyProtocol.Smb => property.Category == "SMB",
-                PolicyProtocol.Ldap => property.Category == "LDAP",
-                PolicyProtocol.OpenVpn => property.Category is "VPN" or "OpenVPN Control",
-                _ => property.Category == "VPN"
-            }).Select(property => TlsAlternatives.Count > 0 && property.Name == nameof(Protocol) ?
-                TypeDescriptor.CreateProperty(typeof(CryptoPolicy), property, ReadOnlyAttribute.Yes,
-                    new DescriptionAttribute("Remove extra TLS sets to change the protocol.")) : property)
-            .ToArray(), readOnly: true);
-
     internal string[] NamedAlgorithmLists() =>
         [AllowedSshKeyExchanges, AllowedSshHostKeys, AllowedSshCiphers, AllowedSshMacs,
             AllowedVpnCiphers, AllowedVpnKeyExchanges, AllowedOpenVpnControlCiphers];
@@ -287,8 +248,7 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
             !Enum.IsDefined(Protocol) || !Enum.IsDefined(ProcessRole))
             throw new InvalidDataException("Choose a supported protocol and endpoint role.");
         if (MinimumSshHostKeyBits is < 0 or > MaximumKeyBits || MinimumVpnKeyBits is < 0 or > MaximumKeyBits ||
-            MinimumSmbDialect is not (0 or Smb202Dialect or Smb210Dialect or Smb300Dialect or Smb302Dialect or
-                Smb311Dialect))
+            !SmbDialectConverter.Dialects.ContainsKey(MinimumSmbDialect))
             throw new InvalidDataException("Choose a supported SMB dialect and key sizes between 0 and 65536 bits.");
         if (TlsAlternatives.Count >= MaximumTlsSets)
             throw new InvalidDataException($"A policy supports at most {MaximumTlsSets} TLS requirement sets.");
@@ -301,21 +261,21 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
                 if (set.MinimumTls is < Ssl30Version or > Tls13Version || !Enum.IsDefined(set.CertificateRole) ||
                     set.MinimumTlsKeyBits is < 0 or > MaximumKeyBits)
                     throw new InvalidDataException("Choose a valid TLS version, certificate role and key size.");
-                if (Ids(set.AllowedTlsCiphers).Overlaps(Ids(set.ProhibitedTlsCiphers)))
+                if (Ciphers.Ids(set.AllowedTlsCiphers).Overlaps(Ciphers.Ids(set.ProhibitedTlsCiphers)))
                     throw new InvalidDataException("A TLS cipher cannot be both allowed and prohibited.");
-                _ = Ids(set.AllowedGroups);
-                _ = Ids(set.AllowedServerSignatures);
-                _ = Ids(set.AllowedClientSignatures);
-                _ = Oids(set.AllowedCertificateKeys);
-                _ = Oids(set.AllowedCertificateSignatures);
+                _ = Groups.Ids(set.AllowedGroups);
+                _ = Signatures.Ids(set.AllowedServerSignatures);
+                _ = Signatures.Ids(set.AllowedClientSignatures);
+                _ = CertificateKeys.Oids(set.AllowedCertificateKeys);
+                _ = CertificateSignatures.Oids(set.AllowedCertificateSignatures);
             }
             catch (InvalidDataException error)
             {
                 throw new InvalidDataException($"{Name}, set {index + 1}: {error.Message}", error);
             }
         }
-        _ = Ids(AllowedSmbCiphers);
-        _ = Ids(AllowedSmbSigningAlgorithms);
+        _ = SmbCiphers.Ids(AllowedSmbCiphers);
+        _ = SmbSigning.Ids(AllowedSmbSigningAlgorithms);
         foreach (var value in NamedAlgorithmLists())
             _ = Names(value);
         if (ExpiryWarningDays is < 0 or > 36500)
@@ -332,32 +292,6 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
             CultureInfo.InvariantCulture, out var id) ? id : -1;
     }
 
-    public static HashSet<int> Ids(string value)
-    {
-        var result = new HashSet<int>();
-        foreach (var part in Parts(value))
-        {
-            var id = AlgorithmId(part);
-            if (id is < 0 or > MaximumAlgorithmId)
-                throw new InvalidDataException("Algorithm IDs must be between 0 and 65535, decimal or 0x hexadecimal.");
-            result.Add(id);
-        }
-        return result;
-    }
-
-    public static HashSet<string> Oids(string value)
-    {
-        var result = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var part in Parts(value))
-        {
-            if (part.Length > MaximumOidLength || part.Split('.').Length < 2 || part.StartsWith('.') ||
-                part.EndsWith('.') || part.Contains("..") || part.Any(c => c != '.' && (c < '0' || c > '9')))
-                throw new InvalidDataException("Certificate algorithms must be numeric, dot-separated OIDs.");
-            result.Add(part);
-        }
-        return result;
-    }
-
     internal static HashSet<string> Names(string value)
     {
         var parts = Parts(value);
@@ -366,13 +300,13 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
         return new(parts, StringComparer.OrdinalIgnoreCase);
     }
 
-    private static string[] Parts(string value)
+    internal static string[] Parts(string value)
     {
         if (value.Length > MaximumAlgorithmListLength)
-            throw new InvalidDataException("Algorithm lists exceed 4096 characters.");
+            throw new InvalidDataException($"Algorithm lists exceed {MaximumAlgorithmListLength} characters.");
         var parts = value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length > MaximumAlgorithmListEntries)
-            throw new InvalidDataException("An algorithm list exceeds 128 entries.");
+            throw new InvalidDataException($"An algorithm list exceeds {MaximumAlgorithmListEntries} entries.");
         return parts;
     }
 
@@ -452,7 +386,12 @@ public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
             foreach (var attribute in source.Attributes())
             {
                 var property = properties[attribute.Name.LocalName];
-                var converter = TypeDescriptor.GetConverter(property.PropertyType);
+                var converter = property.Name switch
+                {
+                    nameof(MinimumTls) or nameof(MinimumOpenVpnTls) => new TlsVersionConverter(),
+                    nameof(MinimumSmbDialect) => new SmbDialectConverter(),
+                    _ => TypeDescriptor.GetConverter(property.PropertyType)
+                };
                 property.SetValue(target, converter.ConvertFromInvariantString(attribute.Value));
             }
         }
@@ -499,28 +438,42 @@ public sealed class PolicyProtocolConverter : EnumConverter
             Names[(int)protocol] : base.ConvertTo(context, culture, value, destinationType);
 }
 
-public sealed class TlsVersionConverter : Int32Converter
+public abstract class ProtocolVersionConverter(Dictionary<int, string> versions) : Int32Converter
 {
-    private static readonly string[] Names = ["SSL 3.0", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
-    private static readonly int[] Versions =
-    [
-        CryptoPolicy.Ssl30Version, CryptoPolicy.Tls10Version, CryptoPolicy.Tls11Version,
-        CryptoPolicy.Tls12Version, CryptoPolicy.Tls13Version
-    ];
-    internal static string Name(int version) => Names[Array.IndexOf(Versions, version)];
-    internal static int? FromName(string name) =>
-        Array.IndexOf(Names, name) is >= 0 and var index ? Versions[index] : null;
-
     public override bool GetStandardValuesSupported(ITypeDescriptorContext? context) => true;
     public override bool GetStandardValuesExclusive(ITypeDescriptorContext? context) => true;
-    public override StandardValuesCollection GetStandardValues(ITypeDescriptorContext? context) => new(Versions);
+    public override StandardValuesCollection GetStandardValues(ITypeDescriptorContext? context) =>
+        new(versions.Keys.ToArray());
     public override object? ConvertFrom(ITypeDescriptorContext? context, CultureInfo? culture, object value) =>
-        value is string name && FromName(name) is { } version ? version : base.ConvertFrom(context, culture, value);
-    public override object? ConvertTo(ITypeDescriptorContext? context,
-        CultureInfo? culture, object? value, Type destinationType) =>
-        destinationType == typeof(string) && value is int version &&
-            Array.IndexOf(Versions, version) is >= 0 and var index ?
-            Names[index] : base.ConvertTo(context, culture, value, destinationType);
+        value is string name && versions.FirstOrDefault(pair =>
+            pair.Value.Equals(name, StringComparison.OrdinalIgnoreCase)) is { Value: not null } item ?
+            item.Key : base.ConvertFrom(context, culture, value);
+    public override object? ConvertTo(ITypeDescriptorContext? context, CultureInfo? culture, object? value,
+        Type destinationType) =>
+        destinationType == typeof(string) && value is int id && versions.TryGetValue(id, out var name) ?
+            name : base.ConvertTo(context, culture, value, destinationType);
+}
+
+public sealed class SmbDialectConverter() : ProtocolVersionConverter(SmbDialectConverter.Dialects)
+{
+    internal static readonly Dictionary<int, string> Dialects = new()
+    {
+        [0] = "No Minimum", [0x0202] = "SMB 2.0.2", [0x0210] = "SMB 2.1", [0x0300] = "SMB 3.0",
+        [0x0302] = "SMB 3.0.2", [0x0311] = "SMB 3.1.1"
+    };
+}
+
+public sealed class TlsVersionConverter() : ProtocolVersionConverter(TlsVersionConverter.Versions)
+{
+    internal static readonly Dictionary<int, string> Versions = new()
+    {
+        [CryptoPolicy.Ssl30Version] = "SSL 3.0", [CryptoPolicy.Tls10Version] = "TLS 1.0",
+        [CryptoPolicy.Tls11Version] = "TLS 1.1", [CryptoPolicy.Tls12Version] = "TLS 1.2",
+        [CryptoPolicy.Tls13Version] = "TLS 1.3"
+    };
+
+    internal static int? FromName(string name) =>
+        Versions.FirstOrDefault(pair => pair.Value == name) is { Value: not null } item ? item.Key : null;
 }
 
 public sealed record PolicyIssue(string Status, string Message);
@@ -539,13 +492,15 @@ internal sealed class CompiledPolicy
         public readonly string Label = $"Set {number} ({rule.VersionLabel()})";
         public readonly string VersionMismatch = rule.ExactTls ?
             $"Selected TLS version must be {rule.VersionLabel()}" : "TLS version below policy minimum";
-        public readonly HashSet<int> AllowedCiphers = CryptoPolicy.Ids(rule.AllowedTlsCiphers);
-        public readonly HashSet<int> ProhibitedCiphers = CryptoPolicy.Ids(rule.ProhibitedTlsCiphers);
-        public readonly HashSet<int> Groups = CryptoPolicy.Ids(rule.AllowedGroups);
-        public readonly HashSet<int> ServerSignatures = CryptoPolicy.Ids(rule.AllowedServerSignatures);
-        public readonly HashSet<int> ClientSignatures = CryptoPolicy.Ids(rule.AllowedClientSignatures);
-        public readonly HashSet<string> CertificateKeys = CryptoPolicy.Oids(rule.AllowedCertificateKeys);
-        public readonly HashSet<string> CertificateSignatures = CryptoPolicy.Oids(rule.AllowedCertificateSignatures);
+        public readonly HashSet<int> AllowedCiphers = Ciphers.Ids(rule.AllowedTlsCiphers);
+        public readonly HashSet<int> ProhibitedCiphers = Ciphers.Ids(rule.ProhibitedTlsCiphers);
+        public readonly HashSet<int> Groups = AlgorithmCatalog.Groups.Ids(rule.AllowedGroups);
+        public readonly HashSet<int> ServerSignatures = Signatures.Ids(rule.AllowedServerSignatures);
+        public readonly HashSet<int> ClientSignatures = Signatures.Ids(rule.AllowedClientSignatures);
+        public readonly HashSet<string> CertificateKeys =
+            AlgorithmCatalog.CertificateKeys.Oids(rule.AllowedCertificateKeys);
+        public readonly HashSet<string> CertificateSignatures =
+            AlgorithmCatalog.CertificateSignatures.Oids(rule.AllowedCertificateSignatures);
 
         public bool? MatchesVersion(FlowEvidence flow)
         {
@@ -565,7 +520,9 @@ internal sealed class CompiledPolicy
     private readonly TlsSet[] tlsSets;
     private readonly HashSet<string> expectedKeys;
     private readonly Dictionary<string, HashSet<string>> protocolNames;
-    private readonly Dictionary<string, HashSet<int>> protocolIds;
+    private readonly HashSet<string> controlCiphers;
+    private readonly HashSet<int> smbCiphers;
+    private readonly HashSet<int> smbSigning;
 
     public CompiledPolicy(CryptoPolicy policy)
     {
@@ -576,8 +533,10 @@ internal sealed class CompiledPolicy
         expectedKeys = CryptoPolicy.Names(Policy.ExpectedServerKeys);
         protocolNames = Policy.NamedAlgorithmLists().Append(Policy.AllowedSshHostKeyFingerprints).Distinct()
             .ToDictionary(value => value, CryptoPolicy.Names);
-        protocolIds = new[] { Policy.AllowedSmbCiphers, Policy.AllowedSmbSigningAlgorithms }.Distinct()
-            .ToDictionary(value => value, CryptoPolicy.Ids);
+        controlCiphers = protocolNames[Policy.AllowedOpenVpnControlCiphers]
+            .Select(value => Ciphers.Find(value)?.Name ?? value).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        smbCiphers = SmbCiphers.Ids(Policy.AllowedSmbCiphers);
+        smbSigning = SmbSigning.Ids(Policy.AllowedSmbSigningAlgorithms);
     }
 
     public PolicyResult EvaluateApplicable(FlowEvidence flow)
@@ -779,16 +738,16 @@ internal sealed class CompiledPolicy
             return CryptoPolicy.AlgorithmId(String(value));
         }
         int Number(params string[] path) => Integer(Value(path));
-        void Approved(string list, string selected, string label)
+        void Approved(string list, string selected, string label) =>
+            ApprovedNames(protocolNames[list], selected, label);
+        void ApprovedNames(HashSet<string> names, string selected, string label)
         {
-            var names = protocolNames[list];
             if (names.Count > 0)
                 Require(issues, selected.Length > 0 && selected != "Not selected", names.Contains(selected),
                     label + " selection not observed", label + " is outside the approved list");
         }
-        void ApprovedIds(string list, string name, string label)
+        void ApprovedIds(HashSet<int> allowed, string name, string label)
         {
-            var allowed = protocolIds[list];
             if (allowed.Count == 0)
                 return;
             var value = Value(name);
@@ -855,8 +814,8 @@ internal sealed class CompiledPolicy
             if (Policy.RequireSmbEncryption)
                 Require(issues, Value("smb_encrypted_transform_observed").ValueKind == JsonValueKind.True, true,
                     "Encrypted SMB framing not observed; capabilities alone are insufficient", "");
-            ApprovedIds(Policy.AllowedSmbCiphers, "smb_selected_cipher", "SMB encryption algorithm");
-            ApprovedIds(Policy.AllowedSmbSigningAlgorithms, "smb_selected_signing_algorithm", "SMB signing algorithm");
+            ApprovedIds(smbCiphers, "smb_selected_cipher", "SMB encryption algorithm");
+            ApprovedIds(smbSigning, "smb_selected_signing_algorithm", "SMB signing algorithm");
         }
 
         else if (Policy.Protocol == PolicyProtocol.Ldap)
@@ -894,7 +853,7 @@ internal sealed class CompiledPolicy
                 var version = TlsVersionConverter.FromName(Text("openvpn_tls_version"));
                 Require(issues, version.HasValue, version >= Policy.MinimumOpenVpnTls,
                     "OpenVPN control TLS selection not observed", "OpenVPN control TLS is below the minimum");
-                Approved(Policy.AllowedOpenVpnControlCiphers, Text("openvpn_tls", "selected_cipher"),
+                ApprovedNames(controlCiphers, Text("openvpn_tls", "selected_cipher"),
                     "OpenVPN control TLS cipher");
             }
         }

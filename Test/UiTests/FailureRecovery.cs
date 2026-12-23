@@ -414,7 +414,7 @@ internal static class FailureRecovery
         var editor = Descendants(view).OfType<PropertyGrid>()
             .Single(control => control.AccessibleName == "Cryptographic Policy Editor");
         var apply = Descendants(view).OfType<Button>().Single(button => button.Text == "Appl&y Policies");
-        var policy = (CryptoPolicy)editor.SelectedObject!;
+        var policy = ((PoliciesView.PolicyEditor)editor.SelectedObject!).Policy;
         var applied = 0;
         view.PoliciesChanged += () => ++applied;
 
@@ -459,20 +459,69 @@ internal static class FailureRecovery
         var sets = Descendants(view).OfType<ComboBox>().Single(box => box.AccessibleName == "TLS Requirement Set");
         var addSet = Descendants(view).OfType<Button>().Single(button => button.Text == "&New Set");
         var removeSet = Descendants(view).OfType<Button>().Single(button => button.Text == "&Delete Set");
-        void Edit(string property, object value)
+        GridItem Field(string property)
         {
             var root = editor.SelectedGridItem!;
             while (root.Parent != null)
                 root = root.Parent;
             var item = root.GridItems.Cast<GridItem>().SelectMany(group => group.GridItems.Cast<GridItem>())
                 .Single(field => field.PropertyDescriptor?.Name == property);
-            var previous = item.Value;
+            item.Parent!.Expanded = true;
             editor.SelectedGridItem = item;
+            return item;
+        }
+        void Edit(string property, object value)
+        {
+            var item = Field(property);
+            var previous = item.Value;
             item.PropertyDescriptor!.SetValue(editor.SelectedObject, value);
             typeof(PropertyGrid).GetMethod("OnPropertyValueChanged", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(editor, [new PropertyValueChangedEventArgs(item, previous)]);
         }
+        // Open each chooser through its native PropertyGrid button, including for alternative sets.
+        void Choose(string property, string expected, string? excluded = null,
+            Action<Form, CheckedListBox>? select = null)
+        {
+            Field(property);
+            editor.Focus();
+            var show = UiLayout.ShowDialog;
+            Exception? failure = null;
+            var opened = false;
+            try
+            {
+                UiLayout.ShowDialog = (dialog, _) =>
+                {
+                    try
+                    {
+                        opened = true;
+                        dialog.StartPosition = FormStartPosition.Manual;
+                        dialog.Location = new Point(-20000, -20000);
+                        dialog.ShowOwned(host);
+                        var list = Descendants(dialog).OfType<CheckedListBox>().Single();
+                        var rows = list.Items.Cast<object>().Select(item => item.ToString()!.Split(' ')[0]).ToArray();
+                        Require(rows.Contains(expected) && (excluded == null || !rows.Contains(excluded)),
+                            $"Unexpected algorithm choices for {property} in {dialog.Text}.");
+                        select?.Invoke(dialog, list);
+                        return select == null ? DialogResult.Cancel : DialogResult.OK;
+                    }
+                    catch (Exception error) { failure = error; return DialogResult.Cancel; }
+                };
+                Descendants(editor).OfType<Button>().Single(button => button.Visible).PerformClick();
+            }
+            finally { UiLayout.ShowDialog = show; }
+            if (failure != null)
+                throw failure;
+            Require(opened, $"No algorithm picker opened for {property}.");
+        }
+        const string suite12 = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+        const string suite13 = "TLS_AES_128_GCM_SHA256";
+        Choose(nameof(CryptoPolicy.AllowedTlsCiphers), suite13);
         Edit(nameof(CryptoPolicy.ExactTls), true);
+        Choose(nameof(CryptoPolicy.ProhibitedTlsCiphers), suite12, suite13);
+        Choose(nameof(CryptoPolicy.AllowedGroups), "secp256r1", "X25519MLKEM768");
+        Choose(nameof(CryptoPolicy.AllowedServerSignatures), "rsa_pkcs1_sha256", "mldsa44");
+        Choose(nameof(CryptoPolicy.AllowedCertificateKeys), "EC", "ECDSA-SHA256");
+        Choose(nameof(CryptoPolicy.AllowedCertificateSignatures), "ECDSA-SHA256", "EC");
         Edit(nameof(CryptoPolicy.AllowedTlsCiphers), "0xc02f");
         addSet.PerformClick();
         Require(sets.SelectedIndex == 1 && removeSet.Visible && policy.TlsAlternatives.Single().ExactTls,
@@ -480,7 +529,41 @@ internal static class FailureRecovery
         Edit(nameof(CryptoPolicy.MinimumTls), CryptoPolicy.Tls13Version);
         Edit(nameof(CryptoPolicy.Name), "TLS sets");
         Edit(nameof(CryptoPolicy.ServerName), "*.example.test");
-        Edit(nameof(CryptoPolicy.AllowedTlsCiphers), "0x1301,0x1302");
+        Choose(nameof(CryptoPolicy.AllowedGroups), "X25519MLKEM768", "sect163k1");
+        Choose(nameof(CryptoPolicy.AllowedServerSignatures), "mldsa44", "rsa_pkcs1_sha256_legacy");
+        Choose(nameof(CryptoPolicy.AllowedClientSignatures), "rsa_pkcs1_sha256_legacy", "rsa_pkcs1_sha256");
+        Choose(nameof(CryptoPolicy.ProhibitedTlsCiphers), suite13, suite12);
+        Choose(nameof(CryptoPolicy.AllowedTlsCiphers), suite13, select: (dialog, list) =>
+        {
+            Require(list.CheckedItems.Count == 1 && list.CheckedItems[0]!.ToString()!.Contains("outside"),
+                "Changing versions silently dropped an existing suite.");
+            list.SetItemChecked(0, false);
+            var search = Descendants(dialog).OfType<TextBox>().Single();
+            foreach (var term in new[] { "AES 128 GCM SHA256", "0x1302" })
+            {
+                search.Text = term;
+                Require(list.Items.Count == 1, "Name or ID search did not narrow the list.");
+                list.SetItemChecked(0, true);
+            }
+            search.Clear();
+            Require(list.CheckedItems.Count == 2, "Search lost a hidden selection.");
+            var only = Descendants(dialog).OfType<CheckBox>().Single();
+            only.Checked = true;
+            Require(list.Items.Count == 2, "Selected Only included unchecked algorithms.");
+            only.Checked = false;
+            foreach (var points in new[] { 9, 12 })
+            {
+                dialog.Font = new Font("Segoe UI", points);
+                dialog.PerformLayout();
+                Require(list.Height > list.ItemHeight * 2 && Descendants(dialog).OfType<Button>()
+                    .All(button => dialog.ClientRectangle.Contains(dialog.RectangleToClient(
+                        button.RectangleToScreen(button.ClientRectangle)))),
+                    "The algorithm picker clipped its choices or buttons.");
+                using var bitmap = new Bitmap(dialog.Width, dialog.Height);
+                dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+                bitmap.Save(Path.Combine(directory, $"algorithm-picker-{points}.png"));
+            }
+        });
         Edit(nameof(CryptoPolicy.ProhibitedTlsCiphers), "0x1301");
         apply.PerformClick();
         Require(applied == 2 && settings.ScopedPolicies.Single().TlsAlternatives.Count == 0 &&
@@ -491,7 +574,7 @@ internal static class FailureRecovery
         var savedSets = ViewerSettings.Load(path).ScopedPolicies.Single();
         Require(applied == 3 && savedSets.Name == "TLS sets" && savedSets.ServerName == "*.example.test" &&
             savedSets.AllowedTlsCiphers == "0xc02f" && savedSets.TlsAlternatives.Single() is
-                { MinimumTls: 772, ExactTls: true, AllowedTlsCiphers: "0x1301,0x1302" },
+                { MinimumTls: 772, ExactTls: true, AllowedTlsCiphers: "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384" },
             "The Viewer did not save both sets and their shared scope.");
         foreach (var (points, size) in new[] { (9, new Size(1000, 650)), (12, new Size(1100, 750)) })
         {
@@ -509,7 +592,8 @@ internal static class FailureRecovery
         sets.SelectedIndex = 0;
         removeSet.PerformClick();
         Require(!removeSet.Visible && policy.TlsAlternatives.Count == 0 && policy.MinimumTls == 772 &&
-            policy.AllowedTlsCiphers == "0x1301,0x1302" && settings.ScopedPolicies.Single().MinimumTls == 771,
+            policy.AllowedTlsCiphers == "TLS_AES_128_GCM_SHA256,TLS_AES_256_GCM_SHA384" &&
+            settings.ScopedPolicies.Single().MinimumTls == 771,
             "Removing the first set changed the active policy or lost the remaining set.");
 
         // Protocol changes keep the same editable object while displaying only applicable requirements.
@@ -527,6 +611,16 @@ internal static class FailureRecovery
                 properties.All(property => property.Category is "Scope" or "Identity" ||
                     property.Category == category || protocol == PolicyProtocol.OpenVpn && property.Category == "VPN"),
                 "The protocol policy editor displayed irrelevant requirements.");
+            if (protocol == PolicyProtocol.Smb)
+            {
+                Choose(nameof(CryptoPolicy.AllowedSmbCiphers), "AES-128-GCM", "AES-GMAC");
+                Choose(nameof(CryptoPolicy.AllowedSmbSigningAlgorithms), "AES-GMAC", "AES-128-GCM");
+            }
+            if (protocol == PolicyProtocol.OpenVpn)
+            {
+                Edit(nameof(CryptoPolicy.MinimumOpenVpnTls), CryptoPolicy.Tls13Version);
+                Choose(nameof(CryptoPolicy.AllowedOpenVpnControlCiphers), suite13, suite12);
+            }
             Edit(nameof(CryptoPolicy.Name), protocol + " policy");
             apply.PerformClick();
             Require(ViewerSettings.Load(path).ScopedPolicies.Single().Protocol == protocol,
