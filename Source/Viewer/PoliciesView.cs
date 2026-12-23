@@ -1,7 +1,23 @@
+using System.ComponentModel;
+
 namespace Cipherazzi.Viewer;
 
 internal sealed class PoliciesView : JournalView
 {
+    // Keep identity and scope bound to the policy while editing another set of TLS requirements.
+    private sealed class AlternativeEditor(CryptoPolicy policy, TlsRequirements set) : CustomTypeDescriptor
+    {
+        public override object GetPropertyOwner(PropertyDescriptor? descriptor) =>
+            descriptor?.ComponentType == typeof(TlsRequirements) ? set : policy;
+        public override PropertyDescriptor? GetDefaultProperty() => GetProperties()[nameof(TlsRequirements.MinimumTls)];
+        public override PropertyDescriptorCollection GetProperties() => GetProperties(null);
+        public override PropertyDescriptorCollection GetProperties(Attribute[]? attributes) => new([
+            .. TypeDescriptor.GetProperties(policy, attributes).Cast<PropertyDescriptor>()
+                .Where(property => property.Category is "Identity" or "Scope"),
+            .. TypeDescriptor.GetProperties(set, attributes).Cast<PropertyDescriptor>()
+        ], readOnly: true);
+    }
+
     private readonly ListBox list = new()
     {
         Dock = DockStyle.Fill,
@@ -28,12 +44,15 @@ internal sealed class PoliciesView : JournalView
     private readonly Label note = new()
     {
         AutoSize = true,
-        Dock = DockStyle.Fill,
-        UseMnemonic = false,
-        Text = "Matching protocol policies apply. Missing evidence is separate from observed violations."
+        Anchor = AnchorStyles.Left,
+        UseMnemonic = false
     };
     private readonly CommandButton remove = new() { Text = "Re&move", AutoSize = true, Enabled = false };
     private readonly CommandButton apply = new() { Text = "Appl&y Policies", AutoSize = true };
+    private readonly FlowLayoutPanel setTools = Toolbar();
+    private readonly ChoiceBox sets = new() { AccessibleName = "TLS Requirement Set", AutoSize = true };
+    private readonly CommandButton addSet = new() { Text = "&New Set", AutoSize = true };
+    private readonly CommandButton removeSet = new() { Text = "&Delete Set", AutoSize = true };
     private readonly List<CryptoPolicy> candidates;
     private List<PolicySummary> results = [];
     private bool fixedRange;
@@ -51,26 +70,51 @@ internal sealed class PoliciesView : JournalView
         var export = new CommandButton { Text = "&Export Configuration…", AutoSize = true };
         Hints.SetHints(
             (list, "Choose a policy to edit its scope and requirements. Select a property to see its description."),
-            (add, "Create a policy with the default requirements. Give each policy a unique name."),
+            (add, "Create a policy requiring TLS 1.2 or later. Give each policy a unique name."),
             (remove, "Remove the selected policy from the list. Apply Policies saves the removal."),
+            (sets, "Choose a requirement set to edit. A plus sign allows later TLS versions."),
+            (addSet, "Copy this set to define another acceptable combination of TLS requirements."),
+            (removeSet, "Remove this combination of TLS requirements from the selected policy."),
             (apply, "Save the edited policies and evaluate enabled policies against matching observations."),
             (export, "Save a configuration file including pending policy edits without applying them to the viewer."));
         tools.Controls.Add(add);
         tools.Controls.Add(remove);
         tools.Controls.Add(apply);
         tools.Controls.Add(export);
-        var root = ResultsLayout(4, contentRow: 2);
+        tools.Controls.Add(note);
+        var root = ResultsLayout(3, contentRow: 1);
         root.Controls.Add(tools, 0, 0);
-        root.Controls.Add(note, 0, 1);
-        root.Controls.Add(Status, 0, 3);
+        root.Controls.Add(Status, 0, 2);
         var split = UiLayout.Split(Orientation.Vertical, new(1200, 600), 428, firstMinimum: 260, secondMinimum: 350);
-        var editRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        var editRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         editRoot.ColumnStyles.Add(new(SizeType.Percent, 100));
-        editRoot.RowStyles.Add(new(SizeType.Absolute, 105));
+        editRoot.RowStyles.Add(new(SizeType.Absolute));
+        editRoot.RowStyles.Add(new(SizeType.AutoSize));
         editRoot.RowStyles.Add(new(SizeType.Percent, 100));
+        sets.AutoFitItems();
+        setTools.Controls.AddRange([sets, addSet, removeSet]);
         editRoot.Controls.Add(list, 0, 0);
-        editRoot.Controls.Add(editor, 0, 1);
+        editRoot.Controls.Add(setTools, 0, 1);
+        editRoot.Controls.Add(editor, 0, 2);
         split.Panel1.Controls.Add(editRoot);
+
+        // Leave room for editable rows at compact window sizes and enlarged text scales.
+        void FitEditor()
+        {
+            var available = split.ClientSize.Width - split.Panel2MinSize - split.SplitterWidth;
+            var label = TextRenderer.MeasureText("Server Signature IDs", editor.Font).Width + LogicalToDeviceUnits(26);
+            if (available > 0)
+                split.Panel1MinSize = Math.Min(available, 2 * label + SystemInformation.VerticalScrollBarWidth);
+            var rows = Math.Clamp(split.Height / (4 * list.ItemHeight), 1, 4);
+            editRoot.RowStyles[0].Height = Math.Clamp(list.Items.Count, 1, rows) * list.ItemHeight +
+                list.Margin.Vertical + SystemInformation.BorderSize.Height * 2;
+        }
+        split.Resize += (_, _) => FitEditor();
+        list.FontChanged += (_, _) => FitEditor();
+        editor.DpiChangedAfterParent += (_, _) => FitEditor();
+        editor.SizeChanged += (_, _) => editor.HelpVisible = editor.Height >= 9 * editor.Font.Height;
+        FitEditor();
+
         foreach (var table in new[] { grid, examples })
             ResultGrid.Configure(table);
         foreach (var column in new[]
@@ -90,7 +134,7 @@ internal sealed class PoliciesView : JournalView
             examples.Columns.Add(column);
         ConfigureColumns(grid);
         ConfigureColumns(examples);
-        var right = UiLayout.Split(Orientation.Horizontal, new(800, 600), 340);
+        var right = UiLayout.Split(Orientation.Horizontal, new(800, 600), 360);
         var tabs = new WorkspaceTabs { Dock = DockStyle.Fill };
         foreach (var (name, table) in new[] { ("Policy Results", grid), ("Evidence Examples", examples) })
         {
@@ -101,22 +145,67 @@ internal sealed class PoliciesView : JournalView
         right.Panel1.Controls.Add(tabs);
         right.Panel2.Controls.Add(details);
         split.Panel2.Controls.Add(right);
-        root.Controls.Add(split, 0, 2);
+        root.Controls.Add(split, 0, 1);
         Controls.Add(root);
         grid.SetEmptyState("Policy Results Need Observations", "Connect to a capture to evaluate the enabled policies.",
             "Connect…", Connect);
         examples.SetEmptyState("Select a Policy Result",
             "Observed violations and insufficient evidence are listed separately.");
-        UpdateList();
-        list.SelectedIndexChanged += (_, _) => Selection();
+        list.SelectedIndexChanged += (_, _) =>
+        {
+            FitEditor();
+            Selection();
+        };
         grid.CurrentCellChanged += (_, _) => ResultSelection();
         examples.CurrentCellChanged += (_, _) => ExampleSelection();
-        void Edited(int selected)
+        void Edited() => Status.Text = "Policy edits are pending. Apply Policies to save and evaluate.";
+        sets.SelectedIndexChanged += (_, _) =>
         {
-            UpdateList(selected);
-            Status.Text = "Policy edits are pending. Apply Policies to save and evaluate.";
-        }
-        editor.PropertyValueChanged += (_, _) => Edited(list.SelectedIndex);
+            if (list.SelectedItem is CryptoPolicy policy && sets.SelectedIndex >= 0)
+                editor.SelectedObject = sets.SelectedIndex == 0 ? policy :
+                    new AlternativeEditor(policy, policy.TlsAlternatives[sets.SelectedIndex - 1]);
+        };
+
+        // Refresh only the labels affected by an edit so the selected set stays in view.
+        editor.PropertyValueChanged += (_, e) =>
+        {
+            var property = e.ChangedItem?.PropertyDescriptor?.Name;
+            if (property == nameof(CryptoPolicy.Name))
+            {
+                var index = sets.SelectedIndex;
+                list.Items[list.SelectedIndex] = list.SelectedItem!;
+                sets.SelectedIndex = index;
+            }
+            else if (property == nameof(CryptoPolicy.Protocol))
+                Selection();
+            else if (property is nameof(CryptoPolicy.MinimumTls) or nameof(CryptoPolicy.ExactTls) &&
+                list.SelectedItem is CryptoPolicy policy)
+            {
+                var index = sets.SelectedIndex;
+                sets.Items[index] = SetLabel(index, policy.TlsSets().ElementAt(index));
+                sets.FitItems();
+            }
+            Edited();
+        };
+        addSet.Click += (_, _) =>
+        {
+            if (list.SelectedItem is not CryptoPolicy policy || sets.SelectedIndex < 0)
+                return;
+            policy.TlsAlternatives.Add(policy.TlsSets().ElementAt(sets.SelectedIndex).Copy());
+            Selection(policy.TlsAlternatives.Count);
+            Edited();
+        };
+        removeSet.Click += (_, _) =>
+        {
+            if (list.SelectedItem is not CryptoPolicy policy || policy.TlsAlternatives.Count == 0)
+                return;
+            var index = sets.SelectedIndex;
+            if (index == 0)
+                policy.TlsAlternatives[0].CopyTo(policy);
+            policy.TlsAlternatives.RemoveAt(Math.Max(0, index - 1));
+            Selection(Math.Min(index, policy.TlsAlternatives.Count));
+            Edited();
+        };
         add.Click += (_, _) =>
         {
             if (candidates.Count >= PolicyEvaluator.MaximumPolicies)
@@ -124,8 +213,11 @@ internal sealed class PoliciesView : JournalView
             var number = 1;
             while (candidates.Any(policy => policy.Name == "Policy " + number))
                 ++number;
-            candidates.Add(new() { Name = "Policy " + number });
-            Edited(candidates.Count - 1);
+            var policy = new CryptoPolicy { Name = "Policy " + number };
+            new TlsRequirements().CopyTo(policy);
+            candidates.Add(policy);
+            UpdateList(candidates.Count - 1);
+            Edited();
         };
         remove.Click += (_, _) =>
         {
@@ -133,7 +225,8 @@ internal sealed class PoliciesView : JournalView
                 return;
             var index = list.SelectedIndex;
             candidates.RemoveAt(index);
-            Edited(Math.Min(index, candidates.Count - 1));
+            UpdateList(Math.Min(index, candidates.Count - 1));
+            Edited();
         };
         apply.Click += (_, _) => ApplyPolicies(null);
         export.Click += (_, _) =>
@@ -158,7 +251,7 @@ internal sealed class PoliciesView : JournalView
             e.SuppressKeyPress = true;
             OpenExample(row.Index);
         };
-        Selection();
+        UpdateList();
     }
 
     private void UpdateList(int selected = 0)
@@ -167,13 +260,36 @@ internal sealed class PoliciesView : JournalView
         list.Items.Clear();
         list.Items.AddRange(candidates.Cast<object>().ToArray());
         list.EndUpdate();
-        list.SelectedIndex = candidates.Count > 0 ? Math.Clamp(selected, 0, candidates.Count - 1) : -1;
+        if (candidates.Count == 0)
+            Selection();
+        else
+            list.SelectedIndex = Math.Clamp(selected, 0, candidates.Count - 1);
     }
 
-    private void Selection()
+    private static string SetLabel(int index, TlsRequirements set) => $"Set {index + 1} · {set.VersionLabel()}";
+
+    private void Selection(int setIndex = 0)
     {
-        editor.SelectedObject = list.SelectedItem;
         remove.Enabled = list.SelectedIndex >= 0;
+        sets.Items.Clear();
+        if (list.SelectedItem is not CryptoPolicy { Protocol: PolicyProtocol.Tls } policy)
+        {
+            setTools.Visible = false;
+            note.Text = "Matching protocol policies apply. Missing evidence is separate from observed violations.";
+            editor.SelectedObject = list.SelectedItem;
+            return;
+        }
+
+        // Present the negotiated version alongside the same set number used in findings.
+        note.Text = "All checks in one set must pass. All sets share the same scope.";
+        foreach (var (index, set) in policy.TlsSets().Index())
+            sets.Items.Add(SetLabel(index, set));
+        sets.FitItems();
+        sets.SelectedIndex = setIndex;
+        addSet.Enabled = sets.Items.Count < CryptoPolicy.MaximumTlsSets;
+        removeSet.Visible = sets.Items.Count > 1;
+        setTools.Visible = true;
+        editor.Refresh();
     }
 
     private void ApplyPolicies(string? exportPath)
@@ -226,8 +342,8 @@ internal sealed class PoliciesView : JournalView
             grid.Rows[index].Tag = row;
         }
         Status.Text = $"{snapshot.PolicyObservations:N0} applicable observations · " +
-            $"{results.Count:N0} enabled policies · Representative evidence examples are capped at " +
-            $"{PqcInsights.MaximumPolicyExamples} per policy.";
+            $"{results.Count:N0} enabled {(results.Count == 1 ? "policy" : "policies")} · " +
+            $"Up to {PqcInsights.MaximumPolicyExamples} examples per policy";
         grid.SetEmptyState(results.Count == 0 ? "No Enabled Policies" : "No Policy Observations",
             "Add or enable a policy, or widen the time range to evaluate more observations.");
         ResultSelection();

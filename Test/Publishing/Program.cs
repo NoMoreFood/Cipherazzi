@@ -362,7 +362,12 @@ try
     {
         new CryptoPolicy { Name = "Migration" },
         new CryptoPolicy { Name = "Completion", RequirePostQuantumKeyExchange = false },
-        new CryptoPolicy { Name = "Version", RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false },
+        new CryptoPolicy
+        {
+            Name = "Approved TLS", ExactTls = true, AllowedTlsCiphers = "0xc02f",
+            RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false,
+            TlsAlternatives = { new() { MinimumTls = 772, ExactTls = true, AllowedTlsCiphers = "0x1301,0x1302" } }
+        },
         new CryptoPolicy { Name = "Strong TLS", MinimumTls = 772,
             RequirePostQuantumKeyExchange = false, RequireEndpointCompletion = false }
     };
@@ -511,6 +516,13 @@ try
             value.GetProperty("payload").GetProperty("endpoint_event_id").GetString()?.Length > 0 &&
             value.GetProperty("payload").GetProperty("evidence_source").GetString() == "Endpoint"),
         "Endpoint-only collection publishes scoped policy evidence without inventing a packet observation");
+    var tlsResults = plain.Messages.Skip(beforeEndpointPolicies).Select(Receiver.Envelope)
+        .Select(value => value.GetProperty("payload")).Where(payload =>
+            payload.GetProperty("policy").GetString() == "Approved TLS").ToArray();
+    Check(tlsResults.Length == 2 && tlsResults.Any(payload => payload.GetProperty("status").GetString() == "Pass" &&
+        payload.GetProperty("issue_count").GetInt32() == 0) && tlsResults.Any(payload =>
+            payload.GetProperty("status").GetString() == "Insufficient evidence"),
+        "Alternative TLS sets publish one result per endpoint and distinguish missing cipher evidence");
     await Run(publisher, "--source", endpointJournal, "--syslog", tcp, "--allow-plaintext-syslog", "--unregister");
 
     var beforeConnectionEvidence = plain.Messages.Count;

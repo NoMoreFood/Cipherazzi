@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.IO.Enumeration;
+using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
 
@@ -11,7 +12,89 @@ public enum PolicyCertificateRole { Server, Client, Both }
 [TypeConverter(typeof(PolicyProtocolConverter))]
 public enum PolicyProtocol { Tls, Ssh, Smb, WireGuard, IkeV2, OpenVpn, Ldap, Application, Identity }
 
-public sealed class CryptoPolicy : ICustomTypeDescriptor
+public class TlsRequirements
+{
+    [Category("Allowed TLS Settings"), DisplayName("TLS Version"), TypeConverter(typeof(TlsVersionConverter)),
+        Description("Minimum unless Exact Version is on.")]
+    public int MinimumTls { get; set; } = CryptoPolicy.Tls12Version;
+    [Category("Allowed TLS Settings"), DisplayName("Exact Version"),
+        Description("Accept only the selected TLS version.")]
+    public bool ExactTls { get; set; }
+    [Category("Allowed TLS Settings"), DisplayName("Allow Cipher IDs"),
+        Description("Enter IDs like 0x1301,0x1302 or leave blank for any.")]
+    public string AllowedTlsCiphers { get; set; } = "";
+    [Category("Allowed TLS Settings"), DisplayName("Block Cipher IDs"),
+        Description("Block negotiated suites by ID, ignoring offers.")]
+    public string ProhibitedTlsCiphers { get; set; } = "";
+    [Category("Allowed TLS Settings"), DisplayName("Min. Key Bits"),
+        Description("Minimum symmetric key size. Zero skips this check.")]
+    public int MinimumTlsKeyBits { get; set; }
+    [Category("Key Establishment"), DisplayName("Require PQ Keys"),
+        Description("Require post-quantum or hybrid key establishment for matching connections.")]
+    public bool RequirePostQuantumKeyExchange { get; set; }
+    [Category("Key Establishment"), DisplayName("Standardized"),
+        Description("Require a standardized PQ group when a PQ group is selected.")]
+    public bool RequireStandardizedPqGroup { get; set; }
+    [Category("Key Establishment"), DisplayName("Group IDs"),
+        Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
+    public string AllowedGroups { get; set; } = "";
+    [Category("Key Establishment"), DisplayName("Forward Secrecy"),
+        Description("Require an ephemeral key exchange. A selected PSK alone is insufficient.")]
+    public bool RequireForwardSecrecy { get; set; }
+    [Category("Authentication"), DisplayName("PQ Server Signature"),
+        Description("Require fully post-quantum server authentication during the handshake.")]
+    public bool RequirePostQuantumServerAuthentication { get; set; }
+    [Category("Authentication"), DisplayName("PQ Client Signature"),
+        Description("Require fully post-quantum client authentication during the handshake.")]
+    public bool RequirePostQuantumClientAuthentication { get; set; }
+    [Category("Authentication"), DisplayName("Server Signature IDs"),
+        Description("Comma-separated server CertificateVerify scheme IDs. Empty permits any.")]
+    public string AllowedServerSignatures { get; set; } = "";
+    [Category("Authentication"), DisplayName("Client Signature IDs"),
+        Description("Comma-separated client CertificateVerify scheme IDs. Empty permits any.")]
+    public string AllowedClientSignatures { get; set; } = "";
+    [Category("Certificates"), DisplayName("Certificate Role"),
+        Description("Apply certificate requirements to the server, the client or both.")]
+    public PolicyCertificateRole CertificateRole { get; set; } = PolicyCertificateRole.Server;
+    [Category("Certificates"), DisplayName("Require Evidence"),
+        Description("Evaluate the certificates presented in the selected role; trust is separate.")]
+    public bool RequireCertificateEvidence { get; set; }
+    [Category("Certificates"), DisplayName("PQ Chain Signatures"),
+        Description("Require PQ signatures on every observed certificate in the selected role.")]
+    public bool RequirePostQuantumCertificateSignatures { get; set; }
+    [Category("Certificates"), DisplayName("Public-Key OIDs"),
+        Description("Comma-separated public-key algorithm OIDs. Empty permits any.")]
+    public string AllowedCertificateKeys { get; set; } = "";
+    [Category("Certificates"), DisplayName("Signature OIDs"),
+        Description("Comma-separated certificate signature OIDs. Empty permits any.")]
+    public string AllowedCertificateSignatures { get; set; } = "";
+    [Category("Evidence"), DisplayName("Confirm Completion"),
+        Description("Require an endpoint report confirming that the handshake completed successfully.")]
+    public bool RequireEndpointCompletion { get; set; }
+    [Category("Evidence"), DisplayName("Verify Peer"),
+        Description("Require the reporting endpoint to state that peer verification succeeded.")]
+    public bool RequirePeerVerification { get; set; }
+
+    public string VersionLabel() => TlsVersionConverter.Name(MinimumTls) + (ExactTls ? "" : "+");
+
+    internal static readonly PropertyInfo[] Properties = typeof(TlsRequirements).GetProperties();
+
+    // Copy only the requirements, even when the first set belongs to a scoped policy.
+    public void CopyTo(TlsRequirements target)
+    {
+        foreach (var property in Properties)
+            property.SetValue(target, property.GetValue(this));
+    }
+
+    public TlsRequirements Copy()
+    {
+        var copy = new TlsRequirements();
+        CopyTo(copy);
+        return copy;
+    }
+}
+
+public sealed class CryptoPolicy : TlsRequirements, ICustomTypeDescriptor
 {
     public const int Ssl30Version = 0x0300;
     public const int Tls10Version = 0x0301;
@@ -50,63 +133,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     [Category("Scope"), DisplayName("Process Role"),
         Description("Which local process is considered when matching the process scope.")]
     public PolicyEndpoint ProcessRole { get; set; } = PolicyEndpoint.Either;
-    [Category("Key Establishment"), DisplayName("Require PQ Keys"),
-        Description("Require post-quantum or hybrid key establishment for matching connections.")]
-    public bool RequirePostQuantumKeyExchange { get; set; } = true;
-    [Category("Key Establishment"), DisplayName("Standardized"),
-        Description("Require a standardized PQ group when a PQ group is selected.")]
-    public bool RequireStandardizedPqGroup { get; set; } = true;
-    [Category("Key Establishment"), DisplayName("Group IDs"),
-        Description("Comma-separated TLS group IDs, decimal or 0x hexadecimal. Empty permits any.")]
-    public string AllowedGroups { get; set; } = "";
-    [Category("Protocol"), DisplayName("Allow Cipher IDs"),
-        Description("Approved selected TLS cipher suite IDs, decimal or hexadecimal. Empty permits any.")]
-    public string AllowedTlsCiphers { get; set; } = "";
-    [Category("Protocol"), DisplayName("Block Cipher IDs"),
-        Description("Rejected selected TLS cipher suite IDs. Client offers alone cannot violate this rule.")]
-    public string ProhibitedTlsCiphers { get; set; } = "";
-    [Category("Protocol"), DisplayName("Min. Key Bits"),
-        Description("Minimum nominal symmetric key size. Set to zero to skip this check.")]
-    public int MinimumTlsKeyBits { get; set; }
-    [Category("Key Establishment"), DisplayName("Forward Secrecy"),
-        Description("Require an ephemeral key exchange. A selected PSK alone is insufficient.")]
-    public bool RequireForwardSecrecy { get; set; }
-    [Category("Protocol"), DisplayName("Minimum TLS"), TypeConverter(typeof(TlsVersionConverter)),
-        Description("Flag connections that negotiate a TLS version below this minimum.")]
-    public int MinimumTls { get; set; } = Tls12Version;
-    [Category("Authentication"), DisplayName("PQ Server Signature"),
-        Description("Require fully post-quantum server authentication during the handshake.")]
-    public bool RequirePostQuantumServerAuthentication { get; set; }
-    [Category("Authentication"), DisplayName("PQ Client Signature"),
-        Description("Require fully post-quantum client authentication during the handshake.")]
-    public bool RequirePostQuantumClientAuthentication { get; set; }
-    [Category("Authentication"), DisplayName("Server Signature IDs"),
-        Description("Comma-separated server CertificateVerify scheme IDs. Empty permits any.")]
-    public string AllowedServerSignatures { get; set; } = "";
-    [Category("Authentication"), DisplayName("Client Signature IDs"),
-        Description("Comma-separated client CertificateVerify scheme IDs. Empty permits any.")]
-    public string AllowedClientSignatures { get; set; } = "";
-    [Category("Certificates"), DisplayName("Certificate Role"),
-        Description("Apply certificate requirements to the server, the client or both.")]
-    public PolicyCertificateRole CertificateRole { get; set; } = PolicyCertificateRole.Server;
-    [Category("Certificates"), DisplayName("Require Evidence"),
-        Description("Evaluate the certificates presented in the selected role; trust is separate.")]
-    public bool RequireCertificateEvidence { get; set; }
-    [Category("Certificates"), DisplayName("PQ Chain Signatures"),
-        Description("Require PQ signatures on every observed certificate in the selected role.")]
-    public bool RequirePostQuantumCertificateSignatures { get; set; }
-    [Category("Certificates"), DisplayName("Public-Key OIDs"),
-        Description("Comma-separated public-key algorithm OIDs. Empty permits any.")]
-    public string AllowedCertificateKeys { get; set; } = "";
-    [Category("Certificates"), DisplayName("Signature OIDs"),
-        Description("Comma-separated certificate signature OIDs. Empty permits any.")]
-    public string AllowedCertificateSignatures { get; set; } = "";
-    [Category("Evidence"), DisplayName("Confirm Completion"),
-        Description("Require an endpoint report confirming that the handshake completed successfully.")]
-    public bool RequireEndpointCompletion { get; set; } = true;
-    [Category("Evidence"), DisplayName("Verify Peer"),
-        Description("Require the reporting endpoint to state that peer verification succeeded.")]
-    public bool RequirePeerVerification { get; set; }
+
     [Category("Server Identity"), DisplayName("First Use"),
         Description("Flag the first visible TLS or SSH key for a service in retained collector history.")]
     public bool FlagFirstKey { get; set; }
@@ -191,7 +218,25 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         Description("Approved selected TLS control-channel cipher names; independent of the encrypted data channel.")]
     public string AllowedOpenVpnControlCiphers { get; set; } = "";
 
-    public CryptoPolicy Clone() => (CryptoPolicy)MemberwiseClone();
+    public const int MaximumTlsSets = 32;
+    [Browsable(false)]
+    public List<TlsRequirements> TlsAlternatives { get; private set; } = [];
+
+    public CryptoPolicy()
+    {
+        RequirePostQuantumKeyExchange = true;
+        RequireStandardizedPqGroup = true;
+        RequireEndpointCompletion = true;
+    }
+
+    public IEnumerable<TlsRequirements> TlsSets() => TlsAlternatives.Prepend(this);
+
+    public CryptoPolicy Clone()
+    {
+        var copy = (CryptoPolicy)MemberwiseClone();
+        copy.TlsAlternatives = TlsAlternatives.ConvertAll(set => set.Copy());
+        return copy;
+    }
 
     // Present only requirements applicable to the selected protocol in the native property editor.
     AttributeCollection ICustomTypeDescriptor.GetAttributes() => TypeDescriptor.GetAttributes(this, true);
@@ -199,7 +244,8 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     string? ICustomTypeDescriptor.GetComponentName() => TypeDescriptor.GetComponentName(this, true);
     TypeConverter ICustomTypeDescriptor.GetConverter() => TypeDescriptor.GetConverter(this, true);
     EventDescriptor? ICustomTypeDescriptor.GetDefaultEvent() => TypeDescriptor.GetDefaultEvent(this, true);
-    PropertyDescriptor? ICustomTypeDescriptor.GetDefaultProperty() => TypeDescriptor.GetDefaultProperty(this, true);
+    PropertyDescriptor? ICustomTypeDescriptor.GetDefaultProperty() => Protocol == PolicyProtocol.Tls ?
+        VisibleProperties(null)[nameof(MinimumTls)] : TypeDescriptor.GetDefaultProperty(this, true);
     object? ICustomTypeDescriptor.GetEditor(Type editorBaseType) =>
         TypeDescriptor.GetEditor(this, editorBaseType, true);
     EventDescriptorCollection ICustomTypeDescriptor.GetEvents() => TypeDescriptor.GetEvents(this, true);
@@ -214,8 +260,7 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
         .GetProperties(this, attributes ?? [], true).Cast<PropertyDescriptor>().Where(property =>
             property.Category is "Identity" or "Scope" || Protocol switch
             {
-                PolicyProtocol.Tls => property.Category is "Key Establishment" or "Protocol" or "Authentication" or
-                    "Certificates" or "Evidence",
+                PolicyProtocol.Tls => TlsProperties.ContainsKey(AttributeName(property.Name)),
                 PolicyProtocol.Identity => property.Category == "Server Identity",
                 PolicyProtocol.Application => property.Category == "Application",
                 PolicyProtocol.Ssh => property.Category == "SSH",
@@ -223,7 +268,10 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
                 PolicyProtocol.Ldap => property.Category == "LDAP",
                 PolicyProtocol.OpenVpn => property.Category is "VPN" or "OpenVPN Control",
                 _ => property.Category == "VPN"
-            }).ToArray(), readOnly: true);
+            }).Select(property => TlsAlternatives.Count > 0 && property.Name == nameof(Protocol) ?
+                TypeDescriptor.CreateProperty(typeof(CryptoPolicy), property, ReadOnlyAttribute.Yes,
+                    new DescriptionAttribute("Remove extra TLS sets to change the protocol.")) : property)
+            .ToArray(), readOnly: true);
 
     internal string[] NamedAlgorithmLists() =>
         [AllowedSshKeyExchanges, AllowedSshHostKeys, AllowedSshCiphers, AllowedSshMacs,
@@ -235,21 +283,39 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
             new[] { Computer, Process,
             ServerName }.Any(value => string.IsNullOrWhiteSpace(value) || value.Length > MaximumScopeLength))
             throw new InvalidDataException("Supply a policy name and scopes of at most 256 characters.");
-        if (MinimumTls is < Ssl30Version or > Tls13Version || MinimumOpenVpnTls is < Ssl30Version or > Tls13Version ||
-            !Enum.IsDefined(Protocol) || !Enum.IsDefined(ProcessRole) || !Enum.IsDefined(CertificateRole))
+        if (MinimumOpenVpnTls is < Ssl30Version or > Tls13Version ||
+            !Enum.IsDefined(Protocol) || !Enum.IsDefined(ProcessRole))
             throw new InvalidDataException("Choose a supported protocol and endpoint role.");
-        if (MinimumTlsKeyBits is < 0 or > MaximumKeyBits ||
-            MinimumSshHostKeyBits is < 0 or > MaximumKeyBits || MinimumVpnKeyBits is < 0 or > MaximumKeyBits ||
+        if (MinimumSshHostKeyBits is < 0 or > MaximumKeyBits || MinimumVpnKeyBits is < 0 or > MaximumKeyBits ||
             MinimumSmbDialect is not (0 or Smb202Dialect or Smb210Dialect or Smb300Dialect or Smb302Dialect or
                 Smb311Dialect))
             throw new InvalidDataException("Choose a supported SMB dialect and key sizes between 0 and 65536 bits.");
-        if (Ids(AllowedTlsCiphers).Overlaps(Ids(ProhibitedTlsCiphers)))
-            throw new InvalidDataException("A TLS cipher cannot be both allowed and prohibited.");
-        foreach (var value in new[] { AllowedGroups, AllowedServerSignatures, AllowedClientSignatures,
-            AllowedSmbCiphers, AllowedSmbSigningAlgorithms })
-            _ = Ids(value);
-        foreach (var value in new[] { AllowedCertificateKeys, AllowedCertificateSignatures })
-            _ = Oids(value);
+        if (TlsAlternatives.Count >= MaximumTlsSets)
+            throw new InvalidDataException($"A policy supports at most {MaximumTlsSets} TLS requirement sets.");
+        if (TlsAlternatives.Count > 0 && Protocol != PolicyProtocol.Tls)
+            throw new InvalidDataException("Only TLS policies support multiple TLS requirement sets.");
+        foreach (var (index, set) in TlsSets().Index())
+        {
+            try
+            {
+                if (set.MinimumTls is < Ssl30Version or > Tls13Version || !Enum.IsDefined(set.CertificateRole) ||
+                    set.MinimumTlsKeyBits is < 0 or > MaximumKeyBits)
+                    throw new InvalidDataException("Choose a valid TLS version, certificate role and key size.");
+                if (Ids(set.AllowedTlsCiphers).Overlaps(Ids(set.ProhibitedTlsCiphers)))
+                    throw new InvalidDataException("A TLS cipher cannot be both allowed and prohibited.");
+                _ = Ids(set.AllowedGroups);
+                _ = Ids(set.AllowedServerSignatures);
+                _ = Ids(set.AllowedClientSignatures);
+                _ = Oids(set.AllowedCertificateKeys);
+                _ = Oids(set.AllowedCertificateSignatures);
+            }
+            catch (InvalidDataException error)
+            {
+                throw new InvalidDataException($"{Name}, set {index + 1}: {error.Message}", error);
+            }
+        }
+        _ = Ids(AllowedSmbCiphers);
+        _ = Ids(AllowedSmbSigningAlgorithms);
         foreach (var value in NamedAlgorithmLists())
             _ = Names(value);
         if (ExpiryWarningDays is < 0 or > 36500)
@@ -346,24 +412,73 @@ public sealed class CryptoPolicy : ICustomTypeDescriptor
     }
 
     private static string AttributeName(string name) => char.ToLowerInvariant(name[0]) + name[1..];
-    private static readonly (string Name, System.Reflection.PropertyInfo Property)[] XmlProperties =
-        typeof(CryptoPolicy).GetProperties().Select(property => (AttributeName(property.Name), property)).ToArray();
-    private static readonly HashSet<string> XmlNames = XmlProperties.Select(item => item.Name).ToHashSet();
+    private static readonly Dictionary<string, PropertyInfo> XmlProperties = typeof(CryptoPolicy).GetProperties()
+        .Where(property => property.SetMethod?.IsPublic == true)
+        .ToDictionary(property => AttributeName(property.Name));
+    private static readonly Dictionary<string, PropertyInfo> TlsProperties =
+        Properties.ToDictionary(property => AttributeName(property.Name));
+    private static readonly Dictionary<string, PropertyInfo> ScopeProperties = XmlProperties
+        .Where(item => item.Value.GetCustomAttribute<CategoryAttribute>()?.Category is "Identity" or "Scope")
+        .ToDictionary();
 
-    public XElement ToXml() => new("policy", XmlProperties.Select(item =>
-        new XAttribute(item.Name, item.Property.GetValue(this)!)));
+    public XElement ToXml()
+    {
+        // Keep a single set inline. With alternatives, each child describes one complete set.
+        var grouped = TlsAlternatives.Count > 0;
+        var element = new XElement("policy", (grouped ? ScopeProperties : XmlProperties)
+            .Select(item => new XAttribute(item.Key, item.Value.GetValue(this)!)));
+        if (!grouped)
+            return element;
+
+        var defaults = new TlsRequirements();
+        foreach (var set in TlsSets())
+        {
+            var child = new XElement("tls");
+            foreach (var (name, property) in TlsProperties)
+            {
+                var value = property.GetValue(set)!;
+                if (property.Name == nameof(MinimumTls) || !value.Equals(property.GetValue(defaults)))
+                    child.Add(new XAttribute(name, value));
+            }
+            element.Add(child);
+        }
+        return element;
+    }
 
     public static CryptoPolicy FromXml(XElement element)
     {
-        var policy = new CryptoPolicy();
-        if (element.Name != "policy" || ConfigurationXml.HasUnexpectedContent(element, XmlNames))
-            throw new InvalidDataException("A policy contains an unknown setting.");
-        foreach (var (name, property) in XmlProperties)
+        static void Read(XElement source, TlsRequirements target, Dictionary<string, PropertyInfo> properties)
         {
-            if (element.Attribute(name) is not { } attribute)
-                continue;
-            var value = TypeDescriptor.GetConverter(property.PropertyType).ConvertFromInvariantString(attribute.Value);
-            property.SetValue(policy, value);
+            foreach (var attribute in source.Attributes())
+            {
+                var property = properties[attribute.Name.LocalName];
+                var converter = TypeDescriptor.GetConverter(property.PropertyType);
+                property.SetValue(target, converter.ConvertFromInvariantString(attribute.Value));
+            }
+        }
+
+        var properties = element.HasElements ? ScopeProperties : XmlProperties;
+        if (element.Name != "policy" || ConfigurationXml.HasUnexpectedContent(element, properties.Keys, "tls"))
+            throw new InvalidDataException("A policy contains an unknown or misplaced setting.");
+        var policy = new CryptoPolicy();
+        Read(element, policy, properties);
+        if (element.HasElements)
+        {
+            // A grouped policy shares scope only. Never apply an implicit fallback set.
+            if (policy.Protocol != PolicyProtocol.Tls)
+                throw new InvalidDataException("TLS requirement sets need a TLS policy.");
+            foreach (var (index, child) in element.Elements("tls").Index())
+            {
+                if (child.Attribute("minimumTls") is null ||
+                    ConfigurationXml.HasUnexpectedContent(child, TlsProperties.Keys))
+                    throw new InvalidDataException("Each TLS set needs a version and only TLS requirements.");
+                var set = new TlsRequirements();
+                Read(child, set, TlsProperties);
+                if (index == 0)
+                    set.CopyTo(policy);
+                else
+                    policy.TlsAlternatives.Add(set);
+            }
         }
         policy.Validate();
         return policy;
@@ -392,6 +507,7 @@ public sealed class TlsVersionConverter : Int32Converter
         CryptoPolicy.Ssl30Version, CryptoPolicy.Tls10Version, CryptoPolicy.Tls11Version,
         CryptoPolicy.Tls12Version, CryptoPolicy.Tls13Version
     ];
+    internal static string Name(int version) => Names[Array.IndexOf(Versions, version)];
     internal static int? FromName(string name) =>
         Array.IndexOf(Names, name) is >= 0 and var index ? Versions[index] : null;
 
@@ -417,10 +533,37 @@ public sealed record PolicyResult(string Name, string Status, List<PolicyIssue> 
 
 internal sealed class CompiledPolicy
 {
+    private sealed class TlsSet(TlsRequirements rule, int number)
+    {
+        public readonly TlsRequirements Rule = rule;
+        public readonly string Label = $"Set {number} ({rule.VersionLabel()})";
+        public readonly string VersionMismatch = rule.ExactTls ?
+            $"Selected TLS version must be {rule.VersionLabel()}" : "TLS version below policy minimum";
+        public readonly HashSet<int> AllowedCiphers = CryptoPolicy.Ids(rule.AllowedTlsCiphers);
+        public readonly HashSet<int> ProhibitedCiphers = CryptoPolicy.Ids(rule.ProhibitedTlsCiphers);
+        public readonly HashSet<int> Groups = CryptoPolicy.Ids(rule.AllowedGroups);
+        public readonly HashSet<int> ServerSignatures = CryptoPolicy.Ids(rule.AllowedServerSignatures);
+        public readonly HashSet<int> ClientSignatures = CryptoPolicy.Ids(rule.AllowedClientSignatures);
+        public readonly HashSet<string> CertificateKeys = CryptoPolicy.Oids(rule.AllowedCertificateKeys);
+        public readonly HashSet<string> CertificateSignatures = CryptoPolicy.Oids(rule.AllowedCertificateSignatures);
+
+        public bool? MatchesVersion(FlowEvidence flow)
+        {
+            if (flow.Tls > 0)
+                return Rule.ExactTls ? flow.Tls == Rule.MinimumTls : flow.Tls >= Rule.MinimumTls;
+
+            // QUIC establishes a TLS 1.3 minimum, even when the exact wire version is unavailable.
+            if (flow.Transport != "QUIC")
+                return null;
+            if (!Rule.ExactTls)
+                return true;
+            return Rule.MinimumTls < CryptoPolicy.Tls13Version ? false : null;
+        }
+    }
+
     public CryptoPolicy Policy { get; }
-    private readonly HashSet<int> groups, serverSignatures, clientSignatures;
-    private readonly HashSet<int> allowedCiphers, prohibitedCiphers;
-    private readonly HashSet<string> certificateKeys, certificateSignatures, expectedKeys;
+    private readonly TlsSet[] tlsSets;
+    private readonly HashSet<string> expectedKeys;
     private readonly Dictionary<string, HashSet<string>> protocolNames;
     private readonly Dictionary<string, HashSet<int>> protocolIds;
 
@@ -428,14 +571,9 @@ internal sealed class CompiledPolicy
     {
         Policy = policy.Clone();
         Policy.Validate();
-        allowedCiphers = CryptoPolicy.Ids(Policy.AllowedTlsCiphers);
-        prohibitedCiphers = CryptoPolicy.Ids(Policy.ProhibitedTlsCiphers);
-        groups = CryptoPolicy.Ids(Policy.AllowedGroups);
-        serverSignatures = CryptoPolicy.Ids(Policy.AllowedServerSignatures);
-        clientSignatures = CryptoPolicy.Ids(Policy.AllowedClientSignatures);
+        tlsSets = Policy.Protocol == PolicyProtocol.Tls ?
+            Policy.TlsSets().Select((set, index) => new TlsSet(set, index + 1)).ToArray() : [];
         expectedKeys = CryptoPolicy.Names(Policy.ExpectedServerKeys);
-        certificateKeys = CryptoPolicy.Oids(Policy.AllowedCertificateKeys);
-        certificateSignatures = CryptoPolicy.Oids(Policy.AllowedCertificateSignatures);
         protocolNames = Policy.NamedAlgorithmLists().Append(Policy.AllowedSshHostKeyFingerprints).Distinct()
             .ToDictionary(value => value, CryptoPolicy.Names);
         protocolIds = new[] { Policy.AllowedSmbCiphers, Policy.AllowedSmbSigningAlgorithms }.Distinct()
@@ -481,20 +619,55 @@ internal sealed class CompiledPolicy
         if (Policy.Protocol != PolicyProtocol.Tls)
             return EvaluateProtocol(flow, issues);
 
-        // QUIC guarantees a TLS 1.3 minimum even when its endpoint omits the exact wire version.
-        Require(issues, flow.Tls > 0 || flow.Transport == "QUIC",
-            flow.Tls > 0 ? flow.Tls >= Policy.MinimumTls :
-                flow.Transport == "QUIC" && Policy.MinimumTls <= CryptoPolicy.Tls13Version,
-            "Selected TLS version not observed", "TLS version below policy minimum");
-        if (allowedCiphers.Count > 0 || prohibitedCiphers.Count > 0)
+        // A connection must satisfy every requirement within one set.
+        if (tlsSets.Length == 1)
+        {
+            EvaluateTls(flow, tlsSets[0], tlsSets[0].MatchesVersion(flow), issues);
+            return Result(issues);
+        }
+
+        var rejected = new List<PolicyIssue>();
+        var incomplete = new List<PolicyIssue>();
+        var findings = new List<PolicyIssue>();
+        foreach (var set in tlsSets)
+        {
+            var version = set.MatchesVersion(flow);
+            if (version == false)
+                continue;
+
+            findings.Clear();
+            EvaluateTls(flow, set, version, findings);
+            if (findings.Count == 0)
+                return Result(issues);
+
+            // Report only missing evidence for sets that could still pass.
+            var failed = findings.Any(issue => issue.Status == PolicyResult.Violation);
+            foreach (var issue in findings)
+                if (!failed || issue.Status == PolicyResult.Violation)
+                    (failed ? rejected : incomplete).Add(new(issue.Status, $"{set.Label}: {issue.Message}"));
+        }
+        if (incomplete.Count > 0)
+            issues.AddRange(incomplete);
+        else if (rejected.Count > 0)
+            issues.AddRange(rejected);
+        else
+            issues.Add(new(PolicyResult.Violation, "Selected TLS version is outside all requirement sets"));
+        return Result(issues);
+    }
+
+    private static void EvaluateTls(FlowEvidence flow, TlsSet set, bool? version, List<PolicyIssue> issues)
+    {
+        var rule = set.Rule;
+        Require(issues, version.HasValue, version == true, "Selected TLS version not observed", set.VersionMismatch);
+        if (set.AllowedCiphers.Count > 0 || set.ProhibitedCiphers.Count > 0)
             Require(issues, flow.CipherId >= 0,
-                (allowedCiphers.Count == 0 || allowedCiphers.Contains(flow.CipherId)) &&
-                !prohibitedCiphers.Contains(flow.CipherId), "Cipher suite selection not observed",
+                (set.AllowedCiphers.Count == 0 || set.AllowedCiphers.Contains(flow.CipherId)) &&
+                !set.ProhibitedCiphers.Contains(flow.CipherId), "Cipher suite selection not observed",
                 "Selected TLS cipher suite is prohibited or outside the approved list");
-        if (Policy.MinimumTlsKeyBits > 0)
-            Require(issues, flow.KeyBits >= 0, flow.KeyBits >= Policy.MinimumTlsKeyBits,
+        if (rule.MinimumTlsKeyBits > 0)
+            Require(issues, flow.KeyBits >= 0, flow.KeyBits >= rule.MinimumTlsKeyBits,
                 "Symmetric key size unavailable", "TLS symmetric key size is below the minimum");
-        if (Policy.RequireForwardSecrecy)
+        if (rule.RequireForwardSecrecy)
         {
             // Evaluate the observed selection independently of completion or endpoint trust.
             var exchange = flow.Exchange;
@@ -507,25 +680,25 @@ internal sealed class CompiledPolicy
             Require(issues, ephemeral.HasValue, ephemeral == true, "Ephemeral key exchange not established",
                 "Selected key exchange lacks forward secrecy");
         }
-        if (Policy.RequirePostQuantumKeyExchange)
+        if (rule.RequirePostQuantumKeyExchange)
             Require(issues, flow.KeyClass is not ("Unknown" or "Not observed" or "PSK only"),
                 flow.KeyClass.Contains("post-quantum",
                 StringComparison.OrdinalIgnoreCase), "Key-establishment classification unavailable",
                 "Classical key establishment selected");
-        if (Policy.RequireStandardizedPqGroup && flow.KeyClass.Contains("post-quantum",
+        if (rule.RequireStandardizedPqGroup && flow.KeyClass.Contains("post-quantum",
             StringComparison.OrdinalIgnoreCase))
             Require(issues, flow.GroupStatus.Length > 0 && flow.GroupStatus != "Unknown",
                 flow.GroupStatus == "Standardized", "PQ group standardization status unavailable",
                 "PQ group is not standardized");
-        if (groups.Count > 0)
-            Require(issues, flow.GroupId >= 0, groups.Contains(flow.GroupId), "Selected group ID not observed",
+        if (set.Groups.Count > 0)
+            Require(issues, flow.GroupId >= 0, set.Groups.Contains(flow.GroupId), "Selected group ID not observed",
                 "Selected group is outside the approved list");
         foreach (var (required, status, observed, approved, label) in new[]
         {
-            (Policy.RequirePostQuantumServerAuthentication, flow.ServerAuth, flow.ServerSignatureIds,
-                serverSignatures, "Server"),
-            (Policy.RequirePostQuantumClientAuthentication, flow.ClientAuth, flow.ClientSignatureIds,
-                clientSignatures, "Client")
+            (rule.RequirePostQuantumServerAuthentication, flow.ServerAuth, flow.ServerSignatureIds,
+                set.ServerSignatures, "Server"),
+            (rule.RequirePostQuantumClientAuthentication, flow.ClientAuth, flow.ClientSignatureIds,
+                set.ClientSignatures, "Client")
         })
         {
             if (required)
@@ -536,14 +709,14 @@ internal sealed class CompiledPolicy
                     label + " signature scheme not observed", label + " signature scheme is outside the approved list");
         }
         var certificates = flow.Certificates.Where(certificate =>
-            Policy.CertificateRole == PolicyCertificateRole.Both ||
-            certificate.Role == (Policy.CertificateRole == PolicyCertificateRole.Server ?
+            rule.CertificateRole == PolicyCertificateRole.Both ||
+            certificate.Role == (rule.CertificateRole == PolicyCertificateRole.Server ?
                 "server" : "client")).ToList();
-        var certificateRule = Policy.RequireCertificateEvidence || Policy.RequirePostQuantumCertificateSignatures ||
-            certificateKeys.Count > 0 || certificateSignatures.Count > 0;
+        var certificateRule = rule.RequireCertificateEvidence || rule.RequirePostQuantumCertificateSignatures ||
+            set.CertificateKeys.Count > 0 || set.CertificateSignatures.Count > 0;
         if (certificateRule)
         {
-            foreach (var role in Policy.CertificateRole switch
+            foreach (var role in rule.CertificateRole switch
             {
                 PolicyCertificateRole.Both => new[] { "server", "client" },
                 PolicyCertificateRole.Client => new[] { "client" },
@@ -554,28 +727,28 @@ internal sealed class CompiledPolicy
         }
         foreach (var certificate in certificates)
         {
-            if (Policy.RequirePostQuantumCertificateSignatures)
+            if (rule.RequirePostQuantumCertificateSignatures)
                 Require(issues, certificate.SignatureClass is not ("" or "Unknown"),
                     certificate.SignatureClass == "Post-quantum",
                     "Certificate signature classification unavailable",
                         "Presented chain contains a classical signature");
-            if (certificateKeys.Count > 0)
-                Require(issues, certificate.KeyOid.Length > 0, certificateKeys.Contains(certificate.KeyOid),
+            if (set.CertificateKeys.Count > 0)
+                Require(issues, certificate.KeyOid.Length > 0, set.CertificateKeys.Contains(certificate.KeyOid),
                     "Certificate public-key OID unavailable",
                     "Certificate public-key algorithm is outside the approved list");
-            if (certificateSignatures.Count > 0)
+            if (set.CertificateSignatures.Count > 0)
                 Require(issues, certificate.SignatureOid.Length > 0,
-                    certificateSignatures.Contains(certificate.SignatureOid), "Certificate signature OID unavailable",
+                    set.CertificateSignatures.Contains(certificate.SignatureOid),
+                    "Certificate signature OID unavailable",
                     "Certificate signature algorithm is outside the approved list");
         }
-        if (Policy.RequireEndpointCompletion)
+        if (rule.RequireEndpointCompletion)
             Require(issues, flow.Completion != "Not confirmed", flow.Completion == "Completed",
                 "Endpoint handshake completion not reported", "Endpoint reported failure or conflicting outcomes");
-        if (Policy.RequirePeerVerification)
+        if (rule.RequirePeerVerification)
             Require(issues, flow.PeerVerification != "Not reported", flow.PeerVerification == "Verified",
                 "Endpoint peer verification not reported",
                 "Endpoint reported unverified or conflicting peer verification");
-        return Result(issues);
     }
 
     private PolicyResult EvaluateProtocol(FlowEvidence flow, List<PolicyIssue> issues)

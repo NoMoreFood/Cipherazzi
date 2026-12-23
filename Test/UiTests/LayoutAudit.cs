@@ -73,6 +73,13 @@ internal static class LayoutAudit
                                 table.Sort(table.Columns["Count"]!, System.ComponentModel.ListSortDirection.Descending);
                             }
                             Capture(window, $"{theme.ToLowerInvariant()}-{name}-tab-{index}", output, frames);
+                            if (index == 6)
+                            {
+                                var policies = Descendants(tabs.SelectedTab!).OfType<DataGridView>()
+                                    .Single(table => table.Name == "PolicyGrid");
+                                Require(policies.RowCount == 0 || policies.DisplayedRowCount(false) > 0,
+                                    "The policy results cannot display a complete row at this text scale.");
+                            }
                             if (index == 4)
                             {
                                 // Scroll the actual workspace to prove cohorts and their properties remain usable.

@@ -241,6 +241,17 @@ internal static class FailureRecovery
                 policy.Attribute("requirePeerVerification")!.Remove();
                 policy.Add(new XElement("requirePeerVerification", true));
             }, true),
+            ("mixed-tls-sets", root => root.Element("policies")!.Element("policy")!
+                .Add(new XElement("tls", new XAttribute("minimumTls", 772))), true),
+            ("misspelled-tls-rule", root => root.Element("policies")!.ReplaceNodes(XElement.Parse("""
+                <policy><tls minimumTls="771" /><tls minimumTls="772" allowedCiphers="0x1301" /></policy>
+                """)), true),
+            ("empty-tls-set", root => root.Element("policies")!.ReplaceNodes(XElement.Parse("""
+                <policy><tls minimumTls="772" /><tls /></policy>
+                """)), true),
+            ("non-tls-set", root => root.Element("policies")!.ReplaceNodes(XElement.Parse("""
+                <policy protocol="Ssh"><tls minimumTls="772" /></policy>
+                """)), true),
             ("namespaced-policy-rule", root =>
             {
                 var policy = root.Element("policies")!.Element("policy")!;
@@ -444,6 +455,63 @@ internal static class FailureRecovery
         Require(applied == 2 && ViewerSettings.Load(path).ScopedPolicies.Single().Name == policy.Name,
             "A policy save did not recover after its target lock was released.");
 
+        // Edit the selected set through the native grid and keep the policy scope shared.
+        var sets = Descendants(view).OfType<ComboBox>().Single(box => box.AccessibleName == "TLS Requirement Set");
+        var addSet = Descendants(view).OfType<Button>().Single(button => button.Text == "&New Set");
+        var removeSet = Descendants(view).OfType<Button>().Single(button => button.Text == "&Delete Set");
+        void Edit(string property, object value)
+        {
+            var root = editor.SelectedGridItem!;
+            while (root.Parent != null)
+                root = root.Parent;
+            var item = root.GridItems.Cast<GridItem>().SelectMany(group => group.GridItems.Cast<GridItem>())
+                .Single(field => field.PropertyDescriptor?.Name == property);
+            var previous = item.Value;
+            editor.SelectedGridItem = item;
+            item.PropertyDescriptor!.SetValue(editor.SelectedObject, value);
+            typeof(PropertyGrid).GetMethod("OnPropertyValueChanged", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(editor, [new PropertyValueChangedEventArgs(item, previous)]);
+        }
+        Edit(nameof(CryptoPolicy.ExactTls), true);
+        Edit(nameof(CryptoPolicy.AllowedTlsCiphers), "0xc02f");
+        addSet.PerformClick();
+        Require(sets.SelectedIndex == 1 && removeSet.Visible && policy.TlsAlternatives.Single().ExactTls,
+            "Adding a set did not select an independent copy of the current requirements.");
+        Edit(nameof(CryptoPolicy.MinimumTls), CryptoPolicy.Tls13Version);
+        Edit(nameof(CryptoPolicy.Name), "TLS sets");
+        Edit(nameof(CryptoPolicy.ServerName), "*.example.test");
+        Edit(nameof(CryptoPolicy.AllowedTlsCiphers), "0x1301,0x1302");
+        Edit(nameof(CryptoPolicy.ProhibitedTlsCiphers), "0x1301");
+        apply.PerformClick();
+        Require(applied == 2 && settings.ScopedPolicies.Single().TlsAlternatives.Count == 0 &&
+            sets.SelectedIndex == 1 && sets.Text.Contains("TLS 1.3"),
+            "Invalid alternative edits changed the active policy or lost the selected set.");
+        Edit(nameof(CryptoPolicy.ProhibitedTlsCiphers), "");
+        apply.PerformClick();
+        var savedSets = ViewerSettings.Load(path).ScopedPolicies.Single();
+        Require(applied == 3 && savedSets.Name == "TLS sets" && savedSets.ServerName == "*.example.test" &&
+            savedSets.AllowedTlsCiphers == "0xc02f" && savedSets.TlsAlternatives.Single() is
+                { MinimumTls: 772, ExactTls: true, AllowedTlsCiphers: "0x1301,0x1302" },
+            "The Viewer did not save both sets and their shared scope.");
+        foreach (var (points, size) in new[] { (9, new Size(1000, 650)), (12, new Size(1100, 750)) })
+        {
+            host.ClientSize = size;
+            view.Font = new Font("Segoe UI", points);
+            view.PerformLayout();
+            Require(sets.Bounds.Bottom <= sets.Parent!.ClientSize.Height &&
+                removeSet.Bounds.Bottom <= sets.Parent.ClientSize.Height && !sets.Bounds.IntersectsWith(addSet.Bounds),
+                "The TLS set controls are clipped or overlap at this text scale.");
+            using var bitmap = new Bitmap(view.Width, view.Height);
+            view.DrawToBitmap(bitmap, view.ClientRectangle);
+            bitmap.Save(Path.Combine(directory, $"tls-sets-{points}.png"));
+        }
+        host.ClientSize = new Size(1440, 900);
+        sets.SelectedIndex = 0;
+        removeSet.PerformClick();
+        Require(!removeSet.Visible && policy.TlsAlternatives.Count == 0 && policy.MinimumTls == 772 &&
+            policy.AllowedTlsCiphers == "0x1301,0x1302" && settings.ScopedPolicies.Single().MinimumTls == 771,
+            "Removing the first set changed the active policy or lost the remaining set.");
+
         // Protocol changes keep the same editable object while displaying only applicable requirements.
         foreach (var (protocol, category) in new[]
         {
@@ -452,15 +520,14 @@ internal static class FailureRecovery
             (PolicyProtocol.Application, "Application"), (PolicyProtocol.Identity, "Server Identity")
         })
         {
-            policy.Protocol = protocol;
-            editor.Refresh();
+            Edit(nameof(CryptoPolicy.Protocol), protocol);
             var properties = System.ComponentModel.TypeDescriptor.GetProperties(editor.SelectedObject!)
                 .Cast<System.ComponentModel.PropertyDescriptor>().ToArray();
-            Require(properties.Any(property => property.Category == category) &&
+            Require(!sets.Visible && !addSet.Visible && properties.Any(property => property.Category == category) &&
                 properties.All(property => property.Category is "Scope" or "Identity" ||
                     property.Category == category || protocol == PolicyProtocol.OpenVpn && property.Category == "VPN"),
                 "The protocol policy editor displayed irrelevant requirements.");
-            policy.Name = protocol + " policy";
+            Edit(nameof(CryptoPolicy.Name), protocol + " policy");
             apply.PerformClick();
             Require(ViewerSettings.Load(path).ScopedPolicies.Single().Protocol == protocol,
                 "The protocol policy selection did not survive a settings round trip.");
@@ -473,6 +540,17 @@ internal static class FailureRecovery
                 bitmap.Save(Path.Combine(directory, protocol + $"-policy-{points}.png"));
             }
         }
+
+        // A plain TLS policy can be configured from the version and cipher fields alone.
+        var remove = Descendants(view).OfType<Button>().Single(button => button.Text == "Re&move");
+        remove.PerformClick();
+        Require(editor.SelectedObject is null && !sets.Visible, "An empty policy list retained the last TLS set.");
+        Descendants(view).OfType<Button>().Single(button => button.Text == "&Add Policy").PerformClick();
+        Edit(nameof(CryptoPolicy.AllowedTlsCiphers), "0xc02f");
+        apply.PerformClick();
+        Require(sets.Visible && sets.Items.Count == 1 && PolicyEvaluator.Load(path)
+            .Evaluate(new FlowEvidence { Tls = 771, CipherId = 0xc02f }).Single().Status == PolicyResult.Pass,
+            "A newly added policy required unrelated PQ or endpoint evidence.");
 
         // Compact input can be valid while its complete exported settings exceed the file limit.
         var largePath = Path.Combine(directory, "large-policies.config");
@@ -498,7 +576,8 @@ internal static class FailureRecovery
             "A failed settings save retained temporary files.");
         return Task.FromResult<object>(new
         {
-            invalid_edits = 3,
+            invalid_edits = 4,
+            tls_sets_saved = true,
             corrected_policy_saved = true,
             locked_save_recovered = true,
             oversized_configuration_rejected = true

@@ -236,9 +236,77 @@ internal static class ProtocolPolicies
         command.ExecuteNonQuery();
         Check(CipherResult().Insufficient == 1, "Missing selections cannot satisfy cipher requirements");
 
+        // Keep negotiated versions, suites and groups together in one scoped assessment.
+        var alternatives = CryptoPolicy.FromXml(XElement.Parse("""
+            <policy name="Approved TLS" process="policy-client" processRole="Client">
+              <tls minimumTls="771" exactTls="true" allowedTlsCiphers="0xc02f" allowedGroups="23" />
+              <tls minimumTls="772" exactTls="true" allowedTlsCiphers="0x1301,0x1302" allowedGroups="29" />
+            </policy>
+            """));
+        var tlsFile = Path.Combine(output, "tls-sets.config");
+        new XDocument(new XElement("cipherazzi", new XElement("policies", alternatives.ToXml()))).Save(tlsFile);
+        var approved = PolicyEvaluator.Load(tlsFile);
+        var edited = approved.Policies.Single();
+        edited.TlsAlternatives.Single().AllowedGroups = "23";
+        Check(approved.Fingerprint != new PolicyEvaluator([edited]).Fingerprint &&
+            approved.Policies.Single().TlsAlternatives.Single().AllowedGroups == "29",
+            "Editing an alternative changes the policy fingerprint without altering the active evaluator");
+        foreach (var (version, cipher, group, expected) in new[]
+        {
+            (771, 0xc02f, 23, PolicyResult.Pass), (772, 0x1301, 29, PolicyResult.Pass),
+            (772, 0x1302, 29, PolicyResult.Pass), (771, 0x1301, 29, PolicyResult.Violation),
+            (772, 0xc02f, 23, PolicyResult.Violation), (772, 0x1301, 23, PolicyResult.Violation),
+            (770, 0xc02f, 23, PolicyResult.Violation), (772, -1, 29, PolicyResult.Insufficient),
+            (0, 0xc02f, 23, PolicyResult.Insufficient), (0, 0x1301, 23, PolicyResult.Violation)
+        })
+        {
+            var flow = new FlowEvidence { ClientProcess = "policy-client", Tls = version, CipherId = cipher }
+                .Decode($$"""{"selected_group_id":{{group}}}""", "", "", "");
+            var result = approved.Evaluate(flow).Single();
+            Check(result.Status == expected && result.Issues.All(issue => issue.Status == expected) &&
+                approved.Evaluate(flow with { ClientProcess = "other" }).Count == 0,
+                $"TLS {version} with cipher {cipher} and group {group} yields one scoped {expected} result");
+        }
+
+        var quic = new FlowEvidence { ClientProcess = "policy-client", CipherId = 0x1301 }
+            .Decode("""{"transport":"QUIC","selected_group_id":29}""", "", "", "");
+        var minimum = approved.Policies.Single();
+        minimum.TlsAlternatives.Single().ExactTls = false;
+        Check(approved.Evaluate(quic).Single().Status == PolicyResult.Insufficient &&
+            new PolicyEvaluator([minimum]).Evaluate(quic).Single().Status == PolicyResult.Pass,
+            "QUIC without a reported version establishes a minimum but cannot prove an exact version");
+
+        // An overlapping set can pass or need evidence independently of a rejected combination.
+        alternatives.TlsAlternatives.Add(new()
+        {
+            MinimumTls = CryptoPolicy.Tls13Version, ExactTls = true, AllowedTlsCiphers = "0x1302",
+            AllowedGroups = "23", AllowedServerSignatures = "0x0804"
+        });
+        var overlapping = new PolicyEvaluator([alternatives]);
+        var partialFlow = new FlowEvidence { ClientProcess = "policy-client", Tls = 772, CipherId = 0x1302 }
+            .Decode("""{"selected_group_id":23}""", "", "", "");
+        var uncertain = overlapping.Evaluate(partialFlow).Single();
+        Check(uncertain.Status == PolicyResult.Insufficient && uncertain.Issues.Single().Message.Contains("Set 3"),
+            "A viable alternative with missing signatures prevents a false violation");
+        partialFlow.ServerSignatureIds.Add(0x0804);
+        Check(overlapping.Evaluate(partialFlow).Single() is { Status: PolicyResult.Pass, Issues.Count: 0 },
+            "A complete alternative passes without findings from other sets");
+        command.CommandText = """
+            UPDATE connections SET tls_version=772,tls_name='TLS 1.3',cipher_id=4865,
+                crypto_json='{"protocol":"TLS","selected_group_id":29}' WHERE sni='tls';
+            """ + DatabaseSource.RebuildEvidenceColumns;
+        command.ExecuteNonQuery();
+        var report = Path.Combine(output, "tls-sets.jsonl");
+        Check(PqcInsights.Read(sourceDatabase, query, 0, long.MaxValue, "Client application", approved.Policies,
+            CancellationToken.None).Policies.Single() is { Applicable: 1, Pass: 1, Issues.Count: 0 } &&
+            ReportExport.Write(sourceDatabase, query, ReportKind.Policies, report, approved.Policies, default) == 1 &&
+            JsonDocument.Parse(File.ReadAllText(report)).RootElement.GetProperty("status").GetString() == "Pass",
+            "A later TLS set contributes one pass to both the Viewer summary and the policy export");
+
         // A successful TLS selection does not make a login-only SQL session fully encrypted.
         command.CommandText = """
-            UPDATE connections SET crypto_json='{"protocol":"TLS","tds_negotiated_encryption":"Login only"}'
+            UPDATE connections SET tls_version=771,tls_name='TLS 1.2',cipher_id=NULL,
+                crypto_json='{"protocol":"TLS","tds_negotiated_encryption":"Login only"}'
             WHERE sni='tls'
             """;
         command.ExecuteNonQuery();
