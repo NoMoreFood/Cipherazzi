@@ -1,6 +1,6 @@
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ProductVersion = '1.4.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$ProductVersion = '1.5.0',
     [ValidateSet('true', 'false')][string]$SignArtifacts = 'false'
 )
 
