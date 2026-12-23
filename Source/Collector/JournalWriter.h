@@ -31,6 +31,7 @@ public:
     JournalWriter(const std::filesystem::path& path, Counters& counters, const std::string& source,
         const std::string& processStatus, RetentionLimits retention);
     ~JournalWriter();
+    static void replaceSchema(const std::filesystem::path& path, int version);
     void commit(JournalBatch& batch, std::string_view status, bool final, std::stop_token draining);
     void maintain(bool final = false);
     bool ownershipChanges(std::span<const OwnerChange> changes, JournalBatch& batch);

@@ -37,11 +37,17 @@ bool Sqlite::beginMaintenance(sqlite3* database)
     return result == SQLITE_OK;
 }
 
+static void configurePages(sqlite3* database, int pageSize)
+{
+    Sqlite::execute(database, ("PRAGMA page_size=" + std::to_string(pageSize) +
+        "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
+}
+
 void Sqlite::initializeEmpty(sqlite3* database, int pageSize, const char* error)
 {
     if (scalar(database, "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'") != 0)
         throw std::runtime_error(error);
-    execute(database, ("PRAGMA page_size=" + std::to_string(pageSize) + "; PRAGMA auto_vacuum=INCREMENTAL").c_str());
+    configurePages(database, pageSize);
 }
 
 Sqlite::Statement Sqlite::prepare(sqlite3* database, const char* sql)
@@ -123,6 +129,28 @@ void JournalWriter::begin(const std::stop_token& draining)
     }
 }
 
+static constexpr int JournalPageSizeBytes = 16384;
+
+void JournalWriter::replaceSchema(const std::filesystem::path& path, int version)
+{
+    // Hold the exclusive lock from the identity check through the reset, then reopen normally for capture.
+    auto writer = Sqlite::openWriter(utf8(path.wstring()), "Could not open database");
+    auto* database = writer.get();
+    Sqlite::execute(database, "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE");
+    if (version == CollectorSchemaVersion ||
+        Sqlite::scalar(database, "PRAGMA application_id") != CollectorApplicationId ||
+        Sqlite::scalar(database, "PRAGMA user_version") != version)
+        return;
+
+    // Leave WAL mode so SQLite can use the same page layout as a new journal during the reset.
+    Sqlite::execute(database, "COMMIT; PRAGMA journal_mode=DELETE");
+    configurePages(database, JournalPageSizeBytes);
+    if (sqlite3_db_config(database, SQLITE_DBCONFIG_RESET_DATABASE, 1, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Could not reset the capture journal");
+    Sqlite::execute(database, "VACUUM");
+    sqlite3_db_config(database, SQLITE_DBCONFIG_RESET_DATABASE, 0, nullptr);
+}
+
 JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counters, const std::string& source,
     const std::string& processStatus, RetentionLimits retention) : counters_(counters)
 {
@@ -142,7 +170,6 @@ JournalWriter::JournalWriter(const std::filesystem::path& path, Counters& counte
         throw std::runtime_error("Unsupported Cipherazzi database schema");
 
     // Keep handshake metadata within larger table pages and reclaim old captures incrementally.
-    constexpr int JournalPageSizeBytes = 16384;
     constexpr int JournalCacheSizeKilobytes = 16384;
     constexpr int JournalWalAutoCheckpointPages = 1000;
     if (applicationId == 0)

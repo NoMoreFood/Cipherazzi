@@ -1,11 +1,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.MemoryMappedFiles;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -33,6 +35,7 @@ internal sealed record CollectorOptions
 
     private static readonly CollectorOptions Defaults = new();
     public string Journal { get; init; } = "";
+    public long? ReplaceSchema { get; init; }
     public bool Live { get; init; } = true;
     public string Replay { get; init; } = "";
     public string KeyLog { get; init; } = "";
@@ -120,6 +123,8 @@ internal sealed record CollectorOptions
     {
         string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
         var arguments = new List<string> { "--db", Full(Journal) };
+        if (ReplaceSchema is { } version)
+            arguments.AddRange(["--replace-schema", version.ToString(CultureInfo.InvariantCulture)]);
         if (!Live)
         {
             // A captured file has no live processes to attribute.
@@ -300,6 +305,40 @@ internal sealed record CollectorStatus(CollectorState State, string? CommandLine
     }
 }
 
+// Shell elevation cannot redirect stderr. Keep the final diagnostic available after the console closes.
+internal sealed class CollectorRun : IDisposable
+{
+    private const int ReportBytes = 4096;
+    private readonly MemoryMappedFile report;
+    public Process Process { get; }
+
+    public CollectorRun(ProcessStartInfo start)
+    {
+        var token = Guid.NewGuid().ToString("N");
+        start.ArgumentList.Add("--viewer-report");
+        start.ArgumentList.Add(token);
+        report = MemoryMappedFile.CreateNew(@"Local\Cipherazzi-Report-" + token, ReportBytes);
+        try { Process = Process.Start(start) ?? throw new InvalidOperationException("The collector did not start."); }
+        catch { report.Dispose(); throw; }
+    }
+
+    public string Failure()
+    {
+        using var view = report.CreateViewAccessor(0, ReportBytes, MemoryMappedFileAccess.Read);
+        var bytes = new byte[ReportBytes];
+        view.ReadArray(0, bytes, 0, bytes.Length);
+        var detail = Encoding.UTF8.GetString(bytes).TrimEnd('\0');
+        return detail.Length == 0 ? $"The collector stopped with exit code {Process.ExitCode}." :
+            "Collector stopped. " + detail;
+    }
+
+    public void Dispose()
+    {
+        Process.Dispose();
+        report.Dispose();
+    }
+}
+
 // Finds and starts the collector in its own console, where Ctrl+C or closing the window stops it cleanly.
 internal static class CollectorLauncher
 {
@@ -326,8 +365,32 @@ internal static class CollectorLauncher
             .Select(directory => Path.Combine(directory, ProcessName + ".exe")).FirstOrDefault(File.Exists);
     }
 
+    // Check the same SQLite identifiers as the writer without creating or upgrading a journal.
+    internal static long? JournalVersion(string path)
+    {
+        if (Directory.Exists(path))
+            throw new InvalidDataException("Choose a journal file, not a folder.");
+        if (!File.Exists(path))
+            return null;
+        using var connection = DatabaseSource.Sqlite(path).CreateConnection();
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA application_id";
+        var application = Convert.ToInt64(command.ExecuteScalar());
+        if (application == 0)
+        {
+            command.CommandText = "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1";
+            if (command.ExecuteScalar() is null)
+                return null;
+        }
+        if (application != DatabaseSource.CollectorApplicationId)
+            throw new InvalidDataException("Choose a new file or an existing Cipherazzi journal.");
+        command.CommandText = "PRAGMA user_version";
+        return Convert.ToInt64(command.ExecuteScalar());
+    }
+
     // The user cancelling elevation throws a Win32Exception with Cancelled as its native error.
-    public static Process Start(CollectorOptions options, string collector, bool visible = true)
+    public static CollectorRun Start(CollectorOptions options, string collector, bool visible = true)
     {
         if (options.Validate() is { } problem)
             throw new ArgumentException(problem);
@@ -351,7 +414,7 @@ internal static class CollectorLauncher
             start.ArgumentList.Add(argument);
         if (options.NeedsElevation && !Elevated())
             start.Verb = "runas";
-        return Process.Start(start) ?? throw new InvalidOperationException("The collector did not start.");
+        return new CollectorRun(start);
     }
 
     public static bool WasCancelled(Win32Exception error) => error.NativeErrorCode == Cancelled;

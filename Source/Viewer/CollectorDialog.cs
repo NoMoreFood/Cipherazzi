@@ -57,12 +57,17 @@ internal sealed class CollectorDialog : Form
     private readonly TableLayoutPanel checks;
     private readonly TableLayoutPanel limitsTable;
     private readonly string collector;
+    private readonly string? defaultJournal;
     private bool synchronizing;
+    private bool checkingJournal;
+    private string? journalError;
+    private long? replaceSchema;
     public CollectorOptions? Options { get; private set; }
 
-    public CollectorDialog(string? connectedJournal, string collector)
+    public CollectorDialog(string journalPath, string collector, string? defaultJournal = null)
     {
         this.collector = collector;
+        this.defaultJournal = defaultJournal;
         Text = "Launch Collector";
         UiLayout.ConfigureDialog(this, 680);
         hints = UiLayout.DialogHints(this);
@@ -241,7 +246,14 @@ internal sealed class CollectorDialog : Form
             (cancel, "Close without starting the collector or launching a target application."));
         mode.SelectedIndexChanged += (_, _) => UpdateModeHints();
         UpdateModeHints();
-        journal.Text = connectedJournal ?? CollectorStatus.DefaultJournal;
+        journal.Text = journalPath;
+        journal.TextChanged += async (_, _) =>
+        {
+            journalError = null;
+            replaceSchema = null;
+            if (!checkingJournal && IsDefaultJournal)
+                await CheckJournalAsync(starting: false);
+        };
         foreach (var control in new Control[] { mode, journal, capture, keyLog, traffic, duration, processes, schannel,
             http, endpoint, classify, spy, credentials, bodyKilobytes, spyDays, spyMegabytes, retentionDays,
             retentionMegabytes, flows, buffer })
@@ -255,12 +267,50 @@ internal sealed class CollectorDialog : Form
             else if (control is NumericUpDown number)
                 number.ValueChanged += (_, _) => Synchronize();
         }
-        start.Click += (_, _) =>
+        if (IsDefaultJournal)
+            Shown += async (_, _) => await CheckJournalAsync(starting: false);
+        start.Click += async (_, _) => await CheckJournalAsync(starting: true);
+        Synchronize();
+    }
+
+    private async Task CheckJournalAsync(bool starting)
+    {
+        // Recheck on Start so the collector receives the schema of the selected journal.
+        var path = journal.Text.Trim();
+        checkingJournal = true;
+        Synchronize();
+        try
+        {
+            var version = await Task.Run(() => CollectorLauncher.JournalVersion(path));
+            if (IsDisposed || path != journal.Text.Trim())
+                return;
+            replaceSchema = null;
+            if (version.HasValue && version != DatabaseSource.CollectorSchemaVersion)
+            {
+                if (version > 0 && IsDefaultJournal)
+                    replaceSchema = version;
+                else
+                    journalError = $"{Path.GetFileName(path)} uses schema {version}. " +
+                        $"Choose a new journal or one with schema {DatabaseSource.CollectorSchemaVersion}.";
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            DbException or ArgumentException or NotSupportedException)
+        {
+            if (!IsDisposed && path == journal.Text.Trim())
+                journalError = "Cannot use this journal. " + error.Message;
+        }
+        finally
+        {
+            checkingJournal = false;
+            if (!IsDisposed)
+                Synchronize();
+        }
+        if (starting && !IsDisposed && path == journal.Text.Trim() && start.Enabled)
         {
             Options = Gather();
             DialogResult = DialogResult.OK;
-        };
-        Synchronize();
+        }
     }
 
     private const string LiveKeyHint = "Read a growing TLS key log to decode HTTP/2 or HTTP/3 passively. " +
@@ -286,6 +336,7 @@ internal sealed class CollectorDialog : Form
         ThousandsSeparator = true
     };
 
+    private bool IsDefaultJournal => journal.Text.Trim().Equals(defaultJournal, StringComparison.OrdinalIgnoreCase);
     private bool Live => mode.SelectedIndex == 0;
     private bool EndpointOnly => Live && endpoint.Checked;
     private bool Decode => spy.Checked && !EndpointOnly;
@@ -295,6 +346,7 @@ internal sealed class CollectorDialog : Form
     {
         Live = Live,
         Journal = journal.Text.Trim(),
+        ReplaceSchema = replaceSchema,
         Replay = Live ? "" : capture.Text.Trim(),
         KeyLog = Decode ? keyLog.Text.Trim() : "",
         TargetApp = Live && Decode && keyLog.Text.Trim().Length > 0 ? targetApp : "",
@@ -369,11 +421,13 @@ internal sealed class CollectorDialog : Form
             }
 
         // Keep validation, the preview and the capture notice in sync with the displayed choices.
-        var problem = options.Validate();
-        message.ForeColor = UiTheme.Error;
-        message.Text = problem ?? "";
-        message.Visible = problem is not null;
-        start.Enabled = problem is null;
+        var problem = journalError ?? options.Validate();
+        message.ForeColor = problem is null ? UiTheme.Foreground : UiTheme.Error;
+        message.Text = problem ?? (checkingJournal ? "Checking journal…" : options.ReplaceSchema is { } version ?
+            $"Starting collection will overwrite {Path.GetFileName(options.Journal)} (schema {version}) " +
+            "and permanently delete its existing captures." : "");
+        message.Visible = message.Text.Length > 0;
+        start.Enabled = !checkingJournal && problem is null;
         command.Text = options.CommandLine(collector);
         note.Text = (live && !CollectorLauncher.Elevated() ? "Live capture requires administrator approval. " : "") +
             (options.HttpSpy && live && options.KeyLog.Length > 0 ? "HTTP Spy reads the growing key log. " +

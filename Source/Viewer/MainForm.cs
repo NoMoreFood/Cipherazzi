@@ -755,15 +755,16 @@ internal sealed partial class MainForm : Form
             status.Text = "Cipherazzi.Collector.exe was not found beside the Viewer or in the Windows system folder.";
             return;
         }
-        using var dialog = new CollectorDialog(source is { Provider: DatabaseProvider.Sqlite } ? source.FilePath : null,
-            collector) { Font = Font };
+        var connected = source is { Provider: DatabaseProvider.Sqlite } ? source.FilePath : null;
+        var defaultJournal = CollectorStatus.DefaultJournal;
+        using var dialog = new CollectorDialog(connected ?? defaultJournal, collector, defaultJournal) { Font = Font };
         UiTheme.Apply(dialog, settings.Theme);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Options is not { } options || !collect.Visible)
             return;
         status.ForeColor = UiTheme.Foreground;
         status.Text = "Starting collector…";
-        Process started;
-        try { started = CollectorLauncher.Start(options, collector); }
+        CollectorRun run;
+        try { run = CollectorLauncher.Start(options, collector); }
         catch (Win32Exception error) when (CollectorLauncher.WasCancelled(error))
         {
             status.Text = "The collector was not started because administrator approval was declined.";
@@ -775,8 +776,9 @@ internal sealed partial class MainForm : Form
             status.Text = "The collector could not be started. " + error.Message;
             return;
         }
-        using (started)
+        using (run)
         {
+            var started = run.Process;
             ++collectorRequest;
             collectorTimer.Stop();
             collectorState = null;
@@ -792,7 +794,10 @@ internal sealed partial class MainForm : Form
             {
                 await UpdateCollectorAsync();
                 status.ForeColor = UiTheme.Error;
-                status.Text = error.Message;
+                status.Text = started.HasExited && started.ExitCode != 0 ? run.Failure() : error.Message;
+                if (source is null && collect.Visible)
+                    grid.SetEmptyState("Collector Could Not Start", status.Text,
+                        "Launch Collector…", collect.PerformClick);
                 return;
             }
             finally
@@ -814,7 +819,7 @@ internal sealed partial class MainForm : Form
                 if (started.ExitCode != 0)
                 {
                     status.ForeColor = UiTheme.Error;
-                    status.Text = $"The collector stopped with exit code {started.ExitCode}.";
+                    status.Text = run.Failure();
                 }
             }
         }

@@ -2,6 +2,7 @@
 #include "../Shared/FileSecurity.h"
 #include "CertAuthority.h"
 #include "HttpSpyStore.h"
+#include "JournalWriter.h"
 #include "KeyLog.h"
 #include "Proxy.h"
 #include "Processes.h"
@@ -42,6 +43,7 @@ void printHelp()
         "  Cipherazzi.Collector.exe --uninstall\n\n"
         "Options:\n"
         "  --config <file>    Load JSON command options; relative paths resolve beside the file\n"
+        "  --replace-schema <n> Overwrite --db only if it is a Cipherazzi journal with incompatible schema n\n"
         "  --endpoint-only    Collect endpoint evidence without packet capture\n"
         "  --source <id>       Capture a specific Packet Monitor component; repeatable\n"
         "  --loopback-only     Capture same-host IP traffic using the packaged signed driver\n"
@@ -119,6 +121,7 @@ void printHelp()
 struct Options
 {
     std::filesystem::path database = L"cipherazzi.db";
+    int replaceSchema = 0;
     std::filesystem::path replay;
     std::vector<uint32_t> sources;
     EngineLimits limits;
@@ -214,6 +217,10 @@ void collect(const Options& options)
             };
         }
     }
+
+    // Replace an incompatible journal only after the launch and capture options have been accepted.
+    if (options.replaceSchema)
+        JournalWriter::replaceSchema(options.database, options.replaceSchema);
     Storage storage(options.database, counters, (options.endpointOnly ? "Endpoint telemetry" :
         options.replay.empty() ? captureSource : "PCAP: " + utf8(options.replay.wstring())) +
         (options.httpSpy ? (options.replay.empty() && options.keylog.empty() && !options.endpointOnly ?
@@ -419,7 +426,8 @@ int run(int argc, wchar_t** argv)
             constexpr std::wstring_view valued[]{L"--db", L"--replay", L"--endpoint-directory", L"--jfr-directory",
                 L"--import-jfr", L"--duration", L"--source", L"--max-flows", L"--buffer-mb", L"--retention-days",
                 L"--retention-mb", L"--keylog", L"--httpspy-body-kb", L"--httpspy-retention-days",
-                L"--httpspy-retention-mb", L"--httpspy-host", L"--httpspy-process", L"--httpspy-port"};
+                L"--httpspy-retention-mb", L"--httpspy-host", L"--httpspy-process", L"--httpspy-port",
+                L"--replace-schema"};
             if (std::ranges::find(valued, arg) == std::end(valued))
                 throw std::runtime_error("Unknown option: " + utf8(arg) + "; use --help");
             if (++i == arguments.size())
@@ -471,6 +479,8 @@ int run(int argc, wchar_t** argv)
                     throw std::runtime_error("Option value is out of range");
                 if (arg == L"--duration")
                     options.duration = number;
+                else if (arg == L"--replace-schema")
+                    options.replaceSchema = static_cast<int>(number);
                 else if (arg == L"--source")
                     options.sources.push_back(static_cast<uint32_t>(number));
                 else if (arg == L"--max-flows" && number <= MaximumFlowsOption)
@@ -501,6 +511,8 @@ int run(int argc, wchar_t** argv)
             }
         }
     }
+    if (options.replaceSchema && (!databaseSpecified || serviceActions || options.list || !options.javaImport.empty()))
+        throw std::runtime_error("--replace-schema requires --db and a standalone capture or replay");
     if (options.captureMode != CaptureMode::Combined && (options.endpointOnly || !options.replay.empty() ||
         !options.javaImport.empty() || options.list))
         throw std::runtime_error("Loopback capture options require live packet collection");
@@ -581,8 +593,16 @@ using namespace MainDetail;
 
 int wmain(int argc, wchar_t** argv)
 {
+    std::wstring report;
     try
     {
+        // The Viewer owns a per-launch diagnostic buffer that survives the collector's console.
+        if (argc >= 3 && std::wstring_view(argv[argc - 2]) == L"--viewer-report")
+        {
+            report = L"Local\\Cipherazzi-Report-" + std::wstring(argv[argc - 1]);
+            argc -= 2;
+        }
+
         // Register with SCM before reading service configuration or starting capture workers.
         if (std::any_of(argv + 1, argv + argc,
             [](const wchar_t* argument) { return std::wstring_view(argument) == L"--service"; }))
@@ -591,6 +611,19 @@ int wmain(int argc, wchar_t** argv)
     }
     catch (const std::exception& error)
     {
+        if (!report.empty())
+        {
+            constexpr size_t ReportBytes = 4096;
+            const std::unique_ptr<void, decltype(&CloseHandle)> mapping(
+                OpenFileMappingW(FILE_MAP_WRITE, FALSE, report.c_str()), CloseHandle);
+            if (mapping)
+            {
+                const std::unique_ptr<void, decltype(&UnmapViewOfFile)> view(
+                    MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0, ReportBytes), UnmapViewOfFile);
+                if (view)
+                    strncpy_s(static_cast<char*>(view.get()), ReportBytes, error.what(), _TRUNCATE);
+            }
+        }
         std::cerr << "Cipherazzi: " << error.what() << '\n';
         return 1;
     }

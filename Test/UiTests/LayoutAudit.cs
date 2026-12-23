@@ -227,7 +227,8 @@ internal static class LayoutAudit
                         connection.Close();
 
                         // The collector launcher in live capture, replay with HTTP Spy, and a blocked start.
-                        using var launcher = new CollectorDialog(null, @"C:\Cipherazzi\Cipherazzi.Collector.exe")
+                        using var launcher = new CollectorDialog(CollectorStatus.DefaultJournal,
+                            @"C:\Cipherazzi\Cipherazzi.Collector.exe")
                         {
                             Font = new Font("Segoe UI", font),
                             ShowInTaskbar = false,

@@ -6,6 +6,7 @@ using System.Security.Principal;
 using System.Text.Json;
 using Cipherazzi.Data;
 using Cipherazzi.Viewer;
+using Microsoft.Data.Sqlite;
 
 namespace Cipherazzi.UiTests;
 
@@ -29,7 +30,6 @@ internal static class CollectorUi
         {
             CheckArguments(output, checks);
             replay = CheckLaunch(collector, fixtures, output, checks);
-            CheckDialog(collector, fixtures, output, checks);
         }
         catch (Exception error)
         {
@@ -53,6 +53,8 @@ internal static class CollectorUi
         {
             try
             {
+                await CheckDialog(collector, fixtures, output, checks);
+
                 // A standalone collector also keeps the viewer from offering another launch.
                 var buttons = Descendants(window).OfType<Button>().ToList();
                 var launch = buttons.Single(control => control.Text == "La&unch Collector…");
@@ -239,8 +241,9 @@ internal static class CollectorUi
             KeyLog = keyLog,
             HttpSpy = true
         };
-        using (var process = CollectorLauncher.Start(options, collector, visible: false))
+        using (var run = CollectorLauncher.Start(options, collector, visible: false))
         {
+            var process = run.Process;
             CollectorLauncher.WaitForCaptureAsync(options, process).GetAwaiter().GetResult();
             Require(process.WaitForExit(120000) && process.ExitCode == 0, "The replay did not finish cleanly.");
         }
@@ -285,21 +288,42 @@ internal static class CollectorUi
         }
         checks.Add("Target launch waits for capture readiness and gives only the child its TLS key log");
 
-        // A collector that fails must report its exit code to whoever started it.
+        // A short replay can fail and close its console before the first readiness poll.
         var damaged = Path.Combine(folder, "damaged.pcap");
         File.WriteAllText(damaged, "this is not a packet capture");
-        using (var process = CollectorLauncher.Start(options with { Journal = Path.Combine(folder, "failed.db"),
+        using (var run = CollectorLauncher.Start(options with { Journal = Path.Combine(folder, "failed.db"),
             Replay = damaged, KeyLog = "", HttpSpy = false }, collector, visible: false))
         {
-            Require(process.WaitForExit(60000) && process.ExitCode != 0, "A failed replay reported success.");
+            Require(run.Process.WaitForExit(60000) && run.Process.ExitCode != 0 &&
+                run.Failure().Contains("PCAP"), "The Viewer lost the reason for a failed replay.");
         }
-        checks.Add("A collector that fails reports a failing exit code");
+        checks.Add("A failed replay reports the collector's error after the process exits");
         return options.Journal;
     }
 
-    private static void CheckDialog(string collector, string fixtures, string output, List<string> checks)
+    private static async Task CheckDialog(string collector, string fixtures, string output, List<string> checks)
     {
-        using var dialog = new CollectorDialog(null, collector)
+        // Exercise a populated default journal and an explicit selection with the same incompatible schema.
+        var original = Path.Combine(output, "capture.db");
+        var custom = Path.Combine(output, "custom.db");
+        const long previous = DatabaseSource.CollectorSchemaVersion - 1;
+        using (var database = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = original, Pooling = false }.ToString()))
+        {
+            database.Open();
+            using var initialize = database.CreateCommand();
+            initialize.CommandText = $"""
+                PRAGMA journal_mode=WAL;
+                PRAGMA application_id={DatabaseSource.CollectorApplicationId};
+                PRAGMA user_version={previous};
+                CREATE TABLE metadata(legacy TEXT);
+                INSERT INTO metadata VALUES('old');
+                """;
+            initialize.ExecuteNonQuery();
+        }
+        var contents = File.ReadAllBytes(original);
+        File.Copy(original, custom, true);
+        using var dialog = new CollectorDialog(original, collector, defaultJournal: original)
         {
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual,
@@ -319,6 +343,23 @@ internal static class CollectorUi
         var schannel = Find<CheckBox>(control => control.Text == "Collect Schannel E&vents");
         var endpoint = Find<CheckBox>(control => control.Text == "&Endpoint Events Only");
         var processes = Find<CheckBox>(control => control.Text == "Attribute Connections to &Processes");
+
+        // The preview explains the pending overwrite without changing the journal.
+        await Until(() => start.Enabled && command.Text.Contains($"--replace-schema {previous}"));
+        Require(journal.Text == original && command.Text.Contains(original) && controls.OfType<Label>().Any(label =>
+            label.Visible && label.Text.Contains("overwrite capture.db")), "The overwrite was not explained.");
+        using (var bitmap = new Bitmap(dialog.Width, dialog.Height))
+        {
+            dialog.DrawToBitmap(bitmap, new Rectangle(Point.Empty, dialog.Size));
+            bitmap.Save(Path.Combine(output, "journal-choice.png"));
+        }
+        journal.Text = custom;
+        start.PerformClick();
+        await Until(() => controls.OfType<Label>().Any(label => label.Visible && label.Text.Contains("schema")));
+        Require(dialog.Options == null && journal.Text == custom && !start.Enabled &&
+            !command.Text.Contains("--replace-schema") && contents.SequenceEqual(File.ReadAllBytes(custom)),
+            "An incompatible custom journal was accepted or modified.");
+        checks.Add("Only an incompatible default journal is marked for replacement");
 
         // A second click at the same screen position must toggle decoding back without intermediate sizes.
         void ToggleDecode(bool enabled)
@@ -341,8 +382,9 @@ internal static class CollectorUi
         }
 
         // Live capture hides the replay files, and choices that cannot combine stay unavailable.
-        journal.Text = Path.Combine(output, "dialog.db");
-        Require(start.Enabled && !capture.Visible && processes.Visible && command.Text.Contains("dialog.db") &&
+        journal.Text = original;
+        await Until(() => start.Enabled);
+        Require(!capture.Visible && processes.Visible && command.Text.Contains(original) &&
             !command.Text.Contains("--replay"), "The live capture dialog is not ready to start: " +
             $"start {start.Enabled}, capture {capture.Visible}, processes {processes.Visible}, {command.Text}");
         Require(!endpoint.Enabled, "Endpoint-only collection is offered without Schannel events.");
@@ -384,9 +426,29 @@ internal static class CollectorUi
             command.Text.Contains("--keylog") && command.Text.Contains("--httpspy"),
             "The replay options did not reach the command line.");
         start.PerformClick();
-        Require(dialog.Options is { Live: false, HttpSpy: true } chosen &&
+        await Until(() => dialog.Options != null);
+        Require(dialog.Options is { Live: false, HttpSpy: true, ReplaceSchema: previous } chosen &&
             chosen.KeyLog == Path.Combine(fixtures, "secrets.log"), "Start did not return the chosen options.");
         checks.Add("The launch dialog shows only the choices that apply and explains what blocks Start");
+
+        // Reusing the same launch options must preserve a journal replaced by an earlier launch.
+        Require(contents.SequenceEqual(File.ReadAllBytes(original)), "The Viewer modified the journal before launch.");
+        for (var count = 1; count <= 2; ++count)
+        {
+            using var run = CollectorLauncher.Start(dialog.Options!, collector, visible: false);
+            await run.Process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+            Require(run.Process.ExitCode == 0, run.Failure());
+            Require(CollectorLauncher.JournalVersion(original) == DatabaseSource.CollectorSchemaVersion,
+                "The collector failed to replace the incompatible journal in place.");
+            using var database = DatabaseSource.Sqlite(original).CreateConnection();
+            database.Open();
+            using var query = database.CreateCommand();
+            query.CommandText = "PRAGMA auto_vacuum";
+            Require(Convert.ToInt64(query.ExecuteScalar()) == 2, "The journal cannot reclaim pages incrementally.");
+            query.CommandText = "SELECT count(DISTINCT run_id) FROM connections";
+            Require(Convert.ToInt64(query.ExecuteScalar()) == count, "The journal did not retain each replay.");
+        }
+        checks.Add("The collector replaces the default journal in place and appends subsequent captures");
     }
 
 }
