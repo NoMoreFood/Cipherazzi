@@ -342,6 +342,7 @@ internal static class CollectorUi
         var spy = Find<CheckBox>(control => control.Text == "Decode &Web Traffic (HTTP Spy)");
         var schannel = Find<CheckBox>(control => control.Text == "Collect Schannel E&vents");
         var endpoint = Find<CheckBox>(control => control.Text == "&Endpoint Events Only");
+        var ldapPid = Find<NumericUpDown>(control => control.AccessibleName == "LDAP Spy PID");
         var processes = Find<CheckBox>(control => control.Text == "Attribute Connections to &Processes");
 
         // The preview explains the pending overwrite without changing the journal.
@@ -396,6 +397,12 @@ internal static class CollectorUi
         schannel.Checked = false;
         Require(!endpoint.Checked && spy.Enabled && command.Text.Contains("--no-loopback"),
             "Leaving endpoint-only collection lost the live capture settings.");
+        ldapPid.Value = 4242;
+        Require(ldapPid.Visible && endpoint.Enabled, "LDAP Spy did not enable endpoint-only collection.");
+        endpoint.Checked = true;
+        Require(!schannel.Checked && !spy.Enabled && command.Text.Contains("--ldap-spy-pid 4242") &&
+            command.Text.Contains("--endpoint-only"), "LDAP Spy did not scope its endpoint-only command to the PID.");
+        endpoint.Checked = false;
         ToggleDecode(true);
         var liveHint = keyLog.AccessibleDescription;
         keyLog.Text = Path.Combine(output, "new-live-keys.log");
@@ -407,6 +414,7 @@ internal static class CollectorUi
 
         // Replay asks for the capture and, with HTTP Spy, the key log; a missing file blocks Start with a reason.
         mode.SelectedIndex = 1;
+        Require(!ldapPid.Visible && !command.Text.Contains("--ldap-spy-pid"), "Replay still exposes live LDAP Spy.");
         Require(capture.Visible && !keyLog.Visible && !processes.Visible && !start.Enabled,
             "The replay dialog does not ask for a capture file.");
         capture.Text = Path.Combine(output, "missing.pcap");

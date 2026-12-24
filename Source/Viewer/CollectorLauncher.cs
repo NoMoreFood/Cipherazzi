@@ -46,6 +46,7 @@ internal sealed record CollectorOptions
     public bool Http { get; init; } = true;
     public bool ClassifyRaw { get; init; }
     public bool Schannel { get; init; }
+    public uint LdapSpyPid { get; init; }
     public bool EndpointOnly { get; init; }
     public bool HttpSpy { get; init; }
     public bool Credentials { get; init; }
@@ -100,8 +101,10 @@ internal sealed record CollectorOptions
         }
         if (Credentials && !HttpSpy)
             return "Credential headers are kept only when HTTP Spy is on.";
-        if (EndpointOnly && !Schannel)
-            return "Endpoint-only collection needs Schannel events.";
+        if (!Live && LdapSpyPid != 0)
+            return "LDAP Spy requires a live capture.";
+        if (EndpointOnly && !Schannel && LdapSpyPid == 0)
+            return "Endpoint-only collection needs Schannel events or an LDAP Spy PID.";
         if (EndpointOnly && HttpSpy)
             return "HTTP Spy decodes packets, so it cannot run with endpoint-only collection.";
         if (Traffic != CollectorTraffic.Combined && (EndpointOnly || !Live))
@@ -140,6 +143,8 @@ internal sealed record CollectorOptions
                 arguments.Add("--no-process");
             if (Schannel)
                 arguments.Add("--schannel");
+            if (LdapSpyPid != 0)
+                arguments.AddRange(["--ldap-spy-pid", LdapSpyPid.ToString(CultureInfo.InvariantCulture)]);
             if (EndpointOnly)
                 arguments.Add("--endpoint-only");
             if (MaxFlows != Defaults.MaxFlows)

@@ -12,12 +12,17 @@ public sealed record AnalyticsSnapshot(long Total, long Selected, long Alerts, d
     List<TimelinePoint> Timeline, long FromUs, long ToUs, string Dimension);
 public sealed record EndpointRow(string Id, long TimestampUs, string Provider, string Kind, string Result,
     string Pid, string Peer, string Protocol, string Cipher,
-    string CertificateId, List<ObservationProperty> Properties);
+    string CertificateId, List<ObservationProperty> Properties)
+{
+    public string Process { get; init; } = "";
+}
 
 public sealed record EndpointPage(List<EndpointRow> Rows, bool HasMore);
 
 public static class Insights
 {
+    public const string LdapClientProvider = "Microsoft-Windows-LDAP-Client";
+
     public static readonly IReadOnlyDictionary<string, string> Dimensions = new Dictionary<string, string>
     {
         ["Transport"] = "transport",
@@ -283,12 +288,15 @@ public static class Insights
                 properties.Add(new("Endpoint Evidence", Label(name), Text(name)));
 
             // Keep recorded event fields available when provider metadata cannot be decoded.
+            var process = "";
             try
             {
                 var json = Text("detail_json");
                 using var document = ParseEndpointEvidence(json);
                 foreach (var item in document.RootElement.EnumerateObject())
                 {
+                    if (item.Name == "ldap_process" && item.Value.ValueKind == JsonValueKind.String)
+                        process = item.Value.GetString()!;
                     if (item.Name == "xml" && item.Value.GetString() is { Length: > 0 } xml)
                     {
                         try
@@ -317,7 +325,7 @@ public static class Insights
             }
             results.Add(new(Text("id"), Convert.ToInt64(reader["timestamp_us"]), Text("provider"), Text("kind"),
                 Text("result"), Text("pid"), Text("peer"), Text("protocol"), Text("cipher"),
-                Text("certificate_id"), properties));
+                Text("certificate_id"), properties) { Process = process });
         }
         var more = Database.TrimPage(results, query.PageSize);
         return new(results, more);

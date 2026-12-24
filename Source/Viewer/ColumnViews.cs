@@ -35,6 +35,10 @@ internal sealed class ColumnViews
             new("Provider Activity", "Time", "Provider", "Pid", "Kind", "Result"),
             new("Peer Security", "Peer", "Protocol", "Cipher", "Certificate", "Result", "Time")
         ]),
+        ["LdapSpyGrid"] = ("LDAP Spy",
+        [
+            new("LDAP Activity", "Time", "Process", "Pid", "Kind", "Result", "Peer")
+        ]),
         ["ReadinessGrid"] = ("PQC Readiness",
         [
             new("Migration Summary", "Application", "Peer", "Total", "PqKey", "PqAuth", "Complete"),

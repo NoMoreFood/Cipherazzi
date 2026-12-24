@@ -4,6 +4,7 @@
 #include "HttpSpyStore.h"
 #include "JournalWriter.h"
 #include "KeyLog.h"
+#include "LdapSpy.h"
 #include "Proxy.h"
 #include "Processes.h"
 #include "Service.h"
@@ -66,6 +67,7 @@ void printHelp()
         "  --httpspy-retention-days <n> Keep decoded messages 7 days by default; 0 disables age cleanup\n"
         "  --httpspy-retention-mb <n> Target decoded message store size (default 1024 MiB); 0 disables\n\n"
         "  --schannel         Subscribe to Schannel, CAPI2 and SMB over QUIC client events\n"
+        "  --ldap-spy-pid <pid> Trace LDAP operations from one Windows LDAP client process (LDAP Spy)\n"
         "  --jfr-directory <dir> Watch atomic Java Flight Recorder JSON exports\n"
         "  --endpoint-directory <dir> Watch atomic TLS/raw socket JSON reports\n"
         "  --import-jfr <file> Import a JFR JSON export without packet capture\n\n"
@@ -102,6 +104,8 @@ void printHelp()
         "The signed loopback driver starts on demand with administrator privileges.\n"
         "Process attribution is best effort; missing packets leave incomplete evidence.\n"
         "Endpoint adapter directories must be writable only by trusted reporters.\n"
+        "LDAP Spy uses Windows LDAP client events for LDAPS, StartTLS, and SASL-sealed sessions.\n"
+        "It records operations from the selected local process as they occur.\n"
         "Adapter results retain provider provenance; the collector does not independently validate trust.\n"
         "Retention protects active flows and every registered relay's pending uploads.\n"
         "A protected backlog may exceed the size target; retention_state reports blocked cleanup.\n"
@@ -131,6 +135,7 @@ struct Options
     bool process = true;
     bool service = false;
     bool schannel = false;
+    uint32_t ldapSpyPid{};
     bool httpSpy = false;
     std::filesystem::path keylog;
     HttpSpyOptions plus;
@@ -224,7 +229,8 @@ void collect(const Options& options)
     Storage storage(options.database, counters, (options.endpointOnly ? "Endpoint telemetry" :
         options.replay.empty() ? captureSource : "PCAP: " + utf8(options.replay.wstring())) +
         (options.httpSpy ? (options.replay.empty() && options.keylog.empty() && !options.endpointOnly ?
-            "; HTTP Spy proxy" : "; HTTP Spy passive") : ""),
+            "; HTTP Spy proxy" : "; HTTP Spy passive") : "") +
+        (options.ldapSpyPid ? "; LDAP Spy PID " + std::to_string(options.ldapSpyPid) : ""),
         processes ? processes->status() : "Process attribution disabled for this session",
         options.replay.empty() ? Storage::Enricher([&](Observation& observation)
         {
@@ -256,6 +262,12 @@ void collect(const Options& options)
         std::cout << "HTTP Spy proxy active; root CA installed in machine Trusted Root store." << std::endl;
     }
     Telemetry telemetry(storage, counters, options.schannel, options.javaDirectory, options.endpointDirectory);
+    std::unique_ptr<LdapSpy> ldapSpy;
+    if (options.ldapSpyPid)
+    {
+        ldapSpy = std::make_unique<LdapSpy>(storage, counters, options.ldapSpyPid);
+        std::cout << "LDAP Spy is tracing process " << options.ldapSpyPid << '.' << std::endl;
+    }
     serviceProgress(ServicePhase::Starting);
     Engine engine(counters, [&](Observation observation)
     {
@@ -269,6 +281,8 @@ void collect(const Options& options)
         if (proxy) proxy->stop();
         if (processes)
             processes->stop();
+        if (ldapSpy)
+            ldapSpy->stop();
         telemetry.stop();
         serviceProgress(ServicePhase::Stopping);
     };
@@ -319,6 +333,18 @@ void collect(const Options& options)
                     capture->check();
                 if (proxy)
                     proxy->check();
+                if (ldapSpy)
+                {
+                    ldapSpy->check();
+                    if (ldapSpy->targetExited())
+                    {
+                        ldapSpy.reset();
+                        std::cout << "LDAP Spy stopped because its target process exited." << std::endl;
+                        if (options.endpointOnly && !options.schannel && options.javaDirectory.empty() &&
+                            options.endpointDirectory.empty())
+                            break;
+                    }
+                }
                 storage.check();
                 const auto tick = GetTickCount64();
                 if (tick >= refresh)
@@ -427,7 +453,7 @@ int run(int argc, wchar_t** argv)
                 L"--import-jfr", L"--duration", L"--source", L"--max-flows", L"--buffer-mb", L"--retention-days",
                 L"--retention-mb", L"--keylog", L"--httpspy-body-kb", L"--httpspy-retention-days",
                 L"--httpspy-retention-mb", L"--httpspy-host", L"--httpspy-process", L"--httpspy-port",
-                L"--replace-schema"};
+                L"--replace-schema", L"--ldap-spy-pid"};
             if (std::ranges::find(valued, arg) == std::end(valued))
                 throw std::runtime_error("Unknown option: " + utf8(arg) + "; use --help");
             if (++i == arguments.size())
@@ -450,6 +476,15 @@ int run(int argc, wchar_t** argv)
                 options.javaImport = value;
             else if (arg == L"--keylog")
                 options.keylog = value;
+            else if (arg == L"--ldap-spy-pid")
+            {
+                if (value.size() > 10 || value.find_first_not_of(L"0123456789") != std::wstring::npos)
+                    throw std::runtime_error("LDAP Spy requires one positive process ID");
+                const auto pid = std::stoull(value);
+                if (!pid || pid > UINT32_MAX || options.ldapSpyPid)
+                    throw std::runtime_error("LDAP Spy requires one positive process ID");
+                options.ldapSpyPid = static_cast<uint32_t>(pid);
+            }
             else if (arg == L"--httpspy-host" || arg == L"--httpspy-process" || arg == L"--httpspy-port")
             {
                 constexpr size_t MaximumTargetArgumentLength = 1024;
@@ -525,9 +560,13 @@ int run(int argc, wchar_t** argv)
     if (options.httpSpy && (options.endpointOnly || options.list || !options.javaImport.empty()))
         throw std::runtime_error("HTTP Spy decodes captured or replayed packets and cannot be combined with "
             "endpoint-only collection, source listing, or JFR import");
+    if (options.ldapSpyPid &&
+        (serviceActions || !options.replay.empty() || options.list || !options.javaImport.empty()))
+        throw std::runtime_error("LDAP Spy requires a live standalone capture");
+    const bool hasEndpointSource = options.ldapSpyPid || options.schannel || !options.javaDirectory.empty() ||
+        !options.endpointDirectory.empty();
     if (options.endpointOnly && (!options.replay.empty() || options.list || !options.javaImport.empty() ||
-        !options.sources.empty() ||
-        (!options.schannel && options.javaDirectory.empty() && options.endpointDirectory.empty())))
+        !options.sources.empty() || !hasEndpointSource))
         throw std::runtime_error("Endpoint-only mode requires an endpoint source and cannot capture or replay packets");
     if (uninstall)
     {
@@ -576,7 +615,8 @@ int run(int argc, wchar_t** argv)
         std::cout << "Imported " << count << " endpoint events.\n";
         return 0;
     }
-    if (((options.replay.empty() && !options.endpointOnly) || options.list) && !FileSecurity::administrator())
+    if (((options.replay.empty() && !options.endpointOnly) || options.list || options.ldapSpyPid) &&
+        !FileSecurity::administrator())
         throw std::runtime_error("Live capture requires administrator privileges. Run from an elevated console.");
     if (options.list)
     {

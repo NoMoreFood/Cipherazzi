@@ -58,9 +58,18 @@ def main():
     run("malformed-import", "--import-jfr", malformed, failed=True)
     run("missing-import", "--import-jfr", output / "missing.json", failed=True)
 
-    # HTTP Spy opens after the session is created, before the writer thread and Storage destructor exist.
+    # LDAP Spy rejects packet replay before creating a journal.
     empty = output / "empty.pcap"
     Capture().write(empty)
+    offline_ldap = output / "offline-ldap.db"
+    process = subprocess.run([str(collector), "--db", str(offline_ldap), "--replay", str(empty),
+                              "--ldap-spy-pid", "42"], capture_output=True, timeout=20,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    assert process.returncode == 1 and b"LDAP Spy requires a live standalone capture" in process.stderr
+    assert not offline_ldap.exists(), "LDAP Spy created a journal for an offline capture"
+    results.append(dict(case="offline-ldap", exit_code=process.returncode, journal_created=False))
+
+    # HTTP Spy opens after the session is created, before the writer thread and Storage destructor exist.
     blocked = output / "blocked-http"
     blocked.mkdir()
     (blocked / "HttpSpy").write_text("Not a directory", encoding="utf-8")

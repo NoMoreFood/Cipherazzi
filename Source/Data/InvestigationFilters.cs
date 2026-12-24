@@ -325,12 +325,15 @@ internal static class InvestigationSql
         {
             var document = source.SafeJson("e.detail_json");
             string Field(string path) => source.JsonValue(document, "assessment." + path);
-            conditions.Add(source.TextMatch(command,
-                ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol", "s.computer_name",
-                    Field("process"), Field("path"), source.JsonValue(document, "service_name"),
-                    Field("server_name"), Field("group_name"),
-                    Field("crypto.group_class"), Field("crypto.transport"), Field("key_exchange"),
-                    Field("authentication")], "@endpointPattern", query.Search));
+            List<string> fields = ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol",
+                "s.computer_name", Field("process"), Field("path"), source.JsonValue(document, "service_name"),
+                Field("server_name"), Field("group_name"), Field("crypto.group_class"), Field("crypto.transport"),
+                Field("key_exchange"), Field("authentication")];
+            if (query.Conditions.Any(condition => condition.Field == ObservationField.Provider &&
+                condition.Comparison == FilterComparison.Equals && condition.Value == Insights.LdapClientProvider))
+                fields.AddRange([source.JsonValue(document, "ldap_process"), source.JsonValue(document, "search_base"),
+                    source.JsonValue(document, "requested_attributes")]);
+            conditions.Add(source.TextMatch(command, fields, "@endpointPattern", query.Search));
             DatabaseSource.AddParameter(command, "@endpointPattern", "%" + Escape(query.Search) + "%");
         }
         return conditions.Count == 0 ? "1=1" : string.Join(" AND ", conditions);

@@ -304,7 +304,9 @@ internal sealed partial class MainForm : Form
             ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.",
                 () => new HttpSpyView(settings)),
             ("Paths", "Follow communication between endpoints and inspect the evidence for each path.",
-                () => new PathsView(settings))
+                () => new PathsView(settings)),
+            ("LDAP Spy", "Read operations reported by a selected Windows LDAP client process.",
+                () => new EndpointView(settings, ldapSpy: true))
         })
         {
             var tab = new TabPage(caption) { ToolTipText = hint, AccessibleDescription = hint, Tag = create };
@@ -405,7 +407,8 @@ internal sealed partial class MainForm : Form
                 refresh.Enabled = true;
             }
             OpenSelectedView();
-            if (selectedPath is { } path && (path.Reports ? ActiveView is not EndpointView : tabs.SelectedIndex != 0))
+            if (selectedPath is { } path &&
+                (path.Reports ? ActiveView is not EndpointView { IsLdapSpy: false } : tabs.SelectedIndex != 0))
                 ClearPath();
             viewMenu.Visible = ActiveView is null || ActiveView.Tables.Count > 0;
             PauseViews(ActiveView);
@@ -580,15 +583,17 @@ internal sealed partial class MainForm : Form
     }
 
     private bool EndpointScope => ActiveView is EndpointView or PathsView { Reports: true };
+    private bool LdapSpyScope => ActiveView is EndpointView { IsLdapSpy: true };
 
     private void UpdateInvestigationControls()
     {
         protocol.Visible = protocolLabel.Visible = incomplete.Visible =
             !EndpointScope && ActiveView is not (CertificatesView or HttpSpyView);
-        filterDialog.Visible = ActiveView is not (CertificatesView or HttpSpyView);
+        filterDialog.Visible = !LdapSpyScope && ActiveView is not (CertificatesView or HttpSpyView);
         UpdateReportAction();
         search.PlaceholderText = ActiveView switch
         {
+            EndpointView { IsLdapSpy: true } => "Operation, Process, Server, or Search Filter",
             _ when EndpointScope => "Provider, Event, Peer, or Cipher",
             HttpSpyView => "Host, Header, Body, Process; header:x-api, body:error, status:4xx",
             CertificatesView => "Subject, Issuer, SAN, Fingerprint, Computer, or Application",
@@ -599,7 +604,10 @@ internal sealed partial class MainForm : Form
     private Query CurrentQuery()
     {
         var reports = EndpointScope;
-        var scope = reports ? reportPathScope ?? endpointScope : connectionScope;
+        var scope = LdapSpyScope ? new Query("", "", false, PageCursor.Newest)
+        {
+            Conditions = [new(ObservationField.Provider, FilterComparison.Equals, Insights.LdapClientProvider)]
+        } : reports ? reportPathScope ?? endpointScope : connectionScope;
         return scope with
         {
             Search = search.Text.Trim(),

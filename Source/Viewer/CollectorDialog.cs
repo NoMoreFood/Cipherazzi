@@ -19,6 +19,10 @@ internal sealed class CollectorDialog : Form
         AccessibleName = "Traffic to Capture"
     };
     private readonly NumericUpDown duration = Number(0, CollectorOptions.MaximumDurationSeconds, 0);
+    private readonly NumericUpDown ldapSpyPid = new()
+    {
+        Anchor = AnchorStyles.Left, AutoSize = true, Maximum = uint.MaxValue, AccessibleName = "LDAP Spy PID"
+    };
     private readonly OptionCheckBox processes = new() { Text = "Attribute Connections to &Processes", Checked = true };
     private readonly OptionCheckBox schannel = new() { Text = "Collect Schannel E&vents" };
     private readonly OptionCheckBox http = new() { Text = "Monitor &HTTP Metadata", Checked = true };
@@ -71,7 +75,7 @@ internal sealed class CollectorDialog : Form
         Text = "Launch Collector";
         UiLayout.ConfigureDialog(this, 680);
         hints = UiLayout.DialogHints(this);
-        fields = UiLayout.DialogFields(15);
+        fields = UiLayout.DialogFields(16);
         fields.Dock = DockStyle.Top;
         mode.Items.AddRange(["Live Capture", "Replay a Capture File"]);
         traffic.Items.AddRange(["Network and Same-Host Traffic", "Network Only", "Same-Host Traffic Only"]);
@@ -175,8 +179,11 @@ internal sealed class CollectorDialog : Form
             Synchronize();
         };
 
+        fields.AddField("&LDAP Spy PID", ldapSpyPid, 9, hints,
+            "Trace one Windows LDAP client process. Use its PID from Task Manager. Set to 0 to turn LDAP Spy off.");
+
         // Pair each store's age and size limits, separate from the live capture budget.
-        fields.AddWide(UiLayout.Heading(this, "Capture and Storage Limits"), 9);
+        fields.AddWide(UiLayout.Heading(this, "Capture and Storage Limits"), 10);
         limitsTable = new TableLayoutPanel
         {
             AutoSize = true, ColumnCount = 4, Dock = DockStyle.Fill, Margin = Padding.Empty
@@ -205,16 +212,16 @@ internal sealed class CollectorDialog : Form
             limitsTable.Controls.Add(value, position % 2 * 2 + 1, position / 2);
             ++position;
         }
-        fields.AddWide(limitsTable, 10);
-        fields.AddField("Command", command, 11, hints,
+        fields.AddWide(limitsTable, 11);
+        fields.AddField("Command", command, 12, hints,
             "Preview the collector command with the current options. Select text and press Ctrl+C to copy it. " +
             "The viewer launches any target application separately.");
         note.Margin = new Padding(0, 6, 0, 3);
-        fields.AddWide(note, 12);
+        fields.AddWide(note, 13);
         message.Margin = new Padding(0, 3, 0, 3);
-        fields.AddWide(message, 13);
+        fields.AddWide(message, 14);
         var buttons = UiLayout.DialogButtons(out var cancel, start);
-        fields.AddWide(buttons, 14);
+        fields.AddWide(buttons, 15);
         Controls.Add(fields);
         AcceptButton = start;
         CancelButton = cancel;
@@ -236,8 +243,8 @@ internal sealed class CollectorDialog : Form
             (schannel, "Record Schannel, CAPI2 and SMB over QUIC client events from Windows. " +
                 "Select Endpoint Events Only to skip packet capture."),
             (http, "Record HTTP request metadata. Clearing this still retains authentication and tunnel evidence."),
-            (endpoint, "Select Collect Schannel Events first. Endpoint-only collection skips packet capture " +
-                "and cannot decode web traffic."),
+            (endpoint, "Select Collect Schannel Events or enter an LDAP Spy PID. " +
+                "Endpoint-only collection skips packets and cannot decode web traffic."),
             (classify, "Flag unknown TCP or UDP traffic as possibly encrypted when its contents look random. " +
                 "This is an estimate."),
             (credentials, "Keep cookies, Authorization headers and API or CSRF tokens unmasked. " +
@@ -255,7 +262,7 @@ internal sealed class CollectorDialog : Form
                 await CheckJournalAsync(starting: false);
         };
         foreach (var control in new Control[] { mode, journal, capture, keyLog, traffic, duration, processes, schannel,
-            http, endpoint, classify, spy, credentials, bodyKilobytes, spyDays, spyMegabytes, retentionDays,
+            http, endpoint, classify, spy, credentials, ldapSpyPid, bodyKilobytes, spyDays, spyMegabytes, retentionDays,
             retentionMegabytes, flows, buffer })
         {
             if (control is TextBox text)
@@ -356,6 +363,7 @@ internal sealed class CollectorDialog : Form
         Http = EndpointOnly || http.Checked,
         ClassifyRaw = !EndpointOnly && classify.Checked,
         Schannel = Live && schannel.Checked,
+        LdapSpyPid = Live ? (uint)ldapSpyPid.Value : 0,
         EndpointOnly = EndpointOnly,
         HttpSpy = Decode,
         Credentials = credentials.Checked && Decode,
@@ -382,7 +390,7 @@ internal sealed class CollectorDialog : Form
         limitsTable.SuspendLayout();
         try
         {
-            if (!schannel.Checked)
+            if (!schannel.Checked && ldapSpyPid.Value == 0)
                 endpoint.Checked = false;
             ApplyOptions(Gather());
         }
@@ -405,11 +413,12 @@ internal sealed class CollectorDialog : Form
                 case 2: control.Visible = !live; break;
                 case 3: control.Visible = live; break;
                 case 6 or 7: control.Visible = options.HttpSpy; break;
+                case 9: control.Visible = live; break;
             }
         durationLabel.Visible = duration.Visible = live;
         processes.Visible = schannel.Visible = endpoint.Visible = live;
         checks.SetColumn(classify, live ? 1 : 0);
-        endpoint.Enabled = schannel.Checked;
+        endpoint.Enabled = schannel.Checked || options.LdapSpyPid != 0;
         traffic.Enabled = spy.Enabled = !options.EndpointOnly;
         classify.Visible = http.Visible = spy.Visible = !options.EndpointOnly;
         target.Visible = live && options.HttpSpy;
