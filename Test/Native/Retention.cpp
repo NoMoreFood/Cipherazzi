@@ -354,25 +354,66 @@ void httpStoreRecoveryCoverage()
             "Decoded retention did not publish the retained messages and revision together");
     }
 
+    // Never move an in-use database or append the new journal's records to it.
     JournalWriter replacement(":memory:", counters, "other", "test", {});
+    auto previous = openDb(path);
+    const auto original = Sqlite::readText(Sqlite::prepare(previous.get(), "SELECT journal_id FROM store"));
     bool rejected = false;
     try { HttpSpyStore mismatched(path, replacement, "test", 0, 0, {}); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected && scalar(previous.get(), "SELECT count(*) FROM sessions") == 1 &&
+        scalar(previous.get(), "SELECT count(*) FROM exchanges") == 1,
+        "A different journal displaced an active HTTP Spy store");
+
+    // Reject an unsupported format even when the journal has changed.
+    Sqlite::execute(previous.get(), ("PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion - 1)).c_str());
+    previous.reset();
+    rejected = false;
+    try { HttpSpyStore unsupported(path, replacement, "test", 0, 0, {}); }
     catch (const std::runtime_error& error)
     {
-        rejected = std::string_view(error.what()).find("journal") != std::string_view::npos;
+        rejected = std::string_view(error.what()).find("schema") != std::string_view::npos;
     }
-    require(rejected, "A different journal was allowed to append to the HTTP Spy store");
+    require(rejected && scalar(openDb(path).get(), "PRAGMA user_version") == HttpSpySchemaVersion - 1 &&
+        scalar(openDb(path).get(), "SELECT count(*) FROM exchanges") == 1,
+        "An unsupported HTTP Spy store was accepted or modified");
+    Sqlite::execute(openDb(path).get(), ("PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion)).c_str());
+
+    // Preserve the old identity and messages, and reuse the replacement on subsequent activations.
+    { HttpSpyStore recovered(path, replacement, "test", 0, 0, {}); }
+    { HttpSpyStore reopened(path, replacement, "test", 0, 0, {}); }
+    std::filesystem::path backup;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+    {
+        if (entry.path() == path)
+            continue;
+        require(backup.empty() && entry.path().extension() == L".bak", "Unexpected file after HTTP Spy recovery");
+        backup = entry.path();
+    }
+    require(!backup.empty(), "HTTP Spy recovery lost the previous database");
+    {
+        const auto saved = openDb(backup, SQLITE_OPEN_READONLY);
+        const auto current = openDb(path, SQLITE_OPEN_READONLY);
+        const auto savedId = Sqlite::readText(Sqlite::prepare(saved.get(), "SELECT journal_id FROM store"));
+        require(original && savedId == original &&
+            scalar(saved.get(), "SELECT count(*) FROM exchanges WHERE flow_id=2") == 1 &&
+            scalar(saved.get(), "SELECT count(*) FROM sessions") == 1,
+            "HTTP Spy recovery changed the original journal or its messages");
+        require(Sqlite::readText(Sqlite::prepare(current.get(), "SELECT journal_id FROM store")) != original &&
+            scalar(current.get(), "SELECT count(*) FROM exchanges") == 0 &&
+            Sqlite::readText(Sqlite::prepare(current.get(), "SELECT run_id FROM sessions")) == replacement.runId(),
+            "HTTP Spy recovery mixed messages from different journals");
+    }
 
     // Fresh private stores can reopen; protected file ACLs must not retain ordinary-user read grants.
     if (FileSecurity::administrator())
     {
         FileSecurity::requireAdministrativeOwner(path);
         FileSecurity::applyDacl(path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)");
-        HttpSpyStore reopened(path, journal, "test", 0, 0, {});
-        for (const auto suffix : {L"", L"-wal", L"-shm"})
+        HttpSpyStore reopened(path, replacement, "test", 0, 0, {});
+        for (const auto& file : {path, backup, std::filesystem::path(path.wstring() + L"-wal"),
+            std::filesystem::path(path.wstring() + L"-shm")})
         {
-            auto file = path;
-            file += suffix;
             FileSecurity::requireAdministrativeOwner(file);
             PACL acl = nullptr;
             PSECURITY_DESCRIPTOR raw = nullptr;
@@ -394,17 +435,6 @@ void httpStoreRecoveryCoverage()
     }
     else
         std::cout << "Private store permission checks require elevation; skipped.\n";
-    // Reject an unsupported format without rewriting its version or captured messages.
-    Sqlite::execute(openDb(path).get(), ("PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion - 1)).c_str());
-    rejected = false;
-    try { HttpSpyStore unsupported(path, journal, "test", 0, 0, {}); }
-    catch (const std::runtime_error& error)
-    {
-        rejected = std::string_view(error.what()).find("schema") != std::string_view::npos;
-    }
-    require(rejected && scalar(openDb(path).get(), "PRAGMA user_version") == HttpSpySchemaVersion - 1 &&
-        scalar(openDb(path).get(), "SELECT count(*) FROM exchanges") == 1,
-        "An unsupported HTTP Spy store was accepted or modified");
     std::filesystem::remove_all(directory);
 }
 

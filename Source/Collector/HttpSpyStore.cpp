@@ -1,6 +1,7 @@
 #include "HttpSpyStore.h"
 #include "JournalWriter.h"
 
+#include <cstring>
 #include <sqlite3.h>
 #include <stdexcept>
 
@@ -9,6 +10,45 @@ namespace Cipherazzi
 std::filesystem::path HttpSpyStore::pathFor(const std::filesystem::path& journal)
 {
     return journal.parent_path() / L"HttpSpy" / journal.filename();
+}
+
+static void archiveStore(Sqlite::Database& database, const std::filesystem::path& path)
+{
+    // Keep a handle to the verified file while SQLite closes so we cannot rename a replacement by mistake.
+    const auto file = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    FileSecurity::require(file != INVALID_HANDLE_VALUE, "Open previous HTTP Spy store");
+    FileSecurity::Handle original(file, CloseHandle);
+    BY_HANDLE_FILE_INFORMATION info{};
+    FileSecurity::require(GetFileInformationByHandle(file, &info), "Inspect previous HTTP Spy store");
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || info.nNumberOfLinks != 1)
+        throw std::runtime_error("Cannot archive a linked HTTP Spy store");
+
+    // Consolidate committed messages in the database before separating it from its SQLite sidecars.
+    Sqlite::execute(database.get(), "ROLLBACK");
+    if (sqlite3_wal_checkpoint_v2(database.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr) != SQLITE_OK)
+        throw std::runtime_error("Could not checkpoint the previous HTTP Spy store. Close any readers and retry.");
+    database.reset();
+    const auto exclusive = ReOpenFile(file, DELETE, 0, FILE_FLAG_OPEN_REPARSE_POINT);
+    if (exclusive == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION)
+        throw std::runtime_error("The previous HTTP Spy store is in use. Close it and try again.");
+    FileSecurity::require(exclusive != INVALID_HANDLE_VALUE, "Obtain exclusive access to the previous HTTP Spy store");
+    FileSecurity::Handle locked(exclusive, CloseHandle);
+    for (const auto suffix : {L"-wal", L"-shm", L"-journal"})
+        if (std::filesystem::exists(path.wstring() + suffix))
+            throw std::runtime_error("The previous HTTP Spy store still has SQLite sidecars. Close it and retry.");
+
+    // Rename in place to preserve private permissions and never replace a previous backup.
+    const auto backup = path.wstring() + L"." + std::to_wstring(nowUs()) + L".bak";
+    const auto bytes = static_cast<DWORD>(backup.size() * sizeof(wchar_t));
+    std::vector<unsigned char> buffer(sizeof(FILE_RENAME_INFO) + bytes);
+    auto* rename = reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
+    rename->ReplaceIfExists = FALSE;
+    rename->FileNameLength = bytes;
+    std::memcpy(rename->FileName, backup.data(), bytes);
+    FileSecurity::require(SetFileInformationByHandle(exclusive, FileRenameInfo, rename,
+        static_cast<DWORD>(buffer.size())), "Archive previous HTTP Spy store");
 }
 
 HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWriter& journal, const std::string& source,
@@ -59,20 +99,8 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     }
     else
         std::filesystem::create_directories(absolute.parent_path());
-    database_ = Sqlite::openWriter(utf8(absolute.wstring()), "Could not open the HTTP Spy database");
-    auto* database = database_.get();
-    if (administrative)
-        FileSecurity::assignAdministrativeOwner(absolute);
-    constexpr int StorePageSizeBytes = 8192;
-    const auto application = Sqlite::scalar(database, "PRAGMA application_id");
-    if (application != 0 && application != HttpSpyApplicationId)
-        throw std::runtime_error("The selected HTTP Spy database belongs to another application");
-    if (application == 0)
-        Sqlite::initializeEmpty(database, StorePageSizeBytes, "The selected HTTP Spy database is not empty");
 
-    // Deleted messages must not linger in free pages.
-    Sqlite::execute(database, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; "
-        "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;");
+    // A replacement journal can have the same filename as its predecessor.
     auto* parent = journal.database_.get();
     const auto identity = Sqlite::readText(Sqlite::prepare(parent, "SELECT database_id FROM metadata WHERE id=1"));
     if (!identity || identity->empty())
@@ -86,12 +114,40 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
             AND source_address=? AND source_port=? AND destination_address=? AND destination_port=?
     )SQL");
 
-    // Validate the format and bind the store to its journal under the same write lock.
-    Sqlite::execute(database, "BEGIN IMMEDIATE");
-    const auto version = Sqlite::scalar(database, "PRAGMA user_version");
-    const auto fresh = Sqlite::scalar(database, "PRAGMA application_id") == 0;
-    if (!fresh && version != HttpSpySchemaVersion)
-        throw std::runtime_error("Unsupported HTTP Spy database schema");
+    // Validate and bind under one write lock. Only a recognized store with a different identity can be archived.
+    bool fresh = false;
+    for (bool archived = false; ; archived = true)
+    {
+        database_ = Sqlite::openWriter(utf8(absolute.wstring()), "Could not open the HTTP Spy database");
+        auto* store = database_.get();
+        if (administrative)
+            FileSecurity::assignAdministrativeOwner(absolute);
+        constexpr int StorePageSizeBytes = 8192;
+        const auto application = Sqlite::scalar(store, "PRAGMA application_id");
+        if (application != 0 && application != HttpSpyApplicationId)
+            throw std::runtime_error("The selected HTTP Spy database belongs to another application");
+        if (application == 0)
+            Sqlite::initializeEmpty(store, StorePageSizeBytes, "The selected HTTP Spy database is not empty");
+
+        // Deleted messages must not linger in free pages.
+        Sqlite::execute(store, "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; "
+            "PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE;");
+        const auto format = Sqlite::scalar(store, "PRAGMA application_id");
+        fresh = format == 0;
+        if (fresh)
+            break;
+        if (format != HttpSpyApplicationId || Sqlite::scalar(store, "PRAGMA user_version") != HttpSpySchemaVersion)
+            throw std::runtime_error("Unsupported HTTP Spy database schema");
+        const auto bound = Sqlite::readText(Sqlite::prepare(store, "SELECT journal_id FROM store WHERE id=1"));
+        if (!bound || bound->empty())
+            throw std::runtime_error("The HTTP Spy store has no journal identity");
+        if (bound == identity)
+            break;
+        if (archived)
+            throw std::runtime_error("The HTTP Spy store changed during recovery. Try again.");
+        archiveStore(database_, absolute);
+    }
+    auto* database = database_.get();
     Sqlite::execute(database, R"SQL(
         CREATE TABLE IF NOT EXISTS store (
             id INTEGER PRIMARY KEY CHECK(id=1), database_id TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -127,8 +183,6 @@ HttpSpyStore::HttpSpyStore(const std::filesystem::path& path, const JournalWrite
     if (fresh)
         Sqlite::execute(Sqlite::prepare(database, "INSERT INTO store VALUES(1,lower(hex(randomblob(16))),0,?)"),
             *identity);
-    if (Sqlite::readText(Sqlite::prepare(database, "SELECT journal_id FROM store WHERE id=1")) != identity)
-        throw std::runtime_error("The HTTP Spy store belongs to another journal. Choose a new journal path.");
     Sqlite::execute(database, ("PRAGMA application_id=" + std::to_string(HttpSpyApplicationId) + ";"
         "PRAGMA user_version=" + std::to_string(HttpSpySchemaVersion) + "; COMMIT;").c_str());
     auto start = Sqlite::prepare(database,

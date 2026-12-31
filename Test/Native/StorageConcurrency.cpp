@@ -91,6 +91,13 @@ void storageConcurrencyAndFailure()
         catch (const std::exception&) { rejected = true; }
         require(rejected, "HTTP Spy accepted an invalid store directory");
         std::filesystem::remove(sidecar.parent_path());
+
+        // Another capture left its private store at this path before live activation.
+        {
+            Storage earlier(":memory:", counters, "previous", "disabled", {}, {}, false, {}, {.path=sidecar});
+            earlier.enqueue(HttpExchange{.flowId=1, .startedUs=nowUs(), .method="GET", .target="/previous"});
+            earlier.finish();
+        }
         storage.enqueue(EndpointEvent{.id="during", .provider="test", .kind="event", .detail="{}",
             .timestampUs=nowUs()});
         storage.openHttp({.path=sidecar}, "proxy");
@@ -102,6 +109,8 @@ void storageConcurrencyAndFailure()
         const auto messages = openDb(sidecar, SQLITE_OPEN_READONLY);
         require(scalar(journal.get(), "SELECT count(*) FROM endpoint_events WHERE id='during'") == 1 &&
             scalar(journal.get(), "SELECT count(*) FROM capture_sessions WHERE status='stopped'") == 1 &&
+            Sqlite::readText(Sqlite::prepare(messages.get(), "SELECT journal_id FROM store")) ==
+                Sqlite::readText(Sqlite::prepare(journal.get(), "SELECT database_id FROM metadata")) &&
             scalar(messages.get(), "SELECT count(*) FROM exchanges") == 2 &&
             scalar(messages.get(), "SELECT count(*) FROM sessions") == 1,
             "Retrying HTTP Spy interrupted collection or lost queued messages");

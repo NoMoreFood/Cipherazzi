@@ -103,8 +103,11 @@ public static class HttpSpyStore
                 throw new HttpSpyUnavailableException("Unsupported HTTP Spy store version.");
             check.CommandText = "SELECT journal_id FROM store WHERE id=1";
             var identity = Database.ReadStamp(source, cancellation).Identity;
-            if (identity.Length == 0 || check.ExecuteScalar() as string != identity)
-                throw new HttpSpyUnavailableException("The HTTP Spy store belongs to another journal.");
+            if (identity.Length == 0 || check.ExecuteScalar() is not string { Length: > 0 } recorded)
+                throw new HttpSpyUnavailableException("The journal or HTTP Spy store is missing its identity.");
+            if (recorded != identity)
+                throw new HttpSpyUnavailableException("The saved HTTP Spy messages belong to another journal. " +
+                    "Enabling HTTP Spy backs them up and starts a new database for this journal.");
             return connection;
         }
         catch (Exception error)
