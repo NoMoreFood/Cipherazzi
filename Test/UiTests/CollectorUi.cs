@@ -1,5 +1,6 @@
 using static Cipherazzi.UiTests.Program;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -128,6 +129,8 @@ internal static class CollectorUi
                     bitmap.Save(Path.Combine(output, $"toolbar-{points}.png"));
                 }
                 checks.Add("Toolbar commands fit without overlap at compact widths and larger text sizes");
+                await CheckSpyControls(window, replay, output);
+                checks.Add("Live spy controls track the selected journal, PID, capture mode and collector state");
                 File.WriteAllText(Path.Combine(output, "results.json"), JsonSerializer.Serialize(new
                 { result = "passed", checks }, new JsonSerializerOptions { WriteIndented = true }));
             }
@@ -142,6 +145,113 @@ internal static class CollectorUi
         };
         Application.Run(window);
         return exit;
+    }
+
+    private static async Task CheckSpyControls(MainForm window, string journal, string output)
+    {
+        // Simulate a collector in this process so the real pipe client and controls run without elevation.
+        var run = $"{DatabaseSource.UtcNowUs}-{Environment.ProcessId}-{Random.Shared.Next()}";
+        using (var connection = new SqliteConnection($"Data Source={journal}"))
+        {
+            connection.Open();
+            using var insert = connection.CreateCommand();
+            insert.CommandText = """
+                INSERT INTO capture_sessions(id,started_us,updated_us,source,process_status,status,computer_name)
+                VALUES(@id,@now,@now,'fixture','disabled','running','local')
+                """;
+            insert.Parameters.AddWithValue("@id", run);
+            insert.Parameters.AddWithValue("@now", DatabaseSource.UtcNowUs);
+            insert.ExecuteNonQuery();
+        }
+        var copy = Path.Combine(output, "copy.db");
+        using (var source = new SqliteConnection($"Data Source={journal}"))
+        using (var target = new SqliteConnection($"Data Source={copy}"))
+        {
+            source.Open();
+            target.Open();
+            source.BackupDatabase(target);
+        }
+
+        using var server = new NamedPipeServerStream("Cipherazzi.Spy." + run, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var current = new SpyStatus(journal, 0, true, false, true, false, false, 0, null);
+        async Task Respond()
+        {
+            var bytes = new byte[512];
+            while (!stop.IsCancellationRequested)
+            {
+                await server.WaitForConnectionAsync(stop.Token);
+                var length = await server.ReadAsync(bytes, stop.Token);
+                using var request = JsonDocument.Parse(bytes.AsMemory(0, length));
+                var command = request.RootElement;
+                var action = command.GetProperty("Action").GetString();
+                if (action != "Status")
+                {
+                    Require(command.GetProperty("Revision").GetUInt64() == current.Revision, "Stale spy action.");
+                    current = action switch
+                    {
+                        "DisableHttp" => current with { Http = false },
+                        "EnableLdap" => current with { LdapPid = command.GetProperty("Pid").GetUInt32() },
+                        "DisableLdap" => current with { LdapPid = 0 },
+                        _ => throw new InvalidOperationException("Unexpected spy action.")
+                    };
+                    current = current with { Revision = current.Revision + 1 };
+                }
+                await server.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(current), stop.Token);
+                Require(await server.ReadAsync(bytes, stop.Token) == 0, "A spy control connection was reused.");
+                server.Disconnect();
+            }
+        }
+        var responding = Respond();
+        try
+        {
+            var controls = Descendants(window).ToList();
+            var tabs = controls.OfType<WorkspaceTabs>().Single();
+            var toggle = controls.OfType<Button>().Single(item => item.Name == "SpyToggle");
+            var summary = controls.OfType<Label>().Single(item => item.AccessibleName == "Live Spy Status");
+            var pid = controls.OfType<NumericUpDown>().Single(item => item.AccessibleName == "LDAP Spy PID");
+            await window.ConnectAsync(DatabaseSource.Sqlite(journal));
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(item => item.Text == "HTTP Spy");
+            await Until(() => toggle.Visible && summary.Text == "Service · Proxy · On");
+            Require(!pid.Visible, "HTTP Spy exposed the LDAP process field.");
+            toggle.PerformClick();
+            await Until(() => toggle.Visible && !current.Http && summary.Text.EndsWith("Off"));
+
+            // A second Viewer or the target process exiting can change state without refreshing the journal.
+            current = current with { Service = false };
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(item => item.Text == "LDAP Spy");
+            await Until(() => pid.Visible && !toggle.Enabled);
+            pid.Text = "4242";
+            Require(toggle.Enabled, "Typing a PID did not enable LDAP Spy.");
+            var search = controls.OfType<TextBox>().Single(item => item.PlaceholderText.Length > 0);
+            var label = controls.OfType<Label>().Single(item => item.Text == "&PID");
+            Require(search.Width >= 4 * search.Font.Height && label.Right <= pid.Left && pid.Right <= toggle.Left,
+                "Spy controls displaced Search or reordered the PID input.");
+            foreach (var item in new Control[] { search, label, pid, toggle })
+                Require(item.Parent!.ClientRectangle.Contains(item.Bounds) && window.ClientRectangle.Contains(
+                    window.RectangleToClient(item.RectangleToScreen(item.ClientRectangle))), "Clipped spy command.");
+            using var bitmap = new Bitmap(window.Width, window.Height);
+            window.DrawToBitmap(bitmap, window.ClientRectangle);
+            bitmap.Save(Path.Combine(output, "spy-controls.png"));
+            toggle.PerformClick();
+            await Until(() => toggle.Visible && !pid.Visible && summary.Text == "Standalone · PID 4242");
+            toggle.PerformClick();
+            await Until(() => pid.Visible && current.LdapPid == 0);
+            current = current with { LdapPid = 1234, Revision = current.Revision + 1 };
+            await Until(() => !pid.Visible && summary.Text.EndsWith("PID 1234"));
+            current = current with { LdapPid = 0, Revision = current.Revision + 1 };
+            await Until(() => pid.Visible);
+            await window.ConnectAsync(DatabaseSource.Sqlite(copy));
+            Require(!toggle.Visible && await SpyStatus.RequestAsync(DatabaseSource.Sqlite(copy), stop.Token) is null,
+                "A copied journal controlled the original capture.");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await responding; }
+            catch (OperationCanceledException) { }
+        }
     }
 
     private static async Task CheckConnected(Form window, string journal)

@@ -3,6 +3,7 @@
 #include "CertAuthority.h"
 #include "HttpSpy.h"
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -88,12 +89,12 @@ class Proxy
 {
 public:
     using Sink = std::function<void(HttpExchange)>;
-    Proxy(CertAuthority& ca, HttpSpyOptions options, Sink sink, ProxyTargets targets = {},
-        Processes* processes = nullptr);
+    Proxy();
     ~Proxy();
     Proxy(const Proxy&) = delete;
     Proxy& operator=(const Proxy&) = delete;
 
+    void start(HttpSpyOptions options, Sink sink, ProxyTargets targets, Processes* processes);
     void stop();
     void check();
 
@@ -107,6 +108,11 @@ public:
     std::atomic<uint64_t> exchanges{};
 
 private:
+    // Identifiers, counters and delayed client attribution span every activation in the same journal run.
+    std::atomic<uint64_t> nextFlowId_{};
+    UpstreamPorts upstreamPorts_;
+    std::mutex failureMutex_;
+    std::deque<std::string> recentFailures_;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

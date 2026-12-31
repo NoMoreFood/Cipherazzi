@@ -1,6 +1,5 @@
 #include "Capture.h"
 #include "../Shared/FileSecurity.h"
-#include "CertAuthority.h"
 #include "HttpSpyStore.h"
 #include "JournalWriter.h"
 #include "KeyLog.h"
@@ -8,6 +7,7 @@
 #include "Proxy.h"
 #include "Processes.h"
 #include "Service.h"
+#include "SpyControl.h"
 #include "Storage.h"
 #include "Telemetry.h"
 #include "Configuration.h"
@@ -176,52 +176,45 @@ void collect(const Options& options)
     // A supplied key log selects passive decryption; otherwise live HTTP Spy intercepts TLS.
     KeyLog keys;
     std::unique_ptr<HttpSpy> plus;
-    std::unique_ptr<CertAuthority> certAuthority;
-    std::unique_ptr<Proxy> proxy;
-    std::atomic<Proxy*> counted{};
-    HttpSpyStorage httpStorage;
-    if (options.httpSpy)
+    Proxy proxy;
+    std::atomic<bool> proxyUsed{};
+    bool httpActive = options.httpSpy;
+    const auto journal = std::filesystem::absolute(options.database).lexically_normal();
+    HttpSpyStorage httpStorage{HttpSpyStore::pathFor(journal), {}, options.httpDays,
+        options.httpMegabytes * 1024 * 1024};
+    if (options.httpSpy && (!options.replay.empty() || !options.keylog.empty()))
     {
-        httpStorage = {HttpSpyStore::pathFor(std::filesystem::absolute(options.database)), {},
-            options.httpDays, options.httpMegabytes * 1024 * 1024};
-        if (!options.replay.empty() || !options.keylog.empty())
+        constexpr int64_t LiveSecretWaitUs = 5 * MicrosecondsPerSecond;
+        auto passiveOptions = options.plus;
+        if (options.replay.empty())
+            passiveOptions.secretWaitUs = LiveSecretWaitUs;
+        plus = std::make_unique<HttpSpy>(passiveOptions, keys, [&]
         {
-            constexpr int64_t LiveSecretWaitUs = 5 * MicrosecondsPerSecond;
-            auto passiveOptions = options.plus;
             if (options.replay.empty())
-                passiveOptions.secretWaitUs = LiveSecretWaitUs;
-            plus = std::make_unique<HttpSpy>(passiveOptions, keys, [&]
-            {
-                if (options.replay.empty())
-                    keys.tail(options.keylog);
-            });
-            httpStorage.statistics = [&plus]
-            {
-                return std::array<uint64_t, 7>{plus->tlsFlows, plus->decoded, plus->withoutSecrets, plus->unsupported,
-                    plus->failed, plus->exchanges, plus->keys().count()};
-            };
-            if (options.keylog.empty())
-                std::cout << "No key log was supplied; only cleartext HTTP can be decoded." << std::endl;
-            else if (!options.replay.empty())
-                keys.load(options.keylog);
-            else
-            {
                 keys.tail(options.keylog);
-                std::cout << "HTTP Spy passive capture; tailing TLS key log: " << utf8(options.keylog.wstring())
-                    << std::endl;
-            }
-        }
-        else if (!options.endpointOnly)
+        });
+        httpStorage.statistics = [&plus]
         {
-            std::cout << "HTTP Spy Store: " << utf8(httpStorage.path.wstring()) << std::endl;
-            httpStorage.statistics = [&counted]
-            {
-                const auto* live = counted.load();
-                return live ? std::array<uint64_t, 7>{live->connections, live->intercepted, 0, 0,
-                    live->failed, live->exchanges, 0} : std::array<uint64_t, 7>{};
-            };
+            return std::array<uint64_t, 7>{plus->tlsFlows, plus->decoded, plus->withoutSecrets, plus->unsupported,
+                plus->failed, plus->exchanges, plus->keys().count()};
+        };
+        if (options.keylog.empty())
+            std::cout << "No key log was supplied; only cleartext HTTP can be decoded." << std::endl;
+        else if (!options.replay.empty())
+            keys.load(options.keylog);
+        else
+        {
+            keys.tail(options.keylog);
+            std::cout << "HTTP Spy passive capture; tailing TLS key log: " << utf8(options.keylog.wstring())
+                << std::endl;
         }
     }
+    else
+        httpStorage.statistics = [&proxy]
+        {
+            return std::array<uint64_t, 7>{proxy.connections, proxy.intercepted, 0, 0, proxy.failed,
+                proxy.exchanges, 0};
+        };
 
     // Replace an incompatible journal only after the launch and capture options have been accepted.
     if (options.replaceSchema)
@@ -236,38 +229,42 @@ void collect(const Options& options)
         {
             if (processes)
             {
-                if (auto* live = counted.load()) live->attribute(observation, *processes);
+                if (proxyUsed.load()) proxy.attribute(observation, *processes);
                 else processes->recheck(observation);
             }
             associations.enrich(observation);
         }) : Storage::Enricher{}, options.retention, processes != nullptr,
         processes ? Storage::OwnerChanges([&] { return processes->changes(); }) : Storage::OwnerChanges{},
-        httpStorage);
+        options.httpSpy ? httpStorage : HttpSpyStorage{});
     if (plus)
         plus->sink([&](HttpExchange exchange) { storage.enqueue(std::move(exchange), !options.replay.empty()); });
 
-    // The proxy feeds the storage, so it stops first when the scope unwinds.
+    // Stop connection workers before unwinding their sink, even if the final capture drain fails.
     struct StopProxy
     {
-        std::unique_ptr<Proxy>& proxy;
-        ~StopProxy() { if (proxy) proxy->stop(); }
+        Proxy& proxy;
+        ~StopProxy() { proxy.stop(); }
     } stopProxy{proxy};
-    if (options.httpSpy && options.keylog.empty() && options.replay.empty() && !options.endpointOnly)
+
+    // Use the collector's launch settings for every activation. The Viewer cannot supply paths or change retention.
+    auto startProxy = [&]
     {
-        certAuthority = std::make_unique<CertAuthority>();
-        proxy = std::make_unique<Proxy>(*certAuthority, options.plus,
+        proxy.start(options.plus,
             [&](HttpExchange exchange) { storage.enqueue(std::move(exchange), false); },
             options.targets, processes.get());
-        counted = proxy.get();
-        std::cout << "HTTP Spy proxy active; root CA installed in machine Trusted Root store." << std::endl;
-    }
+        proxyUsed = true;
+        collectorLog("HTTP Spy proxy active; root CA installed in machine Trusted Root store.");
+    };
     Telemetry telemetry(storage, counters, options.schannel, options.javaDirectory, options.endpointDirectory);
+    uint64_t ldapSequence{};
     std::unique_ptr<LdapSpy> ldapSpy;
-    if (options.ldapSpyPid)
+    auto startLdap = [&](uint32_t pid)
     {
-        ldapSpy = std::make_unique<LdapSpy>(storage, counters, options.ldapSpyPid);
-        std::cout << "LDAP Spy is tracing process " << options.ldapSpyPid << '.' << std::endl;
-    }
+        ldapSpy = std::make_unique<LdapSpy>(storage, counters, pid, ldapSequence);
+        collectorLog("LDAP Spy is tracing process " + std::to_string(pid) + ".");
+    };
+    if (options.ldapSpyPid)
+        startLdap(options.ldapSpyPid);
     serviceProgress(ServicePhase::Starting);
     Engine engine(counters, [&](Observation observation)
     {
@@ -278,7 +275,7 @@ void collect(const Options& options)
     // Drain queued ETW events before persisting final process ownership and loss counters.
     auto stopSources = [&]
     {
-        if (proxy) proxy->stop();
+        proxy.stop();
         if (processes)
             processes->stop();
         if (ldapSpy)
@@ -302,6 +299,8 @@ void collect(const Options& options)
         }
         else
         {
+            if (httpActive && !plus)
+                startProxy();
             std::unique_ptr<Capture> capture;
             if (!options.endpointOnly)
             {
@@ -309,6 +308,69 @@ void collect(const Options& options)
                 capture = std::make_unique<Capture>(engine, counters, options.sources, mode);
                 capture->check();
             }
+
+            // Only elevated live collectors can start either trace. A missing control channel must not end capture.
+            std::optional<SpyControl> control;
+            if (FileSecurity::administrator())
+            {
+                try { control.emplace(storage.runId()); }
+                catch (const std::exception& error) { collectorLog(error.what()); }
+            }
+            uint64_t revision{};
+            auto handle = [&](const Json& request)
+            {
+                const auto& action = request.at("Action").string();
+                if (action != "Status")
+                {
+                    // Reject stale commands after another Viewer changed a trace or the LDAP process exited.
+                    if (request.at("Revision").get<uint64_t>() != revision)
+                        throw std::runtime_error("Spy settings changed. Check the current state and try again.");
+                    if (action == "EnableHttp" || action == "DisableHttp")
+                    {
+                        const bool enable = action == "EnableHttp";
+                        if (!capture)
+                            throw std::runtime_error("HTTP Spy requires packet capture.");
+                        if (enable == httpActive)
+                            throw std::runtime_error("HTTP Spy is already in the requested state.");
+                        if (plus)
+                        {
+                            if (enable)
+                                keys.tail(options.keylog);
+                            capture->httpSpy(enable ? plus.get() : nullptr);
+                            collectorLog(enable ? "HTTP Spy passive capture enabled." : "HTTP Spy stopped.");
+                        }
+                        else if (enable)
+                        {
+                            storage.openHttp(httpStorage, std::string(captureSource) + "; HTTP Spy proxy");
+                            startProxy();
+                        }
+                        else
+                        {
+                            proxy.stop();
+                            collectorLog("HTTP Spy proxy stopped.");
+                        }
+                        httpActive = enable;
+                    }
+                    else if (action == "EnableLdap" && !ldapSpy)
+                    {
+                        const auto pid = request.at("Pid").get<uint32_t>();
+                        if (!pid)
+                            throw std::runtime_error("Enter the process ID of a running LDAP client.");
+                        startLdap(pid);
+                    }
+                    else if (action == "DisableLdap" && ldapSpy)
+                    {
+                        ldapSpy.reset();
+                        collectorLog("LDAP Spy stopped.");
+                    }
+                    else
+                        throw std::runtime_error("Invalid spy control request.");
+                    ++revision;
+                }
+                return Json{{"Journal", utf8(journal.wstring())}, {"Revision", revision}, {"Service", options.service},
+                    {"EndpointOnly", options.endpointOnly}, {"Http", httpActive}, {"Passive", bool(plus)},
+                    {"Credentials", options.plus.credentials}, {"LdapPid", ldapSpy ? ldapSpy->pid() : 0U}};
+            };
             storage.check();
             serviceProgress(ServicePhase::Running);
             const auto ready = signalReady();
@@ -327,25 +389,28 @@ void collect(const Options& options)
                 std::this_thread::sleep_for(MainLoopPollInterval);
                 if (processes && capture)
                     processes->flush();
-                if (plus && !options.keylog.empty())
+                if (httpActive && plus)
                     keys.tail(options.keylog);
                 if (capture)
                     capture->check();
-                if (proxy)
-                    proxy->check();
+                if (httpActive && !plus)
+                    proxy.check();
                 if (ldapSpy)
                 {
                     ldapSpy->check();
                     if (ldapSpy->targetExited())
                     {
                         ldapSpy.reset();
-                        std::cout << "LDAP Spy stopped because its target process exited." << std::endl;
+                        ++revision;
+                        collectorLog("LDAP Spy stopped because its target process exited.");
                         if (options.endpointOnly && !options.schannel && options.javaDirectory.empty() &&
                             options.endpointDirectory.empty())
                             break;
                     }
                 }
                 storage.check();
+                if (control && !Stopped.load())
+                    control->poll(handle);
                 const auto tick = GetTickCount64();
                 if (tick >= refresh)
                 {
@@ -363,7 +428,7 @@ void collect(const Options& options)
             serviceProgress(ServicePhase::Stopping);
             if (capture)
             {
-                if (plus && !options.keylog.empty())
+                if (httpActive && plus)
                     keys.tail(options.keylog);
                 capture->stop();
                 capture->check();
@@ -389,11 +454,11 @@ void collect(const Options& options)
         std::cout << "HTTP Spy: " << plus->exchanges << " messages from " << plus->decoded << " of " << plus->tlsFlows
             << " TLS connections; without logged secrets " << plus->withoutSecrets << ", unsupported "
             << plus->unsupported << ", failed " << plus->failed << ".\n";
-    if (proxy)
+    if (proxyUsed)
     {
-        std::cout << "HTTP Spy: " << proxy->exchanges << " messages; " << proxy->intercepted << " intercepted, "
-            << proxy->relayed << " relayed, " << proxy->failed << " failed.\n";
-        for (const auto& failure : proxy->failures())
+        std::cout << "HTTP Spy: " << proxy.exchanges << " messages; " << proxy.intercepted << " intercepted, "
+            << proxy.relayed << " relayed, " << proxy.failed << " failed.\n";
+        for (const auto& failure : proxy.failures())
             std::cout << "HTTP Spy Not Intercepted: " << failure << '\n';
     }
 }

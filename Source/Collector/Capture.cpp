@@ -411,6 +411,8 @@ struct Capture::Impl
     std::thread worker;
     std::mutex errorMutex;
     std::exception_ptr error;
+    HttpSpy* requestedSpy{};
+    std::atomic<bool> changeSpy{};
 
     Impl(Engine& target, Counters& stats, const std::vector<uint32_t>& sources, CaptureMode traffic) :
         engine(target), counters(stats), requested(sources), mode(traffic),
@@ -522,6 +524,12 @@ struct Capture::Impl
                 for (;;)
                 {
                     const auto packet = queue.take(std::chrono::seconds(1));
+                    if (changeSpy.load(std::memory_order_acquire))
+                    {
+                        engine.httpSpy(requestedSpy);
+                        changeSpy.store(false);
+                        changeSpy.notify_one();
+                    }
                     if (!packet)
                     {
                         if (queue.drained())
@@ -539,6 +547,8 @@ struct Capture::Impl
             {
                 std::lock_guard lock(errorMutex);
                 error = std::current_exception();
+                changeSpy.store(false);
+                changeSpy.notify_one();
             }
         });
         if (monitor)
@@ -577,6 +587,20 @@ Capture::Capture(Engine& engine, Counters& counters, const std::vector<uint32_t>
 Capture::~Capture() = default;
 void Capture::stop() { impl_->stop(); }
 void Capture::refreshSources() { impl_->refresh(); }
+
+void Capture::httpSpy(HttpSpy* spy)
+{
+    // Only the capture worker touches flow state. A failed worker must also release the waiting controller.
+    {
+        std::lock_guard lock(impl_->errorMutex);
+        if (impl_->error)
+            std::rethrow_exception(impl_->error);
+        impl_->requestedSpy = spy;
+        impl_->changeSpy.store(true, std::memory_order_release);
+    }
+    impl_->changeSpy.wait(true);
+    check();
+}
 
 void Capture::check()
 {

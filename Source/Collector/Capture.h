@@ -17,6 +17,7 @@ public:
     Capture(const Capture&) = delete;
     Capture& operator=(const Capture&) = delete;
     void check();
+    void httpSpy(HttpSpy* spy);
     void refreshSources();
     void stop();
     static void listSources();

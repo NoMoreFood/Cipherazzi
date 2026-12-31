@@ -573,7 +573,7 @@ static void tunnel(TlsConn& client, TlsConn& server)
 
 struct Proxy::Impl
 {
-    CertAuthority& ca;
+    CertAuthority ca;
     HttpSpyOptions options;
     ProxyTargets targets;
     Sink sink;
@@ -592,13 +592,12 @@ struct Proxy::Impl
     decltype(&WinDivertHelperParsePacket) wdParse{};
 
     FlowTable flows;
-    UpstreamPorts upstreamPorts;
+    UpstreamPorts& upstreamPorts;
     Bypass bypass;
     SOCKET listener = INVALID_SOCKET;
     uint16_t proxyPort{};
     std::wstring firewallRule;
     std::atomic<bool> stopping{};
-    std::atomic<uint64_t> nextFlowId{};
     std::atomic<DWORD> fatal{};
     std::thread redirectThread, listenerThread;
 
@@ -608,14 +607,11 @@ struct Proxy::Impl
     std::condition_variable drained;
     size_t active = 0;
     std::vector<SOCKET> connSockets;
-    std::mutex failureMutex;
-    std::deque<std::string> recentFailures;
     bool winsock{};
 
-    Impl(CertAuthority& authority, HttpSpyOptions opts, Sink callback, Proxy& owner, ProxyTargets selected,
-        Processes* attribution)
-        : ca(authority), options(std::move(opts)), targets(std::move(selected)), sink(std::move(callback)),
-          proxy(owner), processes(attribution) {}
+    Impl(HttpSpyOptions opts, Sink callback, Proxy& owner, ProxyTargets selected, Processes* attribution) :
+        options(std::move(opts)), targets(std::move(selected)), sink(std::move(callback)),
+        proxy(owner), processes(attribution), upstreamPorts(owner.upstreamPorts_) {}
     ~Impl() { stop(); if (winsock) WSACleanup(); }
 
     void start()
@@ -741,7 +737,8 @@ struct Proxy::Impl
         exchange.note = reason;
         sink(std::move(exchange));
         ++proxy.exchanges;
-        std::lock_guard lock(failureMutex);
+        std::lock_guard lock(proxy.failureMutex_);
+        auto& recentFailures = proxy.recentFailures_;
         if (std::ranges::contains(recentFailures, reason))
             return;
         if (recentFailures.size() >= 16)
@@ -1032,7 +1029,7 @@ struct Proxy::Impl
 
         const auto clientEp = peer, serverEp = entry->server;
         const auto flowStart = nowUs();
-        const auto flowId = ++nextFlowId;
+        const auto flowId = ++proxy.nextFlowId_;
 
         // Retain the primary-token identity while the client is waiting; storage still validates socket lifetimes.
         if (processes)
@@ -1343,14 +1340,18 @@ struct Proxy::Impl
     }
 };
 
-Proxy::Proxy(CertAuthority& ca, HttpSpyOptions options, Sink sink, ProxyTargets targets, Processes* processes) :
-    impl_(std::make_unique<Impl>(ca, std::move(options), std::move(sink), *this, std::move(targets), processes))
+Proxy::Proxy() = default;
+Proxy::~Proxy() = default;
+
+void Proxy::start(HttpSpyOptions options, Sink sink, ProxyTargets targets, Processes* processes)
 {
-    impl_->start();
+    // A failed start unwinds the listener and temporary authority before returning to normal capture.
+    auto next = std::make_unique<Impl>(std::move(options), std::move(sink), *this, std::move(targets), processes);
+    next->start();
+    impl_ = std::move(next);
 }
 
-Proxy::~Proxy() = default;
-void Proxy::stop() { impl_->stop(); }
+void Proxy::stop() { impl_.reset(); }
 void UpstreamPorts::attribute(Observation& observation, Processes& processes)
 {
     if (const auto original = client(observation))
@@ -1382,13 +1383,13 @@ void UpstreamPorts::attribute(Observation& observation, Processes& processes)
 
 void Proxy::attribute(Observation& observation, Processes& processes)
 {
-    impl_->upstreamPorts.attribute(observation, processes);
+    upstreamPorts_.attribute(observation, processes);
 }
 
 std::vector<std::string> Proxy::failures()
 {
-    std::lock_guard lock(impl_->failureMutex);
-    return {impl_->recentFailures.begin(), impl_->recentFailures.end()};
+    std::lock_guard lock(failureMutex_);
+    return {recentFailures_.begin(), recentFailures_.end()};
 }
 void Proxy::check()
 {

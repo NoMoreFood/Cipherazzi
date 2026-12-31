@@ -119,6 +119,8 @@ void http3Coverage()
                 import();
                 engine.expire(timestamp + 1000000);
             }
+            if (scenario == 2)
+                engine.httpSpy(nullptr);
             engine.expire(timestamp + 2000000, true);
             if (fixture.contains("accepted"))
             {

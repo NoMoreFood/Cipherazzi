@@ -585,4 +585,12 @@ void serviceProgress(ServicePhase phase)
     if (ServiceSupport::Runtime::active)
         ServiceSupport::Runtime::active->progress(phase);
 }
+
+void collectorLog(std::string_view message)
+{
+    if (ServiceSupport::Runtime::active)
+        ServiceSupport::log(message);
+    else
+        std::cout << message << std::endl;
+}
 }

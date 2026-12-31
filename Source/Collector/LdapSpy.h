@@ -11,9 +11,10 @@ namespace Cipherazzi
 class LdapSpy
 {
 public:
-    LdapSpy(Storage& storage, Counters& counters, uint32_t pid);
+    LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& sequence);
     ~LdapSpy();
     void check() const;
+    uint32_t pid() const { return pid_; }
     bool targetExited() const;
     void stop() noexcept;
 
@@ -36,6 +37,6 @@ private:
     std::thread thread_;
     std::atomic<ULONG> traceError_{};
     uint32_t lost_{};
-    uint64_t sequence_{};
+    uint64_t& sequence_;
 };
 }

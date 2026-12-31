@@ -284,6 +284,28 @@ void Storage::enqueue(EndpointEvent event, bool waitForCapacity, std::stop_token
     changed_.notify_all();
 }
 
+void Storage::openHttp(HttpSpyStorage options, std::string source)
+{
+    // Only the writer may prepare statements on the journal connection. Keep the store for delayed writes
+    // and attribution after the last decoder stops, including when the next activation starts immediately.
+    std::unique_lock lock(mutex_);
+    if (state_ != State::Accepting || openHttp_.valid())
+        throw std::runtime_error("The journal writer is unavailable");
+    if (httpStore_)
+        return;
+    openHttp_ = std::packaged_task<void()>([this, options = std::move(options), source = std::move(source)]
+    {
+        auto store = std::make_unique<HttpSpyStore>(options.path, *journal_, source,
+            options.days, options.bytes, options.statistics);
+        std::lock_guard publish(mutex_);
+        httpStore_ = std::move(store);
+    });
+    auto opened = openHttp_.get_future();
+    lock.unlock();
+    changed_.notify_all();
+    opened.get();
+}
+
 void Storage::enqueue(HttpExchange exchange, bool waitForCapacity)
 {
     // Decoded messages use their own bounded queue, and a newer state of a message replaces a queued older one.
@@ -341,8 +363,16 @@ JournalBatch Storage::take(bool& drained, std::vector<HttpExchange>& exchanges, 
         };
         changed_.wait_for(lock, WorkerWaitInterval, [&]
         {
-            return state_ != State::Accepting || !events_.empty() || !queue_.empty() || exchangeReady();
+            return state_ != State::Accepting || openHttp_.valid() || !events_.empty() || !queue_.empty() ||
+                exchangeReady();
         });
+        if (openHttp_.valid())
+        {
+            auto open = std::move(openHttp_);
+            lock.unlock();
+            open();
+            lock.lock();
+        }
 
         // Sample short-lived sockets promptly even when earlier observations are waiting in the queue.
         if (state_ == State::Accepting && !queue_.empty() && queue_.size() < ObservationBatchLimit)
@@ -457,6 +487,7 @@ void Storage::work(Enricher enricher, bool refineProcesses, const OwnerChanges& 
         std::lock_guard lock(mutex_);
         error_ = std::current_exception();
         state_ = State::Failed;
+        openHttp_ = {};
     }
     changed_.notify_all();
 }

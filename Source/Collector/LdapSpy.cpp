@@ -228,7 +228,8 @@ bool diagnostic(uint16_t id, std::string_view message, EndpointEvent& row, Json&
 }
 using namespace LdapSpyDetail;
 
-LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid) : storage_(storage), counters_(counters), pid_(pid)
+LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& sequence) :
+    storage_(storage), counters_(counters), pid_(pid), sequence_(sequence)
 {
     // Keep the original process instance available through ETW buffer delivery and PID reuse.
     target_.reset(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid_));

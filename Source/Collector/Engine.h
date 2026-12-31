@@ -35,8 +35,8 @@ public:
     void tcp(const TransportPacket& packet, int64_t timestampUs, int64_t ownershipUntilUs = 0);
     void expire(int64_t timestampUs, bool all = false);
 
-    // Decodes HTTP carried by TCP and QUIC connections; the object must outlive the engine.
-    void httpSpy(HttpSpy* plus) { plus_ = plus; }
+    // Attach to new connections or finish just the HTTP decoders on the packet consumer thread.
+    void httpSpy(HttpSpy* plus);
 
 private:
 

@@ -71,6 +71,32 @@ void liveKeyLogCoverage(const std::filesystem::path& capture = {}, const std::fi
     imported.load(file);
     require(imported.count() == 1, "Offline key loading lost its final key or accepted an invalid line");
 
+    // Stop on a pending HTTP request, keep tracking its TCP connection, then decode a fresh connection.
+    {
+        const std::string request = "GET /trace HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        const std::string response = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK";
+        const Buffer get(request.begin(), request.end()), ok(response.begin(), response.end());
+        Counters counters;
+        HttpSpy spy({}, keys);
+        std::map<uint64_t, HttpExchange> messages;
+        spy.sink([&](HttpExchange value) { messages[value.flowId] = std::move(value); });
+        Engine engine(counters, [](Observation) {});
+        engine.httpSpy(&spy);
+        engine.tcp(packet(get, 100), 1000000);
+        engine.httpSpy(nullptr);
+        require(messages.size() == 1 && messages.begin()->second.state == "partial" && counters.activeFlows == 1,
+            "Stopping HTTP Spy lost a pending request or closed the underlying connection");
+        engine.tcp(packet(ok, 200, false), 1000010);
+        engine.httpSpy(&spy);
+        engine.tcp(packet({}, 300, true, TcpFlagSyn), 1000020);
+        engine.tcp(packet(get, 301), 1000030);
+        engine.tcp(packet(ok, 400, false), 1000040);
+        engine.expire(1000050, true);
+        require(messages.size() == 2 && messages.begin()->second.responseBody.empty() &&
+            messages.rbegin()->second.state == "complete" && messages.rbegin()->second.status == 200 &&
+            counters.bufferedBytes == 0, "Re-enabling HTTP Spy mixed messages across capture boundaries");
+    }
+
     if (!capture.empty())
     {
         // Replay the real TLS fixture without its final drain, then provide keys after every TCP close.
@@ -148,6 +174,21 @@ void liveKeyLogCoverage(const std::filesystem::path& capture = {}, const std::fi
         burstEngine.expire(lastUs + 6000000);
         require(growing.count() > 0 && burst.decoded == 9 && burst.withoutSecrets == 1,
             "The live key log was not refreshed before queued ciphertext exhausted its budget");
+
+        // Retire delayed TLS closes before new secrets can arrive for a subsequent activation.
+        KeyLog paused;
+        HttpSpy waiting({.secretWaitUs=5000000}, paused);
+        Engine toggled(counters, [](Observation) {});
+        toggled.httpSpy(&waiting);
+        for (const auto& [time, bytes] : packets)
+            toggled.packet(bytes, PacketKind::Ip, time);
+        toggled.httpSpy(nullptr);
+        const auto settled = waiting.exchanges.load();
+        require(waiting.withoutSecrets > 0 && settled > 0, "Stopping HTTP Spy did not settle delayed TLS closes");
+        paused.tail(secrets);
+        toggled.expire(lastUs + 1000000, true);
+        require(waiting.exchanges == settled && counters.bufferedBytes == 0,
+            "HTTP Spy kept closed connections waiting for secrets after it was disabled");
     }
     std::filesystem::remove_all(directory);
 }

@@ -279,6 +279,38 @@ void Engine::retire(Flow& flow, std::string_view reason)
     flow.inspection.reset();
 }
 
+void Engine::httpSpy(HttpSpy* plus)
+{
+    if (plus_ == plus)
+        return;
+
+    // Release incomplete messages and delayed key-log waits without closing the observed connections.
+    if (plus_)
+    {
+        constexpr auto reason = "HTTP Spy stopped.";
+        for (auto& [key, flow] : flows_)
+            if (flow.plus)
+                releaseHttp(flow, flow.lastUs, reason);
+        for (auto& pending : closedHttp_)
+        {
+            pending.flow->finish(pending.endedUs, pending.reason);
+            plusBytes_ -= pending.bytes;
+        }
+        closedHttp_.clear();
+        for (auto& [key, entries] : quic_)
+            for (auto& flow : entries)
+                if (flow->http)
+                {
+                    const auto retained = flow->memory();
+                    flow->http->finish(flow->lastUs, reason);
+                    flow->http.reset();
+                    quicBytes_ = quicBytes_ - retained + flow->memory();
+                }
+        publishUsage();
+    }
+    plus_ = plus;
+}
+
 void Engine::followHttp(Flow& flow, const TransportPacket& packet, int64_t timestampUs)
 {
     // HTTP decoding follows the connection through its whole life, after handshake inspection has retired.

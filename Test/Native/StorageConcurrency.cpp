@@ -79,6 +79,35 @@ void storageConcurrencyAndFailure()
     http.reset();
     require(stored == 2 && total == 2, "Accepted HTTP replacements were lost or rejected bodies were persisted");
     std::filesystem::remove_all(httpPath.parent_path());
+
+    // A blocked sidecar must leave normal journal writes working and allow a later activation in the same run.
+    {
+        const auto live = directory / L"live.db";
+        const auto sidecar = directory / L"HttpSpy" / live.filename();
+        Storage storage(live, counters, "live", "disabled");
+        std::ofstream(sidecar.parent_path()) << "blocked";
+        bool rejected = false;
+        try { storage.openHttp({.path=sidecar}, "proxy"); }
+        catch (const std::exception&) { rejected = true; }
+        require(rejected, "HTTP Spy accepted an invalid store directory");
+        std::filesystem::remove(sidecar.parent_path());
+        storage.enqueue(EndpointEvent{.id="during", .provider="test", .kind="event", .detail="{}",
+            .timestampUs=nowUs()});
+        storage.openHttp({.path=sidecar}, "proxy");
+        storage.enqueue(HttpExchange{.flowId=1, .startedUs=nowUs(), .method="GET", .target="/first"});
+        storage.openHttp({.path=sidecar}, "proxy");
+        storage.enqueue(HttpExchange{.flowId=2, .startedUs=nowUs(), .method="GET", .target="/second"});
+        storage.finish();
+        const auto journal = openDb(live, SQLITE_OPEN_READONLY);
+        const auto messages = openDb(sidecar, SQLITE_OPEN_READONLY);
+        require(scalar(journal.get(), "SELECT count(*) FROM endpoint_events WHERE id='during'") == 1 &&
+            scalar(journal.get(), "SELECT count(*) FROM capture_sessions WHERE status='stopped'") == 1 &&
+            scalar(messages.get(), "SELECT count(*) FROM exchanges") == 2 &&
+            scalar(messages.get(), "SELECT count(*) FROM sessions") == 1,
+            "Retrying HTTP Spy interrupted collection or lost queued messages");
+    }
+    std::filesystem::remove_all(httpPath.parent_path());
+
     {
         Storage storage(path, counters, "test", "disabled");
         const auto reader = openDb(path, SQLITE_OPEN_READONLY);

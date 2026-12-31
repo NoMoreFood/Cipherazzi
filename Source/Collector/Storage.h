@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,7 @@ public:
     void enqueue(Observation observation, bool waitForCapacity = false);
     void enqueue(EndpointEvent event, bool waitForCapacity = false, std::stop_token cancellation = {});
     void enqueue(HttpExchange exchange, bool waitForCapacity = false);
+    void openHttp(HttpSpyStorage options, std::string source);
     void check();
     void finish(std::string status = "stopped");
     const std::string& runId() const;
@@ -56,6 +58,7 @@ private:
     Counters& counters_;
     std::unique_ptr<JournalWriter> journal_;
     std::unique_ptr<HttpSpyStore> httpStore_;
+    std::packaged_task<void()> openHttp_;
     std::mutex mutex_, finishMutex_;
     std::condition_variable_any changed_;
     struct QueuedObservation

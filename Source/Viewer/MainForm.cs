@@ -218,7 +218,7 @@ internal sealed partial class MainForm : Form
         {
             AutoSize = true,
             Dock = DockStyle.Fill,
-            ColumnCount = 6,
+            ColumnCount = 7,
             Margin = new Padding(0, 2, 0, 4)
         };
         filters.StretchColumns(1);
@@ -240,6 +240,8 @@ internal sealed partial class MainForm : Form
         incomplete.Margin = new Padding(8, 3, 3, 3);
         filters.Controls.Add(incomplete, 4, 0);
         filters.Controls.Add(filterDialog, 5, 0);
+        ConfigureSpyControls();
+        filters.Controls.Add(spyControls, 6, 0);
         root.Controls.Add(filters, 0, 2);
 
         // Bound the displayed rows and avoid measuring every cell during live refresh.
@@ -341,7 +343,7 @@ internal sealed partial class MainForm : Form
         report.Click += async (_, _) => await TrackAsync(ExportReportAsync());
         startService.Click += async (_, _) => await TrackAsync(UpdateCollectorAsync(start: true));
         collect.Click += async (_, _) => await TrackAsync(StartCollectorAsync());
-        collectorTimer.Tick += async (_, _) => await TrackAsync(UpdateCollectorAsync());
+        collectorTimer.Tick += async (_, _) => await TrackAsync(Task.WhenAll(UpdateCollectorAsync(), CheckSpyAsync()));
         grid.SetEmptyState("Checking for the Cipherazzi Service…", "Looking for an active capture journal.");
 
         // Explain viewer commands and expose the same guidance to assistive tools.
@@ -414,6 +416,7 @@ internal sealed partial class MainForm : Form
             PauseViews(ActiveView);
             navigation.Visible = source is not null && tabs.SelectedIndex == 0;
             UpdateInvestigationControls();
+            _ = TrackAsync(CheckSpyAsync(reset: true));
             await RefreshWorkspaceAsync(clear: true);
         };
         search.TextChanged += (_, _) => DebounceFilter();
@@ -1176,6 +1179,7 @@ internal sealed partial class MainForm : Form
         exportCancellation?.Cancel();
         ClearPath();
         source = selected;
+        _ = TrackAsync(CheckSpyAsync(reset: true));
         followService = service;
         healthCancellation?.Cancel();
         healthLoading = false;
