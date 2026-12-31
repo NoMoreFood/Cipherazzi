@@ -8,7 +8,7 @@ namespace Cipherazzi::Tests
 {
 void installationDirectoryCoverage()
 {
-    // Exercise the shared CLI/MSI guard against an existing user-owned journal in a disposable directory.
+    // Exercise CLI and MSI permission repair with an existing user-owned journal.
     const auto directory = std::filesystem::temp_directory_path() /
         (L"Cipherazzi-installation-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
             std::to_wstring(GetTickCount64()));
@@ -29,7 +29,7 @@ void installationDirectoryCoverage()
     TOKEN_PRIVILEGES restore{};
     if (system)
     {
-        // Local System is a trusted owner. Use a non-administrative account for the negative fixture.
+        // Local System is a trusted owner. Use a non-administrative account for the existing journal.
         DWORD sidSize = sizeof(serviceSid);
         require(CreateWellKnownSid(WinLocalServiceSid, nullptr, serviceSid, &sidSize) &&
             LookupPrivilegeValueW(nullptr, SE_RESTORE_NAME, &restore.Privileges[0].Luid), "Prepare test owner");
@@ -51,71 +51,76 @@ void installationDirectoryCoverage()
                 "Restore test token privileges");
         require(result == ERROR_SUCCESS, "Assign untrusted journal ownership");
     };
+    assignOwner(directory);
     assignOwner(journal);
-    bool rejected = false;
-    try { FileSecurity::prepareJournalDirectory(directory); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "Installation accepted a user-owned existing journal");
-    std::string contents;
-    std::getline(std::ifstream(journal), contents);
-    require(contents == "Existing journal", "Rejected installation changed the journal");
-
-    // Administrative ownership alone does not prevent explicit user grants from modifying service data.
-    PSECURITY_DESCRIPTOR raw = nullptr;
-    require(ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)", SDDL_REVISION_1, &raw, nullptr),
-        "Create writable journal permissions");
-    std::unique_ptr<void, decltype(&LocalFree)> security(raw, LocalFree);
-    PACL acl = nullptr;
-    BOOL present = FALSE, defaulted = FALSE;
-    require(GetSecurityDescriptorDacl(raw, &present, &acl, &defaulted), "Read writable journal permissions");
-    require(SetNamedSecurityInfoW(const_cast<PWSTR>(journal.c_str()), SE_FILE_OBJECT,
-        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, nullptr, nullptr, acl, nullptr) ==
-        ERROR_SUCCESS,
-        "Assign writable journal permissions");
-    rejected = false;
-    try { FileSecurity::requireAdministrativeWrites(journal); }
-    catch (const std::runtime_error&) { rejected = true; }
-    require(rejected, "Journal permissions accepted ordinary-user write access");
-    FileSecurity::protect(journal, false);
-    FileSecurity::requireAdministrativeWrites(journal);
-
-    // An elevated test also verifies an administrator-owned directory and reparse-point rejection.
-    TOKEN_ELEVATION elevation{};
-    require(GetTokenInformation(token.get(), TokenElevation, &elevation, sizeof(elevation), &size),
-        "Read test elevation");
-    if (elevation.TokenIsElevated)
+    auto rejected = [&]
     {
-        BYTE administrators[SECURITY_MAX_SID_SIZE]{};
-        size = sizeof(administrators);
-        require(CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, administrators, &size),
-            "Create administrator identity");
-        for (const auto& path : {directory, journal})
-            require(SetNamedSecurityInfoW(const_cast<PWSTR>(path.c_str()), SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION, administrators, nullptr, nullptr, nullptr) == ERROR_SUCCESS,
-                "Assign administrator ownership");
-        FileSecurity::prepareJournalDirectory(directory);
-        const auto nested = directory / L"nested";
-        std::filesystem::create_directory(nested);
-        const auto untrusted = nested / L"capture.db";
-        std::ofstream(untrusted) << "Untrusted nested journal";
-        assignOwner(untrusted);
-        rejected = false;
         try { FileSecurity::prepareJournalDirectory(directory); }
-        catch (const std::runtime_error&) { rejected = true; }
-        require(rejected, "Installation accepted an untrusted nested journal");
-        std::filesystem::remove(untrusted);
-        std::filesystem::remove(nested);
-        const auto link = directory / L"capture-link.db";
-        if (CreateSymbolicLinkW(link.c_str(), journal.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        catch (const std::runtime_error&) { return true; }
+        return false;
+    };
+    if (!FileSecurity::administrator())
+        require(rejected(), "Service installation accepted an unelevated caller");
+    else
+    {
+        // Protected files ignore changes to the parent. Repair both stores without altering their contents.
+        const auto nested = directory / L"HttpSpy";
+        const auto store = nested / L"capture.db";
+        const auto sidecar = directory / L"capture.db-wal";
+        std::filesystem::create_directory(nested);
+        std::ofstream(store) << "Private store";
+        std::ofstream(sidecar) << "Sidecar";
+        assignOwner(nested);
+        assignOwner(store);
+        for (const auto& path : {journal, store})
+            FileSecurity::applyDacl(path, L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)");
+        FileSecurity::applyDacl(sidecar, L"D:P(A;;FA;;;LS)");
+        FileSecurity::prepareJournalDirectory(directory / L"");
+        FileSecurity::prepareJournalDirectory(directory);
+        for (const auto& path : {directory, journal, sidecar, nested, store})
         {
-            rejected = false;
-            try { FileSecurity::prepareJournalDirectory(directory); }
-            catch (const std::runtime_error&) { rejected = true; }
-            require(rejected, "Installation accepted a journal reparse point");
+            FileSecurity::requireAdministrativeOwner(path);
+            FileSecurity::requireAdministrativeWrites(path);
+        }
+        std::string contents;
+        std::getline(std::ifstream(store), contents);
+        require(contents == "Private store", "Permission repair changed the private store");
+        std::getline(std::ifstream(sidecar), contents);
+        require(contents == "Sidecar", "Permission repair changed the journal sidecar");
+
+        // Compare the owner and permissions of a linked file outside the journal before and after setup.
+        auto security = [](const std::filesystem::path& path)
+        {
+            constexpr auto flags = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+            DWORD bytes = 0;
+            GetFileSecurityW(path.c_str(), flags, nullptr, 0, &bytes);
+            std::vector<unsigned char> data(bytes);
+            require(GetFileSecurityW(path.c_str(), flags, data.data(), bytes, &bytes), "Read external permissions");
+            return data;
+        };
+        const auto link = nested / L"link.db";
+        auto outside = directory;
+        outside += L".db";
+        std::ofstream(outside) << "External file";
+        assignOwner(outside);
+        const auto before = security(outside);
+        std::filesystem::create_hard_link(outside, link);
+        require(rejected(), "Installation accepted a hard-linked journal");
+        std::filesystem::remove(link);
+        if (CreateSymbolicLinkW(link.c_str(), outside.c_str(), SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE))
+        {
+            require(rejected(), "Installation accepted a journal reparse point");
             std::filesystem::remove(link);
         }
+        require(security(outside) == before, "Permission repair changed an external file's security");
+        std::filesystem::remove(outside);
+        std::filesystem::remove(store);
+        std::filesystem::remove(nested);
+        std::filesystem::remove(sidecar);
     }
+    std::string contents;
+    std::getline(std::ifstream(journal), contents);
+    require(contents == "Existing journal", "Permission repair changed the journal");
     std::filesystem::remove(journal);
     std::filesystem::remove(directory);
 }

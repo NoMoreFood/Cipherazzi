@@ -88,8 +88,7 @@ inline void protect(const std::filesystem::path& path, bool directory)
         assignAdministrativeOwner(path);
 }
 
-// A directory that an unprivileged account created stays under that account's control whatever permissions are
-// applied afterwards, and so does anything it left inside for the service to open.
+// An individual owner can rewrite the permissions even when the access list grants only read access.
 inline void requireAdministrativeOwner(const std::filesystem::path& path)
 {
     PSID owner = nullptr;
@@ -128,7 +127,7 @@ inline bool trustedPrincipal(PSID sid, AccessScope scope)
     return EqualSid(sid, installer.get()) != FALSE;
 }
 
-inline void checkWriters(PACL acl, AccessScope scope)
+inline bool trustedWriters(PACL acl, AccessScope scope)
 {
     // Parents must prevent replacement. Only the application folder and its files must also prevent additions.
     constexpr ACCESS_MASK replace = FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
@@ -136,7 +135,7 @@ inline void checkWriters(PACL acl, AccessScope scope)
         GENERIC_WRITE;
     const auto writes = scope == AccessScope::Ancestor ? replace : replace | modify;
     if (!acl)
-        throw std::runtime_error("Could not verify permissions on an existing path");
+        return false;
     for (DWORD index = 0; index < acl->AceCount; ++index)
     {
         void* rawAce = nullptr;
@@ -147,8 +146,17 @@ inline void checkWriters(PACL acl, AccessScope scope)
             continue;
         if (ace->Header.AceType != ACCESS_ALLOWED_ACE_TYPE ||
             ((ace->Mask & writes) && !trustedPrincipal(const_cast<DWORD*>(&ace->SidStart), scope)))
-            throw std::runtime_error("The path grants non-administrative write or replacement access");
+            return false;
     }
+    return true;
+}
+
+inline void checkWriters(PACL acl, AccessScope scope)
+{
+    if (!acl)
+        throw std::runtime_error("Could not verify permissions on an existing path");
+    if (!trustedWriters(acl, scope))
+        throw std::runtime_error("The path grants non-administrative write or replacement access");
 }
 
 inline void requireAdministrativeWrites(const std::filesystem::path& path)
@@ -191,23 +199,121 @@ inline Handle openServiceFile(const std::filesystem::path& path)
     return file;
 }
 
-inline void prepareJournalDirectory(const std::filesystem::path& directory)
+inline Handle openJournalItem(const std::filesystem::path& path, bool& restricted)
 {
-    if (!directory.is_absolute())
-        throw std::runtime_error("The journal directory must be an absolute path");
-    const bool existing = !std::filesystem::create_directory(directory);
-    if (existing)
-        requireAdministrativeOwner(directory);
-    protect(directory, true);
+    // A metadata-only handle does not enforce exclusive sharing. Include FILE_LIST_DIRECTORY (FILE_READ_DATA
+    // on files) to prevent SetSecurityInfo from propagating permissions to unchecked children.
+    auto open = [&]
+    {
+        constexpr DWORD access = FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER;
+        return CreateFileW(path.c_str(), access, 0, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    };
+    auto file = open();
+    restricted = file == INVALID_HANDLE_VALUE;
+    if (!restricted)
+        return Handle(file, CloseHandle);
+    require(GetLastError() == ERROR_ACCESS_DENIED, "Open journal item");
 
-    // Ordinary users can no longer add to the directory, so validate its existing children.
+    // Use a temporary thread token only to open items whose permissions exclude the installer.
+    require(ImpersonateSelf(SecurityImpersonation), "Prepare journal permission repair");
+    struct Revert
+    {
+        ~Revert() { RevertToSelf(); }
+    } revert;
+    HANDLE raw = nullptr;
+    require(OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, TRUE, &raw), "Open repair token");
+    Handle token(raw, CloseHandle);
+    for (const auto name : {SE_BACKUP_NAME, SE_RESTORE_NAME})
+    {
+        TOKEN_PRIVILEGES privilege{};
+        privilege.PrivilegeCount = 1;
+        privilege.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        require(LookupPrivilegeValueW(nullptr, name, &privilege.Privileges[0].Luid) &&
+            AdjustTokenPrivileges(raw, FALSE, &privilege, 0, nullptr, nullptr) && GetLastError() == ERROR_SUCCESS,
+            "Enable journal permission repair");
+    }
+    file = open();
+    require(file != INVALID_HANDLE_VALUE, "Open restricted journal item");
+    return Handle(file, CloseHandle);
+}
+
+inline void prepareJournalDirectory(std::filesystem::path directory)
+{
+    if (directory.filename().empty())
+        directory = directory.parent_path();
+    if (!directory.is_absolute() || directory == directory.root_path())
+        throw std::runtime_error("The journal directory must be an absolute folder below the volume root");
+    if (!administrator())
+        throw std::runtime_error("Preparing the service journal requires administrative access");
+
+    // Repair the verified object itself. Never transfer ownership through a link to another location.
+    auto repair = [&](const std::filesystem::path& path, bool root, bool privateStore)
+    {
+        bool restricted = false;
+        const auto file = openJournalItem(path, restricted);
+        BY_HANDLE_FILE_INFORMATION info{};
+        require(GetFileInformationByHandle(file.get(), &info), "Inspect journal item");
+        const bool folder = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (GetFileType(file.get()) != FILE_TYPE_DISK || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (!folder && (root || info.nNumberOfLinks != 1)))
+            throw std::runtime_error("Journal storage cannot contain reparse points or hard links");
+
+        // Only the default metadata journal and its sidecars need to be readable by all Viewer users.
+        bool journal = false;
+        if (!folder && path.parent_path() == directory)
+        {
+            const auto name = path.filename();
+            for (const auto leaf : {L"capture.db", L"capture.db-wal", L"capture.db-shm", L"capture.db-journal"})
+                journal |= _wcsicmp(name.c_str(), leaf) == 0;
+        }
+        const auto permissions = root ? L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" :
+            journal ? L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GR;;;BU)" :
+            folder ? L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" : L"O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+        PSECURITY_DESCRIPTOR raw = nullptr;
+        require(ConvertStringSecurityDescriptorToSecurityDescriptorW(permissions, SDDL_REVISION_1, &raw, nullptr),
+            "Build journal permissions");
+        std::unique_ptr<void, decltype(&LocalFree)> descriptor(raw, LocalFree);
+        PSID owner = nullptr;
+        PACL acl = nullptr;
+        BOOL present = FALSE, defaulted = FALSE;
+        require(GetSecurityDescriptorOwner(raw, &owner, &defaulted) &&
+            GetSecurityDescriptorDacl(raw, &present, &acl, &defaulted), "Read journal permissions");
+
+        // Retain safe custom read permissions on other journals, logs and configuration files.
+        std::unique_ptr<void, decltype(&LocalFree)> original(nullptr, LocalFree);
+        if (!root && !journal && !privateStore && !restricted)
+        {
+            PSECURITY_DESCRIPTOR previous = nullptr;
+            PACL existing = nullptr;
+            const auto error = GetSecurityInfo(file.get(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
+                nullptr, nullptr, &existing, nullptr, &previous);
+            if (error)
+                throw std::system_error(static_cast<int>(error), std::system_category(), "Read journal permissions");
+            original.reset(previous);
+            if (trustedWriters(existing, AccessScope::Private))
+                acl = existing;
+        }
+        const auto error = SetSecurityInfo(file.get(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION |
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, owner, nullptr, acl, nullptr);
+        if (error)
+            throw std::system_error(static_cast<int>(error), std::system_category(), "Repair journal permissions");
+    };
+
+    // Secure each parent before enumerating its children, keeping the HTTP Spy subtree private.
+    require(CreateDirectoryW(directory.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS,
+        "Create journal directory");
+    repair(directory, true, false);
+    const auto pinned = pinDirectory(directory);
     size_t entries = 0;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(directory))
+    bool privateStore = false;
+    for (std::filesystem::recursive_directory_iterator item(directory), end; item != end; ++item)
     {
         if (++entries > 4096)
-            throw std::runtime_error("The existing journal directory holds too many items to verify");
-        requireAdministrativeOwner(entry.path());
-        requireAdministrativeWrites(entry.path());
+            throw std::runtime_error("The existing journal directory holds too many items to secure");
+        if (!item.depth())
+            privateStore = _wcsicmp(item->path().filename().c_str(), L"HttpSpy") == 0;
+        repair(item->path(), false, privateStore);
     }
 }
 }

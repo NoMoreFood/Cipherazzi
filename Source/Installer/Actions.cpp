@@ -29,7 +29,7 @@ UINT failure(MSIHANDLE installation, const std::exception& error)
 
 extern "C" __declspec(dllexport) UINT __stdcall PrepareJournalDirectory(MSIHANDLE installation)
 {
-    // Reject untrusted existing files before Windows Installer can replace the directory's owner.
+    // Secure existing journal storage before Windows Installer removes or creates files.
     try
     {
         Cipherazzi::FileSecurity::prepareJournalDirectory(Cipherazzi::Installer::data(installation));
