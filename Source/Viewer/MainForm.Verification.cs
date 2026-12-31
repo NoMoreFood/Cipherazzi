@@ -23,7 +23,7 @@ internal sealed partial class MainForm
                 foreach (var control in new Control[]
                 {
                     search, protocol, incomplete, live, refresh, previous, next, pageLabel,
-                    databaseLabel, status, grid, details
+                    health, status, grid, details
                 })
                 {
                     var bounds = RectangleToClient(control.RectangleToScreen(control.ClientRectangle));

@@ -107,7 +107,8 @@ internal static class CollectorUi
                         status = new(CollectorState.Stopped);
                         await Until(() => Descendants(opened).OfType<Button>().Any(button =>
                             button.AccessibleName == service.AccessibleName && button.Visible));
-                        Require(Descendants(opened).OfType<Label>().Any(label => label.Text == initial.FilePath),
+                        Require(CaptureHealthText(opened).StartsWith(
+                            $"Database: {initial.FilePath}{Environment.NewLine}", StringComparison.Ordinal),
                             "Service discovery replaced the database chosen at startup.");
                     }
                     opened.Close();
@@ -318,13 +319,36 @@ internal static class CollectorUi
         }
     }
 
+    private static string CaptureHealthText(Form window)
+    {
+        var text = "";
+        var show = UiLayout.ShowDialog;
+        try
+        {
+            UiLayout.ShowDialog = (dialog, _) =>
+            {
+                text = Descendants(dialog).OfType<TextBox>().Single(control =>
+                    control.AccessibleName == "Capture Health").Text;
+                return DialogResult.Cancel;
+            };
+            Descendants(window).OfType<Button>().Single(control => control.Text == "Capture &Health").PerformClick();
+        }
+        finally { UiLayout.ShowDialog = show; }
+        return text;
+    }
+
     private static async Task CheckConnected(Form window, string journal)
     {
         var controls = Descendants(window).ToList();
         var grid = controls.OfType<DataGridView>().Single(control => control.Name == "ConnectionsGrid");
         var live = controls.OfType<CheckBox>().Single(control => control.Text == "&Live");
-        await Until(() => grid.RowCount > 0 && controls.OfType<Label>().Any(label => label.Text == journal),
+        var health = controls.OfType<Button>().Single(control => control.Text == "Capture &Health");
+        await Until(() => grid.RowCount > 0 && health.Visible && health.Enabled,
             () => $"Expected observations from {journal}.");
+        Require(!controls.OfType<Label>().Any(label => label.Text == journal),
+            "The database path should not be displayed on the main toolbar.");
+        Require(CaptureHealthText(window).StartsWith($"Database: {journal}{Environment.NewLine}",
+            StringComparison.Ordinal), $"Capture Health did not report {journal}.");
         Require(live.Visible && live.Checked, "The viewer did not start monitoring the journal.");
     }
 

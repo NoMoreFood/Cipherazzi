@@ -78,7 +78,6 @@ internal sealed partial class MainForm : Form
         Anchor = AnchorStyles.Left,
         UseMnemonic = false
     };
-    private readonly Label databaseLabel = new() { AutoEllipsis = true, Dock = DockStyle.Fill, UseMnemonic = false };
     private readonly PropertyInspector details = new();
     private readonly ToolTip hints = new() { AutoPopDelay = UiTheme.ToolTipAutoPopDelayMs };
     private readonly ViewerSettings settings;
@@ -165,21 +164,6 @@ internal sealed partial class MainForm : Form
         live.Margin = new Padding(6, 3, 6, 3);
         commands.Controls.AddRange([open, refresh, live, backToPaths, startService, collect, report,
             viewMenu, configure, health, help]);
-        databaseLabel.Text = "No Database Connected";
-        databaseLabel.AutoSize = true;
-        databaseLabel.Dock = DockStyle.None;
-        databaseLabel.TextAlign = ContentAlignment.MiddleLeft;
-        databaseLabel.Margin = new Padding(6, 0, 6, 3);
-        commands.SetFlowBreak(help, true);
-        commands.Controls.Add(databaseLabel);
-        // Keep long journal paths from taking space away from the workspace; the tooltip carries the full path.
-        void FitDatabaseLabel()
-        {
-            databaseLabel.MaximumSize = new Size(Math.Max(1,
-                commands.ClientSize.Width - databaseLabel.Margin.Horizontal), databaseLabel.Font.Height + 4);
-        }
-        commands.SizeChanged += (_, _) => FitDatabaseLabel();
-        databaseLabel.FontChanged += (_, _) => FitDatabaseLabel();
         root.Controls.Add(commands, 0, 0);
 
         // Keep rejected configuration visible until acknowledged, independently of capture health updates.
@@ -359,7 +343,8 @@ internal sealed partial class MainForm : Form
             (viewMenu, "Switch views, choose columns, or save the current column order and widths for this table."),
             (startService, "Start the installed Cipherazzi service and open its capture journal."),
             (collect, "Start the collector in its own window with the options you choose."),
-            (health, "Show collector status, capture losses, inspection limits, and retention."),
+            (health, "Show the connected database, collector status, capture losses, inspection limits, " +
+                "and retention."),
             (help, "Open the installed PDF or the Cipherazzi wiki on GitHub (F1)."),
             (searchLabel, searchHint), (search, searchHint),
             (protocolLabel, protocolHint), (protocol, protocolHint),
@@ -384,7 +369,8 @@ internal sealed partial class MainForm : Form
         viewMenu.ContextMenuStrip = ColumnViews.CreateMenu(viewMenu, () => ActiveView?.Tables ?? [connectionViews]);
         viewMenu.Click += (_, _) => viewMenu.ContextMenuStrip.Show(viewMenu, new Point(0, viewMenu.Height));
         refresh.Click += async (_, _) => await RefreshWorkspaceAsync();
-        health.Click += (_, _) => ShowText("Capture Health", diagnostics);
+        health.Click += (_, _) => ShowText("Capture Health", source is null ? diagnostics :
+            $"Database: {source.DisplayName}\n{diagnostics}");
         details.CertificateRequested += async hash => await TrackAsync(OpenCertificateAsync(hash));
         help.Click += (_, _) =>
         {
@@ -1200,8 +1186,6 @@ internal sealed partial class MainForm : Form
             view.SetSource(selected);
         detailKey = "";
         detailCancellation?.Cancel();
-        databaseLabel.Text = selected.DisplayName;
-        hints.SetToolTip(databaseLabel, selected.DisplayName);
         connectionPage = null;
         journalIdentity = "";
         journalWatcher?.Dispose();
@@ -1516,7 +1500,7 @@ internal sealed partial class MainForm : Form
             Dock = DockStyle.Fill,
             ScrollBars = ScrollBars.Vertical,
             Margin = Padding.Empty
-        }, "Review collector status, packet losses, inspection limits and retention. " +
+        }, "Review the connected database, collector status, packet losses, inspection limits, and retention. " +
             "Select text and press Ctrl+C to copy it.");
         UiTheme.Apply(dialog, settings.Theme);
         UiLayout.ShowDialog(dialog, this);

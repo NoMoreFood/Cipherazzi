@@ -125,6 +125,9 @@ internal static class LayoutAudit
                     tabs.SelectedIndex = 0;
 
                     // Exercise the read-only health dialog from its toolbar command.
+                    var expectedDatabase = Path.GetFullPath(args[0]);
+                    Require(!controls.OfType<Label>().Any(label => label.Text == expectedDatabase),
+                        "The database path should not be displayed in the main workspace.");
                     var show = UiLayout.ShowDialog;
                     try
                     {
@@ -133,6 +136,10 @@ internal static class LayoutAudit
                             dialog.StartPosition = FormStartPosition.Manual;
                             dialog.Location = new Point(-20000, -20000);
                             dialog.ShowOwned(window);
+                            var healthText = Descendants(dialog).OfType<TextBox>().Single(control =>
+                                control.AccessibleName == "Capture Health").Text;
+                            Require(healthText.StartsWith($"Database: {expectedDatabase}{Environment.NewLine}",
+                                StringComparison.Ordinal), "Capture Health omitted the connected database path.");
                             Capture(dialog, $"{theme.ToLowerInvariant()}-health", output, frames);
                             dialog.Close();
                             return DialogResult.Cancel;
