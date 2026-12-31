@@ -269,16 +269,16 @@ internal static class ProtocolRecovery
         {
             var row = Database.Read(source, query, CancellationToken.None).Rows
                 .Single(row => row.Sni == "timestamp-damaged.test");
-            timestampPassed = row.Value("ClientHello") == "Invalid timestamp" &&
-                row.Value("ServerHello") == "Invalid timestamp" && row.Value("Ended") == "Invalid timestamp" &&
-                row.Value("RetryTime") is not ("Invalid timestamp" or "Not Observed") &&
+            timestampPassed = row.Value("ClientHello") == "Invalid Timestamp" &&
+                row.Value("ServerHello") == "Invalid Timestamp" && row.Value("Ended") == "Invalid Timestamp" &&
+                row.Value("RetryTime") is not ("Invalid Timestamp" or "Not Observed") &&
                 row.Value("AlertTime") == "Not Observed" &&
                 row.Properties.Any(property => property.Category == "QUIC Path 01" &&
-                    property.Name == "First Observed" && property.Value == "Invalid timestamp") &&
+                    property.Name == "First Observed" && property.Value == "Invalid Timestamp") &&
                 row.Properties.Any(property => property.Category == "Negotiation 01 · ClientHello" &&
-                    property.Name == "Observed" && property.Value == "Invalid timestamp") &&
+                    property.Name == "Observed" && property.Value == "Invalid Timestamp") &&
                 row.Properties.Any(property => property.Category == "Endpoint Evidence 1" &&
-                    property.Name == "Reported At" && property.Value == "Invalid timestamp");
+                    property.Name == "Reported At" && property.Value == "Invalid Timestamp");
         }
         catch (Exception failure) { timestampError = failure.ToString(); }
         cases.Add(new { name = "invalid-observation-timestamps", checks = new[]

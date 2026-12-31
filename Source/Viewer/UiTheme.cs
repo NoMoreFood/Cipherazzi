@@ -102,6 +102,9 @@ internal sealed class PageNavigator<TCursor>(TCursor newest)
     public TCursor Cursor => cursors[Page];
     public bool HasNewer => Page > 0;
 
+    public string Summary(int count, string unit) =>
+        $"{count:N0} {unit}{(count == 1 ? "" : "s")} · Page {PageNumber}";
+
     public void UpdateButtons(Button newer, Button older, bool hasMore)
     {
         newer.Enabled = HasNewer;

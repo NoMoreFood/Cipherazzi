@@ -27,7 +27,7 @@ if (args.FirstOrDefault() == "--verify-offline")
     using var progress = delivery.CreateCommand();
     progress.CommandText = "UPDATE replication_consumers SET updated_us=1";
     progress.ExecuteNonQuery();
-    if (!Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Health.Contains("Delivery stalled"))
+    if (!Database.ReadHealth(DatabaseSource.Sqlite(journal), default).Health.Contains("Delivery Stalled"))
         throw new Exception("Pending deliveries with no progress should be flagged.");
     using (Replication.LockDestination(journal, target))
     {
@@ -45,7 +45,7 @@ if (args.FirstOrDefault() == "--verify-offline")
         "acknowledged_revision=(SELECT revision FROM metadata)";
     progress.ExecuteNonQuery();
     var caughtUp = Database.ReadHealth(DatabaseSource.Sqlite(journal), default);
-    if (caughtUp.Health.Contains("Delivery stalled") || !caughtUp.Diagnostics.Contains("Caught up"))
+    if (caughtUp.Health.Contains("Delivery Stalled") || !caughtUp.Diagnostics.Contains("Caught Up"))
         throw new Exception("An idle destination without pending deliveries was marked stalled.");
     Replication.Unregister(journal, target, false, default);
 

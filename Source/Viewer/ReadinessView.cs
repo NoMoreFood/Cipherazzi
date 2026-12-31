@@ -52,7 +52,7 @@ internal sealed class ReadinessView : JournalView
         AutoSize = true,
         Dock = DockStyle.Fill,
         UseMnemonic = false,
-        Text = "No baseline loaded. Changes describe observations; they do not establish an attack."
+        Text = "No Baseline Loaded. Changes describe observations; they do not establish an attack."
     };
     private MigrationBaseline? baseline;
     private ReadinessRow? displayed;
@@ -393,7 +393,7 @@ internal sealed class ReadinessView : JournalView
         var unknownAuth = Snapshot.Rows.Sum(row => row.UnknownAuth);
         var reasons = Snapshot.Rows.SelectMany(row => row.UnknownKeyReasons()).GroupBy(item => item.Reason)
             .Select(group => (Reason: group.Key, Count: group.Sum(item => item.Count))).OrderByDescending(x => x.Count);
-        summary.Text = $"{total:N0} observations · {Snapshot.Rows.Count:N0} cohorts" +
+        summary.Text = $"{total:N0} Observations · {Snapshot.Rows.Count:N0} Cohorts" +
             string.Concat(reasons.Select(item => $" · {item.Reason} ({item.Count:N0})"));
 
         // Present key establishment, authentication, and completion as independent evidence dimensions.
@@ -403,7 +403,7 @@ internal sealed class ReadinessView : JournalView
             $"Unknown: {Percent(unknownAuth, total)} · {unknownAuth:N0}/{total:N0}");
         completionEvidence.Set($"Completed: {Percent(completed, total)} · Failed: {Percent(failures, total)}",
             $"Unconfirmed / Conflicting: {Percent(total - completed - failures, total)}");
-        Status.Text = $"Showing {Math.Min(MaximumDisplayedCohorts, Snapshot.Rows.Count):N0} cohorts. " +
+        Status.Text = $"Showing {Math.Min(MaximumDisplayedCohorts, Snapshot.Rows.Count):N0} Cohorts. " +
             "Counts include unmatched endpoint reports; presented chains " +
             "do not establish trust or include every trust anchor.";
         capture.Enabled = Snapshot.Total > 0;
@@ -478,7 +478,7 @@ internal sealed class ReadinessView : JournalView
         try
         {
             var candidate = MigrationBaseline.Capture(snapshot, BaselineMinutes);
-            Status.Text = "Saving migration baseline…";
+            Status.Text = "Saving Migration Baseline…";
             await candidate.SaveAsync(path, ClosingToken);
             ApplyBaseline(candidate, "Migration baseline saved.");
         }
@@ -500,7 +500,7 @@ internal sealed class ReadinessView : JournalView
     {
         try
         {
-            Status.Text = "Loading migration baseline…";
+            Status.Text = "Loading Migration Baseline…";
             var candidate = await MigrationBaseline.LoadAsync(path, ClosingToken);
             ApplyBaseline(candidate, "Migration baseline loaded.");
         }
@@ -525,7 +525,7 @@ internal sealed class ReadinessView : JournalView
         {
             if (changes.RowCount > 0)
                 changes.Rows.Clear();
-            baselineLabel.Text = baseline is null ? "No baseline loaded." : "Waiting for current observations.";
+            baselineLabel.Text = baseline is null ? "No Baseline Loaded" : "Waiting for Current Observations…";
             changes.SetEmptyState(baseline is null ? "No Baseline Loaded" : "Waiting for Current Observations",
                 "Load a saved baseline or capture one from the current readiness observations.",
                 "Load Baseline…", () => _ = TrackAsync(LoadBaselineAsync()));
@@ -540,8 +540,9 @@ internal sealed class ReadinessView : JournalView
                     row.AfterPercent?.ToString("N1") ?? EvidenceLabels.NotApplicable]);
             var warning = comparison.Any(change => change.Change.StartsWith("Coverage warning", StringComparison.Ordinal)
                 || change.Change == "Endpoint outcome coverage decreased") ? "Check capture coverage. " : "";
-            baselineLabel.Text = warning + $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} changes · " +
-                (baseline.DatabaseId == Snapshot.DatabaseId ? "Same journal. " : "Different journal. ") +
+            baselineLabel.Text = warning +
+                $"Baseline {baseline.CapturedUtc.ToLocalTime():g} · {comparison.Count:N0} Changes · " +
+                (baseline.DatabaseId == Snapshot.DatabaseId ? "Same Journal. " : "Different Journal. ") +
                 "Traffic composition can affect comparisons; observed changes do not establish an attack.";
             changes.SetEmptyState("No Qualifying Baseline Changes",
                 "No cohort met the change and minimum-sample criteria in this time range.");

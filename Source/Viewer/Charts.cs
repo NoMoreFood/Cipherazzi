@@ -142,7 +142,7 @@ internal sealed class MetricChart : Control
                 graphics.FillEllipse(dot, point.X - 3, point.Y - 3, 6, 6);
                 var time = LocalTime(Timeline[index].TimestampUs);
                 hits.Add((new((int)point.X - 8, plot.Top, 16, plot.Height), "",
-                    $"{time:yyyy-MM-dd HH:mm:ss}: {Timeline[index].Count:N0} observations"));
+                    $"{time:yyyy-MM-dd HH:mm:ss}: {Timeline[index].Count:N0} Observations"));
             }
             var format = span < MicrosecondsPerHour ? "HH:mm:ss" : "MM-dd HH:mm";
             var start = LocalTime(first).ToString(format);
@@ -161,7 +161,7 @@ internal sealed class MetricChart : Control
             // Reserve a visible count when the panel cannot display every requested category.
             area.Height = Math.Max(rowHeight, area.Height - rowHeight);
             maximumRows = Math.Max(1, area.Height / rowHeight);
-            TextRenderer.DrawText(graphics, $"{maximumRows:N0}/{Bars.Count:N0} categories shown", Font,
+            TextRenderer.DrawText(graphics, $"{maximumRows:N0}/{Bars.Count:N0} Categories Shown", Font,
                 new Rectangle(area.Left, area.Bottom + (int)(4 * scale), area.Width, Font.Height), UiTheme.Muted,
                 TextFormatFlags.EndEllipsis);
         }
@@ -186,7 +186,7 @@ internal sealed class MetricChart : Control
                 new Rectangle(area.Right - countWidth, y, countWidth, rowHeight), UiTheme.Muted,
                 TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
             hits.Add((new(area.Left, y, area.Width, rowHeight), row.Name,
-                $"{row.Name}: {row.Count:N0} observations"));
+                $"{row.Name}: {row.Count:N0} Observations"));
             if (Focused && index == Math.Clamp(selectedBar, 0, visibleRows - 1))
                 ControlPaint.DrawFocusRectangle(graphics, hits[^1].Bounds, UiTheme.Foreground, UiTheme.Surface);
         }

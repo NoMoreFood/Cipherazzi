@@ -201,7 +201,7 @@ public static class Database
                     if (pid.Length == 0)
                         return "";
                     var name = Text(side + "_process_name");
-                    return (name.Length == 0 ? "Unknown process" : name) + " (" + pid + ")";
+                    return (name.Length == 0 ? "Unknown Process" : name) + " (" + pid + ")";
                 }
                 var sourceOwner = Owner("source");
                 var destinationOwner = Owner("destination");
@@ -219,70 +219,70 @@ public static class Database
                     "retry_only" => "HelloRetryRequest",
                     "dtls_cookie_only" => "HelloVerifyRequest",
                     "client_hello_only" => "ClientHello",
-                    "ssh_identification" => "SSH identification",
-                    "ssh1_public_key" => "SSH 1.x public keys",
-                    "ssh1_cipher_selection" => "SSH 1.x cipher selection",
-                    "gquic_client_hello" => "Google QUIC client hello",
-                    "sctp_observed" => "SCTP association",
-                    "rdp_udp_negotiation" => "RDP-UDP negotiation",
-                    "pptp_observed" => "PPTP message",
-                    "l2tp_observed" => "L2TP message",
-                    "macsec_observed" => "MACsec frame",
-                    "ssh_kex_offers" => "SSH algorithm offers",
-                    "ssh_kex_selection" => "SSH algorithm selection",
-                    "ssh_newkeys_observed" => "SSH NEWKEYS observed",
-                    "ssh_no_common_algorithm" => "SSH has no common algorithm",
-                    "wireguard_initiation" => "WireGuard initiation",
-                    "wireguard_response" => "WireGuard response",
-                    "wireguard_cookie_reply" => "WireGuard cookie reply",
-                    "ike_sa_offers" => "IKEv2 SA offers",
-                    "ike_sa_selection" => "IKEv2 SA selection",
-                    "openvpn_control" => "OpenVPN control",
+                    "ssh_identification" => "SSH Identification",
+                    "ssh1_public_key" => "SSH 1.x Public Keys",
+                    "ssh1_cipher_selection" => "SSH 1.x Cipher Selection",
+                    "gquic_client_hello" => "Google QUIC Client Hello",
+                    "sctp_observed" => "SCTP Association",
+                    "rdp_udp_negotiation" => "RDP-UDP Negotiation",
+                    "pptp_observed" => "PPTP Message",
+                    "l2tp_observed" => "L2TP Message",
+                    "macsec_observed" => "MACsec Frame",
+                    "ssh_kex_offers" => "SSH Algorithm Offers",
+                    "ssh_kex_selection" => "SSH Algorithm Selection",
+                    "ssh_newkeys_observed" => "SSH NEWKEYS Observed",
+                    "ssh_no_common_algorithm" => "SSH Has No Common Algorithm",
+                    "wireguard_initiation" => "WireGuard Initiation",
+                    "wireguard_response" => "WireGuard Response",
+                    "wireguard_cookie_reply" => "WireGuard Cookie Reply",
+                    "ike_sa_offers" => "IKEv2 SA Offers",
+                    "ike_sa_selection" => "IKEv2 SA Selection",
+                    "openvpn_control" => "OpenVPN Control",
                     "openvpn_tls_client_hello" => "OpenVPN ClientHello",
-                    "openvpn_tls_hellos" => "OpenVPN TLS hellos",
-                    "smb_negotiation" => "SMB negotiation",
-                    "smb_authentication" => "SMB authentication",
-                    "smb_rpc_bind" => "SMB pipe RPC bind",
-                    "smb_signed_message" => "SMB signed message",
-                    "smb_rdma_signed_payload" => "SMB RDMA signed payload",
-                    "smb_compressed_transform" => "SMB compressed message",
-                    "smb_encrypted_transform" => "SMB encrypted message",
-                    "rdp_negotiation" => "RDP negotiation",
-                    "rdp_security_exchange" => "RDP security exchange",
-                    "ldap_datagram" => "LDAP datagram",
-                    "winrm_envelope" => "WinRM encrypted envelope",
-                    "http_authentication" => "HTTP authentication",
-                    "http_observed" => "HTTP — unencrypted",
-                    "http_tunnel" => "HTTP CONNECT tunnel",
-                    "application_startup" => "Application startup",
-                    "dns_observed" => "DNS message",
-                    "radius_observed" => "RADIUS message",
-                    "eapol_observed" => "802.1X EAPOL frame",
-                    "snmp_observed" => "SNMP message",
-                    "stun_observed" => "STUN message",
-                    "turn_observed" => "TURN control message",
+                    "openvpn_tls_hellos" => "OpenVPN TLS Hellos",
+                    "smb_negotiation" => "SMB Negotiation",
+                    "smb_authentication" => "SMB Authentication",
+                    "smb_rpc_bind" => "SMB Pipe RPC Bind",
+                    "smb_signed_message" => "SMB Signed Message",
+                    "smb_rdma_signed_payload" => "SMB RDMA Signed Payload",
+                    "smb_compressed_transform" => "SMB Compressed Message",
+                    "smb_encrypted_transform" => "SMB Encrypted Message",
+                    "rdp_negotiation" => "RDP Negotiation",
+                    "rdp_security_exchange" => "RDP Security Exchange",
+                    "ldap_datagram" => "LDAP Datagram",
+                    "winrm_envelope" => "WinRM Encrypted Envelope",
+                    "http_authentication" => "HTTP Authentication",
+                    "http_observed" => "HTTP — Unencrypted",
+                    "http_tunnel" => "HTTP CONNECT Tunnel",
+                    "application_startup" => "Application Startup",
+                    "dns_observed" => "DNS Message",
+                    "radius_observed" => "RADIUS Message",
+                    "eapol_observed" => "802.1X EAPOL Frame",
+                    "snmp_observed" => "SNMP Message",
+                    "stun_observed" => "STUN Message",
+                    "turn_observed" => "TURN Control Message",
                     "eap_tls_observed" => "RADIUS EAP-TLS",
-                    "database_negotiation" => "Database negotiation",
-                    "ipsec_headers_observed" => "IPsec headers observed",
-                    "rpc_bind" => "DCE/RPC bind",
-                    "starttls_negotiation" => "TLS upgrade negotiation",
-                    "cleartext_login" => "Cleartext login",
-                    "ikev1_sa_offers" => "IKEv1 SA offers",
-                    "ikev1_sa_selection" => "IKEv1 SA selection",
-                    "ikev1_key_exchange" => "IKEv1 key exchange",
-                    "ikev1_auth_payload" => "IKEv1 authentication payload",
-                    "ikev1_protected_exchange" => "IKEv1 protected exchange",
+                    "database_negotiation" => "Database Negotiation",
+                    "ipsec_headers_observed" => "IPsec Headers Observed",
+                    "rpc_bind" => "DCE/RPC Bind",
+                    "starttls_negotiation" => "TLS Upgrade Negotiation",
+                    "cleartext_login" => "Cleartext Login",
+                    "ikev1_sa_offers" => "IKEv1 SA Offers",
+                    "ikev1_sa_selection" => "IKEv1 SA Selection",
+                    "ikev1_key_exchange" => "IKEv1 Key Exchange",
+                    "ikev1_auth_payload" => "IKEv1 Authentication Payload",
+                    "ikev1_protected_exchange" => "IKEv1 Protected Exchange",
                     "ikev1_quick_mode" => "IKEv1 Quick Mode",
                     "tds_prelogin" => "TDS PRELOGIN",
-                    "tds_authentication" => "TDS authentication",
-                    "tds_framing" => "TDS framing",
-                    "kerberos_request" => "Kerberos request",
-                    "kerberos_reply" => "Kerberos reply",
-                    "kerberos_error" => "Kerberos error",
-                    "ldap_bind_request" => "LDAP bind request",
-                    "ldap_bind_response" => "LDAP bind response",
+                    "tds_authentication" => "TDS Authentication",
+                    "tds_framing" => "TDS Framing",
+                    "kerberos_request" => "Kerberos Request",
+                    "kerberos_reply" => "Kerberos Reply",
+                    "kerberos_error" => "Kerberos Error",
+                    "ldap_bind_request" => "LDAP Bind Request",
+                    "ldap_bind_response" => "LDAP Bind Response",
                     "ldap_starttls" => "LDAP StartTLS",
-                    "possible_encryption" => "Possible encryption",
+                    "possible_encryption" => "Possible Encryption",
                     _ => Text("state")
                 };
                 var row = new ConnectionRow(id, firstUs, time.ToString("HH:mm:ss.fff"),
@@ -310,7 +310,7 @@ public static class Database
         using var healthCommand = connection.ReadCommand(source.QuickTimeoutSeconds);
         healthCommand.CommandText = $"SELECT {source.SelectTop(1)}* " +
             $"FROM {source.Prefix}capture_sessions ORDER BY started_us DESC {source.Limit(1)}";
-        var health = "No capture sessions";
+        var health = "No Capture Sessions";
         var diagnostics = "No capture health data is available.";
         using (var healthRegistration = cancellation.Register(healthCommand.Cancel))
         using (var healthReader = healthCommand.ExecuteReader(cancellation))
@@ -319,15 +319,17 @@ public static class Database
             {
                 string Text(string name) => healthReader[name].ToString()!;
                 long Number(string name) => Convert.ToInt64(healthReader[name]);
-                var status = Text("status");
                 var age = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() -
                     Number("updated_us") / DatabaseSource.MicrosecondsPerMillisecond;
+                var status = Text("status");
                 if (status == "running" && age > HeartbeatStaleMilliseconds)
-                    status = "No recent heartbeat";
+                    status = "No Recent Heartbeat";
+                else if (status.Length > 0)
+                    status = char.ToUpperInvariant(status[0]) + status[1..];
                 var lost = Number("capture_lost") + Number("queue_lost") + Number("storage_lost") +
                     Number("process_events_lost") + Number("telemetry_lost");
-                health = $"Latest Session: {status}  •  {Number("packets"):N0} packets  •  " +
-                    $"{lost:N0} losses / source errors";
+                health = $"Latest Session: {status}  •  {Number("packets"):N0} Packets  •  " +
+                    $"{lost:N0} Losses / Source Errors";
                 diagnostics = $"""
                     Source: {Text("source")}
                     Process Attribution: {Text("process_status")}
@@ -360,7 +362,7 @@ public static class Database
                 var blocked = Convert.ToInt64(reader["blocked"]) != 0;
                 var days = Convert.ToInt64(reader["days"]);
                 var bytes = Convert.ToInt64(reader["max_bytes"]);
-                diagnostics += $"\nRetention Age: {(days == 0 ? "Disabled" : $"{days:N0} days")}" +
+                diagnostics += $"\nRetention Age: {(days == 0 ? "Disabled" : $"{days:N0} Days")}" +
                     $"\nRetention Size Target: {(bytes == 0 ? "Disabled" :
                         $"{bytes / DatabaseSource.BytesPerMebibyte:N0} MiB")}" +
                     $"\nLive Journal Pages: {Convert.ToInt64(reader["live_bytes"]) /
@@ -370,7 +372,7 @@ public static class Database
                     "\nRetention: " + (blocked ? "Size target exceeded; active data or pending uploads protected" :
                         "Protects active data and pending uploads");
                 if (blocked)
-                    health += "  •  Retention blocked";
+                    health += "  •  Retention Blocked";
             }
             reader.Close();
 
@@ -399,12 +401,12 @@ public static class Database
                 stalled |= late;
                 var name = destinations.GetString(0);
                 name = name[..Math.Min(name.Length, 256)].Replace('\n', ' ').Replace('\r', ' ');
-                diagnostics += $"\n\n{name}  •  {(late ? "No progress for 5+ minutes" :
-                    backlog == 0 ? "Caught up" : "Pending")}\nAcknowledged revision {acknowledged:N0} of {latest:N0}" +
-                    $"  •  {backlog:N0} pending revisions\nLast progress: {CertificateInventory.At(updated)}";
+                diagnostics += $"\n\n{name}  •  {(late ? "No Progress for 5+ Minutes" :
+                    backlog == 0 ? "Caught Up" : "Pending")}\nAcknowledged Revision {acknowledged:N0} of {latest:N0}" +
+                    $"  •  {backlog:N0} Pending Revisions\nLast Progress: {CertificateInventory.At(updated)}";
             }
             if (stalled)
-                health += "  •  Delivery stalled";
+                health += "  •  Delivery Stalled";
         }
         return new(health, diagnostics);
     }

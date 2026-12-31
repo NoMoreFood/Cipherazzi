@@ -226,7 +226,7 @@ internal sealed partial class MainForm
             }
             if (closing || request != spyRequest)
                 return;
-            ShowSpy(null, enable ? "Enabling tracing…" : "Disabling tracing…");
+            ShowSpy(null, enable ? "Enabling Tracing…" : "Disabling Tracing…");
             var changed = await Task.Run(() => SpyStatus.RequestAsync(selected, lifetime.Token, current, action, pid));
             if (closing || request != spyRequest)
                 return;

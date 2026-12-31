@@ -68,7 +68,7 @@ public sealed class LinkProtection
 
         // A PQ or hybrid group alone cannot establish the server's authentication method.
         if (flow.ServerAuth != "Post-quantum")
-            return (LinkRating.PqKeys, $"Server authentication: {EvidenceLabels.Format(flow.ServerAuth)}");
+            return (LinkRating.PqKeys, $"Server Authentication: {EvidenceLabels.Format(flow.ServerAuth)}");
         if (flow.GroupStatus != "Standardized")
             return (LinkRating.PqKeys, "PQ group standardization unconfirmed");
         if (flow.Completion != "Completed" || flow.PeerVerification is "Unverified" or "Conflicting")
@@ -82,7 +82,7 @@ public sealed class NetworkEndpoint(string address)
     public string Address { get; } = address;
     public HashSet<string> Names { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<NetworkEndpoint, NetworkLink> Links { get; } = [];
-    public string Caption => Names.Count switch { 0 => "", 1 => Names.First(), _ => $"{Names.Count:N0} names" };
+    public string Caption => Names.Count switch { 0 => "", 1 => Names.First(), _ => $"{Names.Count:N0} Names" };
     public override string ToString() => Names.Count == 0 ? Address : $"{Address}  ·  {Caption}";
 }
 

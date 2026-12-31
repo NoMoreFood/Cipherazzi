@@ -278,6 +278,9 @@ internal static class CollectorUi
             await Until(() => Descendants(ldap).OfType<Button>().Any(b => b.Visible && b.Text == "Clear Search"));
             Descendants(ldap).OfType<Button>().Single(b => b.Visible && b.Text == "Clear Search").PerformClick();
             await Until(() => search.Text.Length == 0 && ldap.Rows.Count == 1);
+            Require(Descendants(tabs.SelectedTab!).OfType<Label>().Any(item => item.Visible &&
+                item.Text == "1 Event · Page 1 · Windows LDAP Client Trace"),
+                "Clearing the search did not restore the LDAP trace summary.");
             pid.Text = "1234";
             tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(item => item.Text == "Endpoint Telemetry");
             Require(controls.OfType<Button>().Any(b => b.Visible && b.Text == "&Filters… *") &&

@@ -39,14 +39,14 @@ internal sealed class EndpointView : JournalView
             "Connect…", Connect);
         pages.BindButtons(previous, next, () => rows, row => (row.TimestampUs, row.Id), RequestRefresh);
         grid.CurrentCellChanged += (_, _) => Selection();
-        details.Clear(ldapSpy ? "No LDAP event selected." : "No endpoint event selected.");
+        details.Clear(ldapSpy ? "No LDAP Event Selected" : "No Endpoint Event Selected");
     }
 
     protected override string ScopeKey => Settings.PageSize.ToString();
     protected override bool HoldsPage => pages.HasNewer;
     protected override bool PagedByJournal => true;
     protected override void ShowLoading() =>
-        Status.Text = IsLdapSpy ? "Loading LDAP events…" : "Loading endpoint events…";
+        Status.Text = IsLdapSpy ? "Loading LDAP Events…" : "Loading Endpoint Events…";
 
     private void Selection()
     {
@@ -70,7 +70,7 @@ internal sealed class EndpointView : JournalView
         grid.SetEmptyState(IsLdapSpy ? "Loading LDAP Events…" : "Loading Endpoint Reports…",
             "Reading reported events from the connected database.");
         previous.Enabled = next.Enabled = false;
-        details.Clear(IsLdapSpy ? "Loading LDAP events…" : "Loading endpoint telemetry…");
+        details.Clear(IsLdapSpy ? "Loading LDAP Events…" : "Loading Endpoint Telemetry…");
     }
 
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
@@ -96,14 +96,14 @@ internal sealed class EndpointView : JournalView
         }
         grid.RestorePosition(position);
         pages.UpdateButtons(previous, next, page.HasMore);
-        Status.Text = $"{rows.Count:N0} events · page {pages.PageNumber} · " + (IsLdapSpy ?
-            "Windows LDAP client trace" : "Provider reports; correlation shown in connection details");
+        Status.Text = pages.Summary(rows.Count, "Event") + " · " + (IsLdapSpy ?
+            "Windows LDAP Client Trace" : "Provider Reports · Correlation Shown in Connection Details");
         grid.SetEmptyState(IsLdapSpy ? "No Matching LDAP Events" : "No Matching Endpoint Reports", IsLdapSpy ?
             "Clear the search or enable LDAP Spy on the toolbar and run an operation in the selected process." :
             "Clear the search filter. If no reports are recorded, inspect capture coverage and telemetry setup.",
             "Clear Search", ClearFilters);
         if (rows.Count == 0)
-            details.Clear(IsLdapSpy ? "No matching LDAP events." : "No matching endpoint events.");
+            details.Clear(IsLdapSpy ? "No Matching LDAP Events" : "No Matching Endpoint Events");
         else
             Selection();
     }
@@ -120,6 +120,6 @@ internal sealed class EndpointView : JournalView
     public override void Pause()
     {
         base.Pause();
-        Status.Text = "Viewer Updates: paused";
+        Status.Text = "Viewer Updates: Paused";
     }
 }

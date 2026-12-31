@@ -129,7 +129,7 @@ internal sealed class AlgorithmDialog : Form
         var available = choices.Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var outside = selected.Where(name => !available.Contains(name) && catalog.Find(name) != null).ToHashSet();
         var items = selected.Where(name => !available.Contains(name)).Select(name => new Choice(name,
-            outside.Contains(name) ? catalog.Describe(name) + "   (outside this version)" : name + "   (custom)"))
+            outside.Contains(name) ? catalog.Describe(name) + "   (Outside This Version)" : name + "   (Custom)"))
             .Concat(choices.OrderByDescending(item => selected.Contains(item.Name))
                 .Select(item => new Choice(item.Name, item.ToString()))).ToArray();
         void Summary()
@@ -139,8 +139,8 @@ internal sealed class AlgorithmDialog : Form
             var other = selected.Count(outside.Contains);
             status.Text = !ok.Enabled ? $"Choose up to {CryptoPolicy.MaximumAlgorithmListEntries} algorithms." :
                 items.Length == 0 ? "No algorithms apply to this TLS version." :
-                $"{selected.Count} selected · {list.Items.Count} shown" +
-                (other > 0 ? $" · {other} outside this version" : "");
+                $"{selected.Count} Selected · {list.Items.Count} Shown" +
+                (other > 0 ? $" · {other} Outside This Version" : "");
         }
 
         // Filtering rebuilds only the visible rows. The selection belongs to the entire list.

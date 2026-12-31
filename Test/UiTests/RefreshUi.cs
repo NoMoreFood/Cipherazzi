@@ -408,6 +408,8 @@ internal static class RefreshUi
                     "Rapid pagination clicks cannot append a duplicate endpoint cursor");
                 await Until(() => Page(endpoints) == 1 &&
                     !Field<bool>(endpoints, "loading") && Field<List<EndpointRow>>(endpoints, "rows").Count > 0);
+                Check(Field<Label>(endpoints, "Status").Text.Contains("Events · Page 2 · Provider Reports"),
+                    "The endpoint summary follows the displayed page");
                 tabs.SelectedIndex = 0;
                 await Until(() => grid.RowCount == 250 && !Field<bool>(window, "loading") &&
                     Field<HashSet<Task>>(window, "operations").Count == 0);
@@ -610,7 +612,7 @@ internal static class RefreshUi
                 var authenticated = ratings[LinkRating.PqAuthenticated];
                 Check(weak.Visible && weak.Text.Contains("Weak (1)") && !ratings[LinkRating.Classical].Visible &&
                     authenticated.Visible && (SystemInformation.HighContrast ||
-                        weak.LinkColor != authenticated.LinkColor) && routes.Text.Contains("1 weak"),
+                        weak.LinkColor != authenticated.LinkColor) && routes.Text.Contains("1 Weak"),
                     "The trace legend counts distinct links and flags the one weak hop in this route");
                 ((IButtonControl)weak).PerformClick();
                 Check(Field<ComboBox>(paths, "services").Text.Contains("Weak (1 of 60)") &&

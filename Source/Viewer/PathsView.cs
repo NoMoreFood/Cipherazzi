@@ -283,7 +283,7 @@ internal sealed class PathsView : JournalView
             empty.Set("Loading Paths…", "Grouping observations across the selected scope.");
     }
 
-    protected override void ShowLoading() => Status.Text = "Loading communication paths…";
+    protected override void ShowLoading() => Status.Text = "Loading Communication Paths…";
 
     protected override void ShowError(Exception error)
     {
@@ -318,9 +318,9 @@ internal sealed class PathsView : JournalView
         previous.Enabled = page > 0;
         next.Enabled = last < data.Paths;
         var scope = address.Length > 0 ? $" · Address {address}" : "";
-        var unit = Reports ? "reports" : "observations";
+        var unit = Reports ? "Reports" : "Observations";
         var range = data.Paths > Settings.PageSize ? $"{first + 1:N0}–{last:N0} of " : "";
-        summary.Text = $"{data.Observations:N0} {unit}  ·  {range}{data.Paths:N0} paths{scope}";
+        summary.Text = $"{data.Observations:N0} {unit}  ·  {range}{data.Paths:N0} Paths{scope}";
         Status.Text = data.Paths == 0 ? "" : "Line width shows count. Click an address to follow it.";
     }
 
@@ -381,8 +381,8 @@ internal sealed class PathsView : JournalView
         Inspect(null);
         if (start is null || end is null || start == end)
         {
-            summary.Text = $"{network.Endpoints.Length:N0} endpoints · {network.Links.Count:N0} links" +
-                $" · {network.Observations:N0} records";
+            summary.Text = $"{network.Endpoints.Length:N0} Endpoints · {network.Links.Count:N0} Links" +
+                $" · {network.Observations:N0} Records";
             Status.Text = start is not null && start == end ? "Choose two different endpoints." :
                 "Click two endpoints to trace. Drag to move or pan. Scroll to zoom.";
             DrawTrace(evidence, restore);
@@ -398,7 +398,7 @@ internal sealed class PathsView : JournalView
             legend.Visible = false;
         }
         summary.Text = "";
-        Status.Text = "Tracing paths…";
+        Status.Text = "Tracing Paths…";
         var token = RestartDetailLoad();
         var both = either.Checked;
         _ = TrackAsync(LoadAsync());
@@ -432,8 +432,8 @@ internal sealed class PathsView : JournalView
                     for (var i = 1; i < path.Length; ++i)
                         if (path[i - 1].Links[path[i]].Protection.Rating == LinkRating.Weak)
                             ++weak;
-                    var length = path.Length == 2 ? "1 link" : $"{path.Length - 1:N0} links";
-                    return weak == 0 ? length : $"{length} · {weak:N0} weak";
+                    var length = path.Length == 2 ? "1 Link" : $"{path.Length - 1:N0} Links";
+                    return weak == 0 ? length : $"{length} · {weak:N0} Weak";
                 }
                 for (var i = 0; i < traces.Length; i++)
                     route.Items.Add($"Path {skip + i + 1:N0} · {Length(traces[i])}");
@@ -444,7 +444,7 @@ internal sealed class PathsView : JournalView
                 summary.Text = traces.Length switch
                 {
                     0 => both ? "No Path Found" : "No Directed Path",
-                    1 when number == 0 => $"1 path · {Length(traces[0])}",
+                    1 when number == 0 => $"1 Path · {Length(traces[0])}",
                     _ => ""
                 };
                 Status.Text = traces.Length > 0 ? "Links may come from separate sessions. Click a link for evidence." :
@@ -508,7 +508,7 @@ internal sealed class PathsView : JournalView
             var destination = key.DestinationAddress.Length == 0 ? key.Peer : key.DestinationAddress;
             var arrow = key.LocalRole switch { "client" => "→", "server" => "←", _ => "—" };
             var port = key.Port > 0 ? $"Port {key.Port}" : "";
-            var unit = key.Reports ? "report" : "connection";
+            var unit = key.Reports ? "Report" : "Connection";
             var count = row.Count == 1 ? $"1 {unit}" : $"{row.Count:N0} {unit}s";
             var rating = row.Protection.Rating;
             var rated = row.Protection[rating];
@@ -544,8 +544,8 @@ internal sealed class PathsView : JournalView
         }
         var key = path.Key;
         var role = key.LocalRole switch { "server" => "Server", "client" => "Client", _ => "Unknown" };
-        var flags = Reports ? $"{path.Alerts:N0} failed · Local role {role}" :
-            $"{path.Alerts:N0} alerts · {path.Partial:N0} partial · {path.Unencrypted:N0} unencrypted";
+        var flags = Reports ? $"{path.Alerts:N0} Failed · Local Role {role}" :
+            $"{path.Alerts:N0} Alerts · {path.Partial:N0} Partial · {path.Unencrypted:N0} Unencrypted";
         var range = EvidenceLabels.NotObserved;
         if (path.FirstUs is > 0 and <= DatabaseSource.MaximumTimeUs &&
             path.LastUs is > 0 and <= DatabaseSource.MaximumTimeUs)
@@ -560,7 +560,7 @@ internal sealed class PathsView : JournalView
         Show(algorithms, Value(path.Cipher), Value(path.KeyExchange));
         Show(outcome, flags, Value(path.Confirmation));
         diagram.AccessibleDescription = $"{key.SourceProcess} {key.SourceAddress}, {key.Protocol} {key.Transport}, " +
-            $"{key.Peer} {key.DestinationAddress} {key.Port} {key.ServerProcess}, {path.Count:N0} records. " +
+            $"{key.Peer} {key.DestinationAddress} {key.Port} {key.ServerProcess}, {path.Count:N0} Records. " +
             "Use Up and Down to select, Left or Right to follow an address, and Enter to open the records.";
     }
 }

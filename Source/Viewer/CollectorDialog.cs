@@ -429,7 +429,7 @@ internal sealed class CollectorDialog : Form
         // Keep validation, the preview and the capture notice in sync with the displayed choices.
         var problem = journalError ?? options.Validate();
         message.ForeColor = problem is null ? UiTheme.Foreground : UiTheme.Error;
-        message.Text = problem ?? (checkingJournal ? "Checking journal…" : options.ReplaceSchema is { } version ?
+        message.Text = problem ?? (checkingJournal ? "Checking Journal…" : options.ReplaceSchema is { } version ?
             $"Starting collection will overwrite {Path.GetFileName(options.Journal)} (schema {version}) " +
             "and permanently delete its existing captures." : "");
         message.Visible = message.Text.Length > 0;

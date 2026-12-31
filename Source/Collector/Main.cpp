@@ -158,7 +158,7 @@ void collect(const Options& options)
     if (options.process && options.replay.empty())
         processes = std::make_unique<Processes>(counters);
     serviceProgress(ServicePhase::Starting);
-    std::cout << "Opening database: " << utf8(std::filesystem::absolute(options.database).wstring()) << std::endl;
+    std::cout << "Opening Database: " << utf8(std::filesystem::absolute(options.database).wstring()) << std::endl;
 
     // Report the provider that will supply network traffic in both the console and the journal.
     const auto mode = options.captureMode;
@@ -204,7 +204,7 @@ void collect(const Options& options)
         else
         {
             keys.tail(options.keylog);
-            std::cout << "HTTP Spy passive capture; tailing TLS key log: " << utf8(options.keylog.wstring())
+            std::cout << "HTTP Spy Passive Capture; Tailing TLS Key Log: " << utf8(options.keylog.wstring())
                 << std::endl;
         }
     }
@@ -305,7 +305,7 @@ void collect(const Options& options)
             std::unique_ptr<Capture> capture;
             if (!options.endpointOnly)
             {
-                std::cout << "Starting packet capture..." << std::endl;
+                std::cout << "Starting Packet Capture..." << std::endl;
                 capture = std::make_unique<Capture>(engine, counters, options.sources, mode);
                 capture->check();
             }
@@ -391,8 +391,8 @@ void collect(const Options& options)
                 }
                 if (!options.service && tick >= report)
                 {
-                    std::cout << "Packets " << counters.packets << ", observations " << counters.observations
-                        << ", capture/queue losses " << counters.captureLost + counters.queueLost << '\n';
+                    std::cout << "Packets " << counters.packets << ", Observations " << counters.observations
+                        << ", Capture/Queue Losses " << counters.captureLost + counters.queueLost << '\n';
                     report = tick + StatusReportIntervalMs;
                 }
             }
@@ -422,13 +422,13 @@ void collect(const Options& options)
         << "; Capture Losses: " << counters.captureLost << "; Queue Losses: " << counters.queueLost
         << "; Storage Losses: " << counters.storageLost << '\n';
     if (plus)
-        std::cout << "HTTP Spy: " << plus->exchanges << " messages from " << plus->decoded << " of " << plus->tlsFlows
-            << " TLS connections; without logged secrets " << plus->withoutSecrets << ", unsupported "
-            << plus->unsupported << ", failed " << plus->failed << ".\n";
+        std::cout << "HTTP Spy: " << plus->exchanges << " Messages from " << plus->decoded << " of " << plus->tlsFlows
+            << " TLS Connections; Without Logged Secrets " << plus->withoutSecrets << ", Unsupported "
+            << plus->unsupported << ", Failed " << plus->failed << ".\n";
     if (proxy.used())
     {
-        std::cout << "HTTP Spy: " << proxy.exchanges << " messages; " << proxy.intercepted << " intercepted, "
-            << proxy.relayed << " relayed, " << proxy.failed << " failed.\n";
+        std::cout << "HTTP Spy: " << proxy.exchanges << " Messages; " << proxy.intercepted << " Intercepted, "
+            << proxy.relayed << " Relayed, " << proxy.failed << " Failed.\n";
         for (const auto& failure : proxy.failures())
             std::cout << "HTTP Spy Not Intercepted: " << failure << '\n';
     }

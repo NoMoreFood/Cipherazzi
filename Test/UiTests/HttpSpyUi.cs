@@ -569,7 +569,7 @@ internal static class HttpSpyUi
         text = Render("HTTP/1.1 200 OK", "Content-Type: application/json\r\n",
             "{\"access_token\":\"" + token + "\",\"note\":\"eyJhbGciOiJub25lIn0.not-a-jwt.x\"}", HttpPayloadView.Jwt);
         Require(text.Contains("\"alg\": \"HS256\"") && text.Contains("\"sub\": \"alice\"") &&
-            text.Contains("Expires = 2030-01-01 00:00:00 UTC") && text.Contains("Signature = 9 bytes, not verified") &&
+            text.Contains("Expires = 2030-01-01 00:00:00 UTC") && text.Contains("Signature = 9 Bytes, Not Verified") &&
             text.Split("JSON Web Token").Length == 2, "A JSON Web Token was not decoded.");
         Require(Render("GET / HTTP/1.1", "Cookie: session=" + token + "\r\n", "", HttpPayloadView.Automatic)
             .Contains("\"sub\": \"alice\""), "The automatic view missed a token in a header.");
@@ -587,7 +587,7 @@ internal static class HttpSpyUi
 
         // Base64 and URL encodings, including unpadded and URL-safe variants.
         Require(Render("HTTP/1.1 200 OK", "Content-Type: text/plain\r\n", "aGVsbG8gd29ybGQ", HttpPayloadView.Base64)
-            .Contains("11 bytes\r\nhello world"), "Unpadded Base64 was not decoded.");
+            .Contains("11 Bytes\r\nhello world"), "Unpadded Base64 was not decoded.");
         Require(Render("HTTP/1.1 200 OK", "Content-Type: text/plain\r\n", "not base64!", HttpPayloadView.Base64)
             .Contains("No Base64 value was found"), "Text that is not Base64 was decoded anyway.");
         text = Render("GET /q?a=b%20c&d=%7B%22x%22%3A1%7D&e=1+2 HTTP/1.1", "", "", HttpPayloadView.UrlEncoded);
@@ -683,7 +683,7 @@ internal static class HttpSpyUi
         var parts = Render("multipart/form-data; boundary=XyZ", upload);
         Require(parts.Contains("Part 1") && parts.Contains("name=\"note\"") && parts.Contains("\"k\": 1") &&
             parts.Contains("Part 2") && parts.Contains("filename=\"p.png\"") &&
-            parts.Contains("PNG Image, 3 × 2 pixels · 29 bytes"), "A form upload was not laid out by part.");
+            parts.Contains("PNG Image, 3 × 2 Pixels · 29 Bytes"), "A form upload was not laid out by part.");
         Require(Render("multipart/form-data; boundary=XyZ", upload[..60]).Contains("Part 1"),
             "A truncated form upload could not be shown.");
         foreach (var boundary in new[] { "XyZ", "quoted;boundary" })
@@ -716,7 +716,7 @@ internal static class HttpSpyUi
 
         // Binary bodies are named by what they are; certificates show who issued them.
         var picture = Render("image/png", png);
-        Require(picture.Contains("PNG Image, 3 × 2 pixels") && picture.Contains("00000000  89 50 4e 47"),
+        Require(picture.Contains("PNG Image, 3 × 2 Pixels") && picture.Contains("00000000  89 50 4e 47"),
             "A binary body was not described.");
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=format.test", key, HashAlgorithmName.SHA256,

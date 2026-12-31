@@ -417,11 +417,11 @@ public static class HttpPayload
         var kind = Identify(bytes).Kind;
         if (kind == "PNG Image")
             kind += $", {BinaryPrimitives.ReadUInt32BigEndian(data[16..])} × " +
-                $"{BinaryPrimitives.ReadUInt32BigEndian(data[20..])} pixels";
+                $"{BinaryPrimitives.ReadUInt32BigEndian(data[20..])} Pixels";
         else if (kind == "GIF Image")
             kind += $", {BinaryPrimitives.ReadUInt16LittleEndian(data[6..])} × " +
-                $"{BinaryPrimitives.ReadUInt16LittleEndian(data[8..])} pixels";
-        return $"{kind} · {bytes.Length.ToString("N0", CultureInfo.CurrentCulture)} bytes";
+                $"{BinaryPrimitives.ReadUInt16LittleEndian(data[8..])} Pixels";
+        return $"{kind} · {bytes.Length.ToString("N0", CultureInfo.CurrentCulture)} Bytes";
     }
 
     // Describes what a view finds in a message; the automatic view reports only unambiguous SAML messages and JWTs.
@@ -541,7 +541,7 @@ public static class HttpPayload
             if (bytes is [0x1f, 0x8b, ..])
                 bytes = HttpMessageText.Decode(bytes, "gzip", out _);
             output.Append(output.Length > 0 ? "\r\n\r\n" : "").Append(label).Append(" · ")
-                .Append(bytes.Length.ToString("N0", CultureInfo.CurrentCulture)).Append(" bytes\r\n")
+                .Append(bytes.Length.ToString("N0", CultureInfo.CurrentCulture)).Append(" Bytes\r\n")
                 .Append(Readable(bytes));
         }
         Show("Body", body);
@@ -647,8 +647,8 @@ public static class HttpPayload
         foreach (var attribute in All("Attribute").Take(MaximumSamlAttributes))
             Line("Attribute " + attribute.Attribute("Name")?.Value, string.Join(", ", attribute.Elements()
                 .Where(element => element.Name.LocalName == "AttributeValue").Select(element => element.Value.Trim())));
-        Line("Signature", All("Signature").Any() ? "present, not verified" : null);
-        Line("Encrypted Assertion", All("EncryptedAssertion").Any() ? "present, not decrypted" : null);
+        Line("Signature", All("Signature").Any() ? "Present, Not Verified" : null);
+        Line("Encrypted Assertion", All("EncryptedAssertion").Any() ? "Present, Not Decrypted" : null);
         return summary.Append("\r\n").Append(Pretty(document)).ToString();
     }
 
@@ -676,7 +676,7 @@ public static class HttpPayload
                         section.Append(label).Append(" = ").Append(DateTimeOffset.FromUnixTimeSeconds(seconds)
                             .ToString("yyyy-MM-dd HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)).Append("\r\n");
                 section.Append("Signature = ").Append(Base64(parts[2], out var signature, 1) ?
-                    $"{signature.Length} bytes, not verified" : parts[2].Length == 0 ? "none" : "not Base64");
+                    $"{signature.Length} Bytes, Not Verified" : parts[2].Length == 0 ? "None" : "Not Base64");
                 output.Append(output.Length > 0 ? "\r\n\r\n" : "").Append(section);
             }
             catch (JsonException) { }

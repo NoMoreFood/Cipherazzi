@@ -166,7 +166,7 @@ internal sealed class CertificatesView : JournalView
         }
         applying = false;
         pages.UpdateButtons(previous, next, inventory.HasMore);
-        Status.Text = $"{rows.Count:N0} unique certificates · page {pages.PageNumber} · " +
+        Status.Text = pages.Summary(rows.Count, "Unique Certificate") + " · " +
             "Usage covers retained negotiations and endpoint reports.";
         grid.SetEmptyState("No Matching Certificates",
             "Clear the search and certificate filter. Encrypted handshakes may require endpoint certificate evidence.",
@@ -195,7 +195,7 @@ internal sealed class CertificatesView : JournalView
             row.Properties, summary:
             $"Expires: {CertificateInventory.At(row.NotAfterUs)}\n" +
             $"Public Key: {row.PublicKey} ({row.KeyClass}) · Certificate Signature: {row.Signature}\n" +
-            $"{row.Observations:N0} observations · Endpoint trust is assessed separately");
+            $"{row.Observations:N0} Observations · Endpoint Trust Is Assessed Separately");
         var key = string.Join('\0', row.Sha256, row.Observations, row.LastUs, row.Computers, row.Applications);
         if (selectedKey == key)
             return;
@@ -203,7 +203,7 @@ internal sealed class CertificatesView : JournalView
         var token = RestartDetailLoad();
         var source = Source;
         uses.Rows.Clear();
-        usageStatus.Text = "Loading certificate usage…";
+        usageStatus.Text = "Loading Certificate Usage…";
         try
         {
             var result = await Task.Run(() => CertificateInventory.ReadUses(source, row.Sha256, token), token);
@@ -218,7 +218,7 @@ internal sealed class CertificatesView : JournalView
                         CertificateInventory.At(use.LastUs));
                 uses.Rows[index].Tag = use;
             }
-            usageStatus.Text = $"{result.Count:N0} usage groups shown (maximum {CertificateInventory.MaximumUses}). " +
+            usageStatus.Text = $"{result.Count:N0} Usage Groups Shown (Maximum {CertificateInventory.MaximumUses}). " +
                 "Chain position 1 is the leaf.";
         }
         catch (OperationCanceledException) { }
@@ -250,7 +250,7 @@ internal sealed class CertificatesView : JournalView
             pem = dialog.FilterIndex == 2;
         }
         export.Enabled = inspect.Enabled = false;
-        Status.Text = "Loading public certificate data…";
+        Status.Text = "Loading Public Certificate Data…";
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ClosingToken);
         cancellation.CancelAfter(UiTheme.CertificateLoadTimeout);
         try

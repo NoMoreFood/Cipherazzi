@@ -297,7 +297,7 @@ internal sealed class HttpSpyView : InvestigationView
             {
                 notice = "";
                 UpdateStatus();
-                var caption = $"{file.FileName} · {original.Width:N0} × {original.Height:N0} pixels · " +
+                var caption = $"{file.FileName} · {original.Width:N0} × {original.Height:N0} Pixels · " +
                     FormatSize(file.Bytes.Length) + (file.Partial ? " · Partial" : "");
                 using var dialog = new ImagePreviewDialog(image, caption, Font);
                 UiTheme.Apply(dialog);
@@ -462,7 +462,7 @@ internal sealed class HttpSpyView : InvestigationView
         }
         var token = RestartDetailLoad();
         var row = rows[selected.Index];
-        Clear("Reading message…");
+        Clear("Reading Message…");
         var selectedSource = Source;
         try
         {
@@ -534,7 +534,7 @@ internal sealed class HttpSpyView : InvestigationView
     protected override string QueryKey(Query query) => query.Search;
     protected override bool HoldsPage => pages.HasNewer;
     protected override bool PagedByJournal => true;
-    protected override void ShowLoading() => Status.Text = "Reading HTTP Spy messages…";
+    protected override void ShowLoading() => Status.Text = "Reading HTTP Spy Messages…";
 
     public override void Reset()
     {
@@ -550,7 +550,7 @@ internal sealed class HttpSpyView : InvestigationView
         grid.Rows.Clear();
         grid.SetEmptyState("Reading HTTP Spy Messages…", "Reading decoded messages from the connected journal.");
         previous.Enabled = next.Enabled = false;
-        Clear("Reading HTTP Spy messages…");
+        Clear("Reading HTTP Spy Messages…");
     }
 
     protected override async Task<((string Identity, long Revision) Stamp, bool Changed, object? Result)>
@@ -576,7 +576,7 @@ internal sealed class HttpSpyView : InvestigationView
                 row.State == "encrypted" ? "TLS" : row.Method,
                 row.Status?.ToString(CultureInfo.CurrentCulture) ?? missing,
                 row.Host.Length > 0 ? row.Host : row.Server,
-                row.State == "encrypted" ? "Not decoded: " + row.Note : row.Target,
+                row.State == "encrypted" ? "Not Decoded: " + row.Note : row.Target,
                 row.ContentType.Length > 0 ? row.ContentType : missing,
                 row.Status is null ? missing : FormatSize(row.ResponseBytes),
                 row.State is "pending" or "encrypted" ? missing :
@@ -585,7 +585,7 @@ internal sealed class HttpSpyView : InvestigationView
                 row.State switch
                 {
                     "complete" => "Complete",
-                    "pending" => "No response",
+                    "pending" => "No Response",
                     "partial" => "Partial",
                     "encrypted" => EvidenceLabels.Hidden,
                     _ => row.State
@@ -594,18 +594,18 @@ internal sealed class HttpSpyView : InvestigationView
         grid.RestorePosition(position);
         pages.UpdateButtons(previous, next, snapshot.HasMore);
         var summary = snapshot.Summary;
-        summaryText = $"{rows.Count:N0} messages · page {pages.PageNumber}" + (summary is null ? "" :
-            $" · Decoded {summary.Decoded:N0} of {summary.TlsConnections:N0} HTTPS connections" +
-            (summary.WithoutSecrets > 0 ? $" · {summary.WithoutSecrets:N0} without logged secrets" : "") +
+        summaryText = pages.Summary(rows.Count, "Message") + (summary is null ? "" :
+            $" · Decoded {summary.Decoded:N0} of {summary.TlsConnections:N0} HTTPS Connections" +
+            (summary.WithoutSecrets > 0 ? $" · {summary.WithoutSecrets:N0} Without Logged Secrets" : "") +
             (summary.Unsupported + summary.Failed > 0 ?
-                $" · {summary.Unsupported + summary.Failed:N0} not decodable" : "") +
-            " · Contains decrypted traffic");
+                $" · {summary.Unsupported + summary.Failed:N0} Not Decodable" : "") +
+            " · Contains Decrypted Traffic");
         UpdateStatus();
         grid.SetEmptyState("No Matching HTTP Spy Messages",
             "Clear the search or enable HTTP Spy on the toolbar for a live local capture.",
             "Clear Search", ClearFilters);
         if (rows.Count == 0)
-            Clear("No matching HTTP Spy messages.");
+            Clear("No Matching HTTP Spy Messages");
         else
             _ = TrackAsync(SelectionAsync());
     }

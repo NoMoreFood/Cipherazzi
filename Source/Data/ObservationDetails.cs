@@ -174,7 +174,7 @@ public static class ObservationDetails
             ["OfferedVersions"] = text("offered_versions"),
             ["OfferedAlpn"] = text("offered_alpn"),
             ["SelectedAlpn"] = text("selected_alpn"),
-            ["Ech"] = text("ech_offered") == "1" ? "Outer hello; ECH offered / possibly GREASE" :
+            ["Ech"] = text("ech_offered") == "1" ? "Outer Hello; ECH Offered / Possibly GREASE" :
                 EvidenceLabels.NotObserved,
             ["Confirmation"] = Json("handshake_confirmation"),
             ["DhBits"] = Json("dh_parameter_bits"),
@@ -214,7 +214,7 @@ public static class ObservationDetails
         {
             var account = text(side + "_account");
             if (account.Length == 0)
-                return text(side + "_account_sid") is { Length: > 0 } sid ? sid + " (name unavailable)" : "";
+                return text(side + "_account_sid") is { Length: > 0 } sid ? sid + " (Name Unavailable)" : "";
             var domain = text(side + "_account_domain");
             return domain.Length == 0 ? account : domain + "\\" + account;
         }
@@ -239,8 +239,8 @@ public static class ObservationDetails
         AddChain(crypto, "client_certificates", "Client");
         foreach (var evidence in endpointEvidence)
         {
-            AddChain(evidence, "server_certificates", "Endpoint server");
-            AddChain(evidence, "client_certificates", "Endpoint client");
+            AddChain(evidence, "server_certificates", "Endpoint Server");
+            AddChain(evidence, "client_certificates", "Endpoint Client");
         }
 
         return WithDetails(row, values, encoded, certificates?.Distinct().ToArray() ?? []);
@@ -328,8 +328,8 @@ public static class ObservationDetails
             ["EndpointPeerVerification"] = string.Join(", ", endpointEvidence.Select(value =>
                 Value(value, "peer_verified") switch
                 {
-                    "1" => "Reported verified",
-                    "0" => "Reported unverified",
+                    "1" => "Reported Verified",
+                    "0" => "Reported Unverified",
                     _ => EvidenceLabels.NotObserved
                 }).Distinct()),
             ["GroupStatus"] = Json("group_standardization"),
@@ -371,7 +371,7 @@ public static class ObservationDetails
             ["ClientExtensions"] = Json("client_extensions"),
             ["ServerExtensions"] = Json("server_extensions"),
             ["Visibility"] = Json("client_hello_visibility"),
-            ["Evidence"] = Json("evidence_source") + (endpointEvidence.Length > 0 ? " + endpoint adapter" : ""),
+            ["Evidence"] = Json("evidence_source") + (endpointEvidence.Length > 0 ? " + Endpoint Adapter" : ""),
             ["ClientHello"] = At(Json("client_hello_us")),
             ["ServerHello"] = At(Json("server_hello_us")),
             ["RetryTime"] = At(Json("retry_us")),
@@ -400,7 +400,7 @@ public static class ObservationDetails
 
     private static string At(string value) => !long.TryParse(value, out var timestamp) || timestamp == 0 ?
         EvidenceLabels.NotObserved : timestamp is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ?
-        "Invalid timestamp" : DatabaseSource.FromUnixMicroseconds(timestamp).ToLocalTime()
+        "Invalid Timestamp" : DatabaseSource.FromUnixMicroseconds(timestamp).ToLocalTime()
             .ToString("yyyy-MM-dd HH:mm:ss.fff zzz");
 
     private static List<ObservationProperty> BuildProperties(Dictionary<string, string> values, string encoded)
@@ -448,7 +448,7 @@ public static class ObservationDetails
                 6 => "SRTP_NULL_HMAC_SHA1_32",
                 7 => "SRTP_AEAD_AES_128_GCM",
                 8 => "SRTP_AEAD_AES_256_GCM",
-                _ => "Unknown profile"
+                _ => "Unknown Profile"
             }) + ")";
             if (crypto.TryGetProperty("srtp_offered_profiles", out var profiles) &&
                 profiles.ValueKind == JsonValueKind.Array && profiles.GetArrayLength() > 0)
@@ -503,12 +503,12 @@ public static class ObservationDetails
                     var value = field.Value.ToString();
                     if (field.Value.ValueKind == JsonValueKind.Array)
                         value = field.Value.GetArrayLength() == 0 ?
-                            field.Name == "principals" ? "Any principal" : EvidenceLabels.NotPresent :
+                            field.Name == "principals" ? "Any Principal" : EvidenceLabels.NotPresent :
                             string.Join(", ", field.Value.EnumerateArray().Select(item => item.ToString()));
                     if (field.Name is "valid_after" or "valid_before" &&
                         field.Value.ValueKind == JsonValueKind.Number &&
                         field.Value.TryGetUInt64(out var seconds))
-                        value = seconds == ulong.MaxValue ? "No expiry" :
+                        value = seconds == ulong.MaxValue ? "No Expiry" :
                             seconds <= DatabaseSource.MaximumTimeSeconds ?
                             DateTimeOffset.FromUnixTimeSeconds((long)seconds).ToString("yyyy-MM-dd HH:mm:ss 'UTC'") :
                             $"{seconds} seconds since Unix epoch";
@@ -633,9 +633,9 @@ public static class ObservationDetails
                         option.Value.TryGetByte(out var encryption))
                         optionValue = (encryption & TdsEncryptionMask) switch
                         {
-                            0 => "Available, off",
-                            1 => "Available, on",
-                            2 => "Not supported",
+                            0 => "Available, Off",
+                            1 => "Available, On",
+                            2 => "Not Supported",
                             3 => "Required",
                             _ => $"Unknown (0x{encryption:X2})"
                         };
@@ -675,12 +675,12 @@ public static class ObservationDetails
                     AlgorithmCatalog.DescribeField(field.Name, value);
             string RdpSecurity(uint selected) => selected switch
             {
-                0 => "Standard RDP security",
+                0 => "Standard RDP Security",
                 RdpProtocolTls => "TLS",
                 RdpProtocolHybrid => "CredSSP (HYBRID)",
                 RdpProtocolRdsTls => "RDSTLS",
-                RdpProtocolHybridEx => "CredSSP with early authorization (HYBRID_EX)",
-                RdpProtocolRdsAad => "RDS AAD authentication",
+                RdpProtocolHybridEx => "CredSSP with Early Authorization (HYBRID_EX)",
+                RdpProtocolRdsAad => "RDS AAD Authentication",
                 _ => $"Unknown (0x{selected:X8})"
             };
             if (field.Name is "rdp_selected_protocol" or "rdp_requested_protocols" &&
@@ -693,13 +693,13 @@ public static class ObservationDetails
                 field.Value.TryGetUInt32(out var failure))
                 value = failure switch
                 {
-                    1 => "TLS required by server",
-                    2 => "TLS disallowed by server",
-                    3 => "Server certificate unavailable",
-                    4 => "Inconsistent security protocols",
-                    5 => "CredSSP required by server",
-                    6 => "TLS with client certificate required",
-                    7 => "Entra authentication required by server",
+                    1 => "TLS Required by Server",
+                    2 => "TLS Disallowed by Server",
+                    3 => "Server Certificate Unavailable",
+                    4 => "Inconsistent Security Protocols",
+                    5 => "CredSSP Required by Server",
+                    6 => "TLS with Client Certificate Required",
+                    7 => "Entra Authentication Required by Server",
                     _ => $"Unknown (0x{failure:X8})"
                 };
 
@@ -825,7 +825,7 @@ public static class ObservationDetails
                 {
                     Add("SNI", Value(stage, "sni"));
                     Add("ECH Indication", Value(stage, "ech_offered") is "True" or "1" ?
-                        "Outer hello; ECH offered / possibly GREASE" : EvidenceLabels.NotObserved);
+                        "Outer Hello; ECH Offered / Possibly GREASE" : EvidenceLabels.NotObserved);
                     Add("ALPN Offers", stage.TryGetProperty("alpn", out var alpn) &&
                         alpn.ValueKind == JsonValueKind.Array && alpn.GetArrayLength() == 0 ?
                         EvidenceLabels.NotPresent : Value(stage, "alpn"));
@@ -845,7 +845,7 @@ public static class ObservationDetails
                 if (stage.TryGetProperty("key_shares", out var shares) && shares.ValueKind == JsonValueKind.Array)
                     Add("Key Shares", shares.GetArrayLength() == 0 ? EvidenceLabels.NotPresent :
                         string.Join(", ", shares.EnumerateArray().Select(share =>
-                        $"{Id(share, "group_id")} ({Value(share, "bytes")} bytes)")),
+                        $"{Id(share, "group_id")} ({Value(share, "bytes")} Bytes)")),
                         "Group IDs and encoded key-exchange lengths in wire order; key material is not retained.");
             }
         }
@@ -883,8 +883,8 @@ public static class ObservationDetails
                     "Public result reported by the endpoint adapter; see Match for packet association."));
             properties.Add(new(category, "Peer Verification", Value(evidence, "peer_verified") switch
             {
-                "1" => "Endpoint reported verified",
-                "0" => "Endpoint reported unverified",
+                "1" => "Endpoint Reported Verified",
+                "0" => "Endpoint Reported Unverified",
                 _ => EvidenceLabels.NotObserved
             }, "Collector does not independently validate the endpoint's trust policy."));
         }

@@ -590,7 +590,7 @@ public static class HttpMessageText
         if (derived)
             text.Append(found);
         else if (totalBytes == 0)
-            text.Append("(no body)");
+            text.Append("(No Body)");
         else if (decoded.Length == 0)
             text.Append($"({totalBytes:N0} body bytes were not kept)");
         else
@@ -650,7 +650,7 @@ public static class HttpMessageText
             text.Append("\r\n");
         }
         if (bytes.Length > length)
-            text.Append($"… {bytes.Length - length:N0} more bytes");
+            text.Append($"… {bytes.Length - length:N0} More Bytes");
         return text.ToString();
     }
 }

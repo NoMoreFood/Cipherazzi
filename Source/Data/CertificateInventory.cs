@@ -345,6 +345,6 @@ public static class CertificateInventory
     }
 
     public static string At(long? time) => time is null ? EvidenceLabels.NotObserved :
-        time is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ? "Invalid timestamp" :
+        time is < DatabaseSource.MinimumTimeUs or > DatabaseSource.MaximumTimeUs ? "Invalid Timestamp" :
         DatabaseSource.FromUnixMicroseconds(time.Value).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
 }

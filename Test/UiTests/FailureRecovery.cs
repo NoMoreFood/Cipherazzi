@@ -535,7 +535,8 @@ internal static class FailureRecovery
         Choose(nameof(CryptoPolicy.ProhibitedTlsCiphers), suite13, suite12);
         Choose(nameof(CryptoPolicy.AllowedTlsCiphers), suite13, select: (dialog, list) =>
         {
-            Require(list.CheckedItems.Count == 1 && list.CheckedItems[0]!.ToString()!.Contains("outside"),
+            Require(list.CheckedItems.Count == 1 &&
+                list.CheckedItems[0]!.ToString()!.EndsWith("(Outside This Version)"),
                 "Changing versions silently dropped an existing suite.");
             list.SetItemChecked(0, false);
             var search = Descendants(dialog).OfType<TextBox>().Single();

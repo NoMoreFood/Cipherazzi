@@ -365,9 +365,9 @@ internal sealed class PoliciesView : JournalView
             var index = grid.Rows.Add(row.Name, row.Applicable, row.Pass, row.Violations, row.Insufficient);
             grid.Rows[index].Tag = row;
         }
-        Status.Text = $"{snapshot.PolicyObservations:N0} applicable observations · " +
-            $"{results.Count:N0} enabled {(results.Count == 1 ? "policy" : "policies")} · " +
-            $"Up to {PqcInsights.MaximumPolicyExamples} examples per policy";
+        Status.Text = $"{snapshot.PolicyObservations:N0} Applicable Observations · " +
+            $"{results.Count:N0} Enabled {(results.Count == 1 ? "Policy" : "Policies")} · " +
+            $"Up to {PqcInsights.MaximumPolicyExamples} Examples per Policy";
         grid.SetEmptyState(results.Count == 0 ? "No Enabled Policies" : "No Policy Observations",
             "Add or enable a policy, or widen the time range to evaluate more observations.");
         ResultSelection();

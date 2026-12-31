@@ -75,7 +75,7 @@ internal static class ProtocolUi
                         row.Cells["Tls"].Value?.ToString() == protocol),
                         "The protocol filter displayed observations from another protocol.");
                     var selected = negotiation ? grid.Rows.Cast<DataGridViewRow>().First(row =>
-                        protocol == "Kerberos" ? expected[row.Index].State == "Kerberos error" :
+                        protocol == "Kerberos" ? expected[row.Index].State == "Kerberos Error" :
                         expected[row.Index].Source.EndsWith(protocol == "TDS" ? ":42030" :
                             protocol == "SMB" ? ":42041" : protocol == "LDAP" ? ":42061" : ":42051",
                             StringComparison.Ordinal)) :
@@ -178,7 +178,7 @@ internal static class ProtocolUi
                         else if (protocol == "TDS")
                             Require(Value("TDS Negotiation", "TDS Negotiated Encryption") == "None" &&
                                 Value("TDS Authentication", "TDS Unencrypted Login Observed") == "True" &&
-                                Value("TDS Client PRELOGIN", "Encryption") == "Not supported" &&
+                                Value("TDS Client PRELOGIN", "Encryption") == "Not Supported" &&
                                 Rows("TDS Negotiated Encryption", "Login only") == 1 &&
                                 Rows("TDS Negotiated Encryption", "Entire session") == 1 &&
                                 Rows("TDS Negotiated Encryption", "Incompatible settings") == 1 &&
@@ -288,12 +288,12 @@ internal static class ProtocolUi
                             var failed = all.Single(row => row.Destination.EndsWith(":3390", StringComparison.Ordinal));
                             Require(failed.Properties.Any(property => property.Category == "RDP Negotiation" &&
                                 property.Name == "RDP Failure Code" &&
-                                property.Value == "Entra authentication required by server"),
+                                property.Value == "Entra Authentication Required by Server"),
                                 "The RDP negotiation failure was not decoded.");
                         }
                         else
                             Require(Value("TDS Client PRELOGIN", "Encryption") ==
-                                (protocol == "TDS" ? "Available, on" : "Required") &&
+                                (protocol == "TDS" ? "Available, On" : "Required") &&
                                 Value("TDS Server PRELOGIN", "Product Version") == "16.0.6210.0",
                                 "TDS PRELOGIN roles and encryption requirements were lost through TLS transition.");
                     }
@@ -312,13 +312,13 @@ internal static class ProtocolUi
                         else if (protocol == "Kerberos")
                         {
                             Require(Value("Kerberos Exchange", "Kerberos Tgs Reply: Ticket Encryption") == "rc4-hmac" &&
-                                expected[0].State == "Kerberos reply" &&
+                                expected[0].State == "Kerberos Reply" &&
                                 properties.All(property => property.DisplayName != "Handshake Completed"),
                                 "The viewer lost Kerberos encryption evidence or implied authenticated completion.");
                         }
                         else if (protocol == "Unknown")
                         {
-                            Require(details.Summary.Contains("Possible encryption"),
+                            Require(details.Summary.Contains("Possible Encryption"),
                                 "The raw observation summary omitted its uncertain classification.");
                             Require(Value("Raw Classification", "Classification") == "Possible encryption" &&
                                 int.Parse(Value("Raw Classification", "Sample Bytes")) is >= 4096 and <= 8192,
@@ -405,8 +405,8 @@ internal static class ProtocolUi
                 await Until(() => grid.RowCount == all.Count && refresh.Enabled);
                 partial.Checked = true;
                 var expectedPartial = all.Count(row => row.State is "ClientHello" or "ServerHello" or
-                    "HelloRetryRequest" or "SSH identification" or "SSH algorithm offers" or
-                    "WireGuard initiation" or "IKEv2 SA offers" or "OpenVPN control" or "OpenVPN ClientHello");
+                    "HelloRetryRequest" or "SSH Identification" or "SSH Algorithm Offers" or
+                    "WireGuard Initiation" or "IKEv2 SA Offers" or "OpenVPN Control" or "OpenVPN ClientHello");
                 await Until(() => grid.RowCount == expectedPartial && refresh.Enabled);
                 var readiness = PqcInsights.Read(source, new("", "", false, PageCursor.Newest), 0, long.MaxValue,
                     "Client application", [], CancellationToken.None);

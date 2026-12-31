@@ -120,7 +120,7 @@ internal static class Program
             Conditions = [new(ObservationField.ServerProcess, FilterComparison.Equals, "System")]
         };
         var systemRows = Database.Read(serviceSource, systemQuery, default).Rows;
-        Require(systemRows.Any(row => row.Process == "Unknown process (412) / System (4)" &&
+        Require(systemRows.Any(row => row.Process == "Unknown Process (412) / System (4)" &&
             row.Value("ServerProcess") == "System"), "The System process was lost or inferred from an account.");
         var systemGroup = Insights.ReadAnalytics(serviceSource, systemQuery, 0, "Server process", 20, default);
         Require(systemGroup.Breakdown.Single().Name == "System", "System was missing from process analytics.");
@@ -234,9 +234,9 @@ internal static class Program
                     .GetValue(details.Grid.SelectedObject)?.ToString() == "Not Present",
                     "A captured empty list was treated as missing evidence.");
                 Require(identityProperties[("Negotiation 01 · ClientHello", "Key Shares")]
-                    .GetValue(details.Grid.SelectedObject)?.ToString() == "x25519 (0x001D) (32 bytes)" &&
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == "x25519 (0x001D) (32 Bytes)" &&
                     identityProperties[("Negotiation 03 · ClientHello", "Key Shares")]
-                    .GetValue(details.Grid.SelectedObject)?.ToString() == "X25519MLKEM768 (0x11EC) (1216 bytes)",
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == "X25519MLKEM768 (0x11EC) (1216 Bytes)",
                     "The inspector did not preserve distinct key shares across the retry.");
                 var firstVisible = grid.Rows[5].Cells["Sni"].Value!.ToString();
                 var watch = Stopwatch.StartNew();
@@ -304,7 +304,7 @@ internal static class Program
                 await Until(() => grid.Rows[0].Cells["Sni"].Value?.ToString() == $"{livePrefix}3.test");
                 search.Text = "no-match-ui-check";
                 Require(grid.RowCount == 0, "A changed filter retained stale rows.");
-                await Until(() => grid.RowCount == 0 && details.Summary.StartsWith("No matching observations."));
+                await Until(() => grid.RowCount == 0 && details.Summary.StartsWith("No Matching Observations"));
                 var processKey = typeof(MainForm).GetMethod("ProcessCmdKey",
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
                 bool Shortcut(Keys keys) => (bool)processKey.Invoke(window,

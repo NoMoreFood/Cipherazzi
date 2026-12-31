@@ -494,7 +494,7 @@ internal sealed class SettingsDialog : Form
             populating = false;
             UpdateSelection();
             help.Text = find.Text.Length > 0 ?
-                $"{list.Items.Count:N0} matching columns. Clear the search to change column order." :
+                $"{list.Items.Count:N0} Matching Columns. Clear the search to change column order." :
                 editor is not null && editName is null ?
                     "Apply saves the checked columns and their order as My Columns." :
                     "Check columns to show them. Select a column to change its position.";

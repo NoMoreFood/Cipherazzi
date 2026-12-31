@@ -59,7 +59,7 @@ internal sealed class AnalyticsView : JournalView
         tools.Controls.Add(export, 5, 0);
         Hints.SetHints((export, "Save the current breakdown, counts and handshake timing statistics as CSV."));
         root.Controls.Add(tools, 0, 0);
-        summary.Text = "No database connected.";
+        summary.Text = "No Database Connected";
         root.Controls.Add(summary, 0, 1);
         root.Controls.Add(Status, 0, 3);
         var content = new Panel { Dock = DockStyle.Fill };
@@ -135,7 +135,7 @@ internal sealed class AnalyticsView : JournalView
         grid.Rows.Clear();
         timeline.Timeline = [];
         protocols.Bars = groups.Bars = distribution.Bars = [];
-        summary.Text = "Loading analytics…";
+        summary.Text = "Loading Analytics…";
         empty.Set("Loading Analytics…", "Aggregating observations for the current filters and time range.");
         empty.Visible = true;
         Invalidate(true);
@@ -152,13 +152,13 @@ internal sealed class AnalyticsView : JournalView
         base.Pause();
         export.Enabled = snapshot?.Total > 0;
         export.Visible = snapshot?.Total > 0;
-        Status.Text = "Viewer Updates: paused";
+        Status.Text = "Viewer Updates: Paused";
     }
 
     protected override void ShowLoading()
     {
         export.Enabled = false;
-        Status.Text = "Aggregating filtered observations…";
+        Status.Text = "Aggregating Filtered Observations…";
     }
 
     protected override Func<DbConnection, CancellationToken, object> PrepareRead(DatabaseSource source, Query query)
@@ -191,7 +191,7 @@ internal sealed class AnalyticsView : JournalView
             $"Plaintext Alerts: {result.Alerts:N0}  ·  Mean Hello Interval: " +
             (result.MeanHelloMs is { } mean ? $"{mean:N2} ms" : EvidenceLabels.NotObserved);
         Status.Text = $"{(read.Range ? "Explicit Dates" : read.Window)} · " +
-            $"Top {Settings.TopGroups} values · Refreshed {DateTime.Now:T}";
+            $"Top {Settings.TopGroups} Values · Refreshed {DateTime.Now:T}";
         timeline.Timeline = result.Timeline;
         protocols.Bars = result.Protocols;
         groups.Bars = result.Groups;

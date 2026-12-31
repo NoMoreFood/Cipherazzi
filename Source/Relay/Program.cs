@@ -93,7 +93,7 @@ static async Task<int> RunAsync(string[] args, CancellationToken cancellation)
                 transferred += result.Connections;
                 if (retry || once || DateTime.UtcNow - report > progressReportInterval)
                 {
-                    Console.WriteLine($"Revision {result.Revision}; {transferred:N0} observation updates transferred.");
+                    Console.WriteLine($"Revision {result.Revision}; {transferred:N0} Observation Updates Transferred.");
                     retry = false;
                     report = DateTime.UtcNow;
                 }

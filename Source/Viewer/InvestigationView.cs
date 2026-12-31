@@ -192,7 +192,7 @@ internal abstract class InvestigationView : UserControl
     public virtual void Pause()
     {
         InvalidateLoad();
-        Status.Text = "Viewer Updates: paused.";
+        Status.Text = "Viewer Updates: Paused";
     }
 
     public Task RefreshAsync(DatabaseSource? source, Query query,

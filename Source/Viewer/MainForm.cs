@@ -117,7 +117,7 @@ internal sealed partial class MainForm : Form
     private CancellationTokenSource? healthCancellation;
     private bool healthLoading;
     private bool applying;
-    private string diagnostics = "No database connected.";
+    private string diagnostics = "No Database Connected";
     private List<ConnectionRow> rows = [];
     private int generation;
     private bool loading;
@@ -285,7 +285,7 @@ internal sealed partial class MainForm : Form
         var split = UiLayout.Split(Orientation.Horizontal, new(1300, 600), 370, firstMinimum: 140);
         split.Panel1.Controls.Add(grid);
         details.AccessibleName = "Selected Observation Details";
-        details.Clear("No observation selected.");
+        details.Clear("No Observation Selected");
         split.Panel2.Controls.Add(details);
         // Create investigation controls on first selection, when their source and theme are known.
         foreach (var (caption, hint, create) in new (string, string, Func<InvestigationView>?)[]
@@ -332,7 +332,7 @@ internal sealed partial class MainForm : Form
         navigation.Controls.Add(pageLabel, 2, 0);
         root.Controls.Add(navigation, 0, 4);
         navigation.Visible = false;
-        status.Text = "Checking for the Cipherazzi service…";
+        status.Text = "Checking for the Cipherazzi Service…";
         details.Clear("Connect to a database to view observations.");
         SetDatabaseControlsEnabled(false);
         Controls.Add(root);
@@ -658,8 +658,8 @@ internal sealed partial class MainForm : Form
     private void UpdateFilterHint()
     {
         var query = CurrentQuery();
-        var text = $"{query.Conditions.Count} field conditions" +
-            (query.HasDateRange ? " · Explicit dates (UTC)" : "") +
+        var text = $"{query.Conditions.Count} Field Conditions" +
+            (query.HasDateRange ? " · Explicit Dates (UTC)" : "") +
             ". Set dates and field conditions, or load a saved search.";
         hints.SetToolTip(filterDialog, text);
         filterDialog.AccessibleDescription = text;
@@ -709,7 +709,7 @@ internal sealed partial class MainForm : Form
             {
                 ShowCollectorState(CollectorState.Starting);
                 status.ForeColor = UiTheme.Foreground;
-                status.Text = "Starting the Cipherazzi service…";
+                status.Text = "Starting the Cipherazzi Service…";
                 await Task.Run(CollectorStatus.StartService);
             }
             var current = await Task.Run(CollectorStatus.Probe);
@@ -773,7 +773,7 @@ internal sealed partial class MainForm : Form
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Options is not { } options || !collect.Visible)
             return;
         status.ForeColor = UiTheme.Foreground;
-        status.Text = "Starting collector…";
+        status.Text = "Starting Collector…";
         CollectorRun run;
         try { run = CollectorLauncher.Start(options, collector); }
         catch (Win32Exception error) when (CollectorLauncher.WasCancelled(error))
@@ -896,7 +896,7 @@ internal sealed partial class MainForm : Form
         if (kind == ReportKind.Policies && ActiveView is PoliciesView policies)
             query = policies.ExportQuery(query);
         var rules = settings.SnapshotPolicies();
-        return await RunExportAsync(path, "matching evidence", "rows", false, (progress, token) =>
+        return await RunExportAsync(path, "Matching Evidence", "Rows", false, (progress, token) =>
             Task.Run(() => ReportExport.Write(selected, query, kind, path, rules, token, progress), token));
     }
 
@@ -906,7 +906,7 @@ internal sealed partial class MainForm : Form
         if (source is not { } selected || exportCancellation is not null)
             return null;
         var text = search.Text.Trim();
-        return await RunExportAsync(path, "HTTP Spy messages", "messages", true, async (progress, token) =>
+        return await RunExportAsync(path, "HTTP Spy Messages", "Messages", true, async (progress, token) =>
         {
             var count = 0L;
             await ExportFile.WriteAsync(path, (stream, cancellation) => Task.Run(() =>
@@ -934,7 +934,7 @@ internal sealed partial class MainForm : Form
             });
             var count = await write(progress, cancellation.Token);
             if (!closing)
-                status.Text = $"Exported {count:N0} {unit} to {Path.GetFileName(path)}.";
+                status.Text = $"Exported {count:N0} {unit.ToLowerInvariant()} to {Path.GetFileName(path)}.";
             return count;
         }
         catch (OperationCanceledException)
@@ -1163,12 +1163,12 @@ internal sealed partial class MainForm : Form
         grid.RowCount = 0;
         grid.SetEmptyState("Filtering Connections…", "Updating observations for the selected filters.");
         previous.Enabled = next.Enabled = false;
-        details.Clear("Filtering observations…");
+        details.Clear("Filtering Observations…");
         detailKey = "";
         detailCancellation?.Cancel();
         foreach (var view in views)
             view.Reset();
-        status.Text = "Filtering observations…";
+        status.Text = "Filtering Observations…";
         debounce.Stop();
         debounce.Start();
         UpdateFilterHint();
@@ -1191,7 +1191,7 @@ internal sealed partial class MainForm : Form
         healthCancellation?.Cancel();
         healthLoading = false;
         healthRefreshed = default;
-        diagnostics = "Loading capture health…";
+        diagnostics = "Loading Capture Health…";
         refresh.Visible = live.Visible = health.Visible = true;
         navigation.Visible = tabs.SelectedIndex == 0;
         SetDatabaseControlsEnabled(true);
@@ -1249,9 +1249,10 @@ internal sealed partial class MainForm : Form
 
     private void UpdatePageLabel()
     {
-        pageLabel.Text = $"Page {pages.PageNumber}  •  {rows.Count:N0} observations  •  " +
-            (pages.HasNewer ? "Viewer Updates: historical page" : live.Checked ? "Viewer Updates: live" :
-                "Viewer Updates: paused");
+        var unit = rows.Count == 1 ? "Observation" : "Observations";
+        pageLabel.Text = $"Page {pages.PageNumber}  •  {rows.Count:N0} {unit}  •  " +
+            (pages.HasNewer ? "Viewer Updates: Historical Page" : live.Checked ? "Viewer Updates: Live" :
+                "Viewer Updates: Paused");
     }
 
     private Task RefreshAsync(bool clear = false, bool streaming = false) =>
@@ -1277,7 +1278,7 @@ internal sealed partial class MainForm : Form
         if (!streaming)
         {
             refresh.Enabled = previous.Enabled = next.Enabled = false;
-            status.Text = "Loading observations…";
+            status.Text = "Loading Observations…";
         }
         if (clear)
         {
@@ -1285,7 +1286,7 @@ internal sealed partial class MainForm : Form
             rows = [];
             grid.RowCount = 0;
             grid.SetEmptyState("Loading Connections…", "Reading observations from the connected database.");
-            details.Clear("Loading observations…");
+            details.Clear("Loading Observations…");
             pageLabel.Text = "Loading…";
         }
         var query = CurrentQuery();
@@ -1321,7 +1322,7 @@ internal sealed partial class MainForm : Form
                 grid.RowCount = 0;
                 detailKey = "";
                 detailCancellation?.Cancel();
-                details.Clear("No observation selected.");
+                details.Clear("No Observation Selected");
                 if (historical)
                 {
                     await RefreshAsync(clear: true);
@@ -1365,7 +1366,7 @@ internal sealed partial class MainForm : Form
                 return;
             connectionPage = null;
             status.ForeColor = UiTheme.Error;
-            status.Text = streaming ? "Database query failed · retrying…" : "Database query failed. Refresh to retry.";
+            status.Text = streaming ? "Database Query Failed · Retrying…" : "Database query failed. Refresh to retry.";
             diagnostics = error.Message;
             if (clear)
             {
@@ -1421,7 +1422,7 @@ internal sealed partial class MainForm : Form
         {
             detailKey = "";
             detailCancellation?.Cancel();
-            details.Clear(rows.Count == 0 ? "No matching observations." : "No observation selected.");
+            details.Clear(rows.Count == 0 ? "No Matching Observations" : "No Observation Selected");
             return;
         }
         var key = $"{source?.CacheKey}:{row.Identity}:{string.Join('|', row.Certificates)}";
@@ -1460,7 +1461,7 @@ internal sealed partial class MainForm : Form
         if (details.CertificateBusy || SelectedRow is not { } row || source is not { } selectedSource)
             return;
         details.CertificateBusy = true;
-        status.Text = "Loading public certificate data…";
+        status.Text = "Loading Public Certificate Data…";
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(
             detailCancellation?.Token ?? CancellationToken.None);
         cancellation.CancelAfter(UiTheme.CertificateLoadTimeout);

@@ -59,7 +59,7 @@ async Task<(int Exit, string Text)> RunProcess(string executable, string[] argum
         if (ready is null)
             return await process.StandardOutput.ReadToEndAsync();
         var first = await process.StandardOutput.ReadLineAsync();
-        if (first?.StartsWith("Publishing started: ", StringComparison.Ordinal) == true)
+        if (first?.StartsWith("Publishing Started: ", StringComparison.Ordinal) == true)
             ready.TrySetResult();
         else
             ready.TrySetException(
@@ -637,7 +637,7 @@ try
         await plain.Until(() => plain.Messages.Count >= beforeIdentity + expected || identified.Exit != 0);
         command.CommandText = "SELECT count(*) FROM publishing_cursors WHERE kind=4 " +
             "AND revision=(SELECT revision FROM metadata)";
-        Check(identified.Exit == 0 && identified.Text.Contains($": {expected} events;", StringComparison.Ordinal) &&
+        Check(identified.Exit == 0 && identified.Text.Contains($": {expected} Events;", StringComparison.Ordinal) &&
             plain.Messages.Count == beforeIdentity + expected &&
             Convert.ToInt64(command.ExecuteScalar()) == 1 &&
             plain.Messages.Skip(beforeIdentity).Select(Receiver.Envelope).All(value =>

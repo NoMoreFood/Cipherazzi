@@ -866,11 +866,11 @@ internal static class EndpointRecovery
                 .Single(use => use.Evidence == "Packet");
             timestampPassed = row.Observations > 0 &&
                 row.Properties.Any(property => property.Name == "First Observed" &&
-                    property.Value == "Invalid timestamp") &&
+                    property.Value == "Invalid Timestamp") &&
                 row.Properties.Any(property => property.Name == "Last Observed" &&
-                    property.Value == "Invalid timestamp") &&
-                CertificateInventory.At(use.FirstUs) == "Invalid timestamp" &&
-                CertificateInventory.At(use.LastUs) == "Invalid timestamp" &&
+                    property.Value == "Invalid Timestamp") &&
+                CertificateInventory.At(use.FirstUs) == "Invalid Timestamp" &&
+                CertificateInventory.At(use.LastUs) == "Invalid Timestamp" &&
                 CertificateInventory.ReadDer(source, hash, CancellationToken.None).SequenceEqual(originalDer);
         }
         catch (Exception failure) { timestampError = failure.ToString(); }

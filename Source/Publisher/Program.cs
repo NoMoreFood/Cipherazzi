@@ -32,7 +32,7 @@ internal static class Program
             if (options.RegisterSource)
             {
                 WindowsDestination.Register(options.WindowsSource, options.MessageFile);
-                Console.WriteLine("Registered Application event source: " + options.WindowsSource);
+                Console.WriteLine("Registered Application Event Source: " + options.WindowsSource);
                 return 0;
             }
             var policies = options.Events.HasFlag(EventKinds.Policies) ?
@@ -41,7 +41,7 @@ internal static class Program
             if (cancellation.CanBeCanceled && !File.Exists(options.Source))
             {
                 // A collector can create its journal after Windows starts the publishing service.
-                Console.WriteLine("Waiting for the source journal: " + options.Source);
+                Console.WriteLine("Waiting for the Source Journal: " + options.Source);
                 while (!File.Exists(options.Source))
                     Task.Delay(SourceWaitPollMilliseconds, shutdown.Token).GetAwaiter().GetResult();
             }
@@ -68,7 +68,7 @@ internal static class Program
                 if (options.Unregister)
                 {
                     journal.Unregister();
-                    Console.WriteLine("Unregistered destination: " + destination.Identity);
+                    Console.WriteLine("Unregistered Destination: " + destination.Identity);
                     continue;
                 }
                 journal.Register(options.StartNow);
@@ -77,7 +77,7 @@ internal static class Program
 
             // Independent workers keep an unavailable destination from blocking the other output.
             if (journals.Count > 0)
-                Console.WriteLine("Publishing started: " + string.Join(", ",
+                Console.WriteLine("Publishing Started: " + string.Join(", ",
                     journals.Select(item => item.Destination.Identity)));
             foreach (var item in journals)
                 workers.Add(Task.Run(() => PublishAsync(item.Journal, item.Destination, options, shutdown.Token)));
@@ -158,11 +158,11 @@ internal static class Program
                     health[value.Run] = (value.Status, value.Losses, value.Tick);
                 }
                 if (interrupted)
-                    Console.WriteLine("Publishing resumed: " + destination.Identity);
+                    Console.WriteLine("Publishing Resumed: " + destination.Identity);
                 interrupted = false;
                 if (options.Once && !batch.More)
                 {
-                    Console.WriteLine($"{destination.Identity}: {total} events; revision {journal.Cursor.Revision}");
+                    Console.WriteLine($"{destination.Identity}: {total} Events; Revision {journal.Cursor.Revision}");
                     return;
                 }
                 if (!batch.More)
@@ -175,7 +175,7 @@ internal static class Program
                 if (options.Once)
                     throw;
                 if (!interrupted)
-                    Console.Error.WriteLine($"Publishing paused ({destination.Identity}): {error.Message}");
+                    Console.Error.WriteLine($"Publishing Paused ({destination.Identity}): {error.Message}");
                 interrupted = true;
                 await Task.Delay(ErrorRetryMilliseconds, cancellation);
             }

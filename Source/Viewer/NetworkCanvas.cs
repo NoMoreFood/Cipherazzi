@@ -96,7 +96,7 @@ internal sealed class NetworkCanvas : Control
                     Math.Clamp((int)Math.Round(pair.Value.Total / pair.Value.Count), 1, depth - 1)));
         }
         largest = Links.Count == 0 ? 0 : Links.Max(link => link.Count);
-        AccessibleDescription = $"{positions.Count:N0} endpoints and {Links.Count:N0} links. " +
+        AccessibleDescription = $"{positions.Count:N0} Endpoints and {Links.Count:N0} Links. " +
             "Use the endpoint lists to trace paths or arrow keys to inspect links.";
         if (fitted)
             Fit();
@@ -282,7 +282,7 @@ internal sealed class NetworkCanvas : Control
         Cursor = item is null ? Cursors.Default : Cursors.Hand;
         var text = item switch
         {
-            NetworkEndpoint node => $"{node}\n{node.Links.Count:N0} links · Click to trace or drag to move.",
+            NetworkEndpoint node => $"{node}\n{node.Links.Count:N0} Links · Click to trace or drag to move.",
             NetworkLink link => Describe(link),
             _ => ""
         };
@@ -318,12 +318,12 @@ internal sealed class NetworkCanvas : Control
         var counts = Enum.GetValues<LinkRating>().Where(rating => protection[rating] > 0)
             .Select(rating => $"{Caption(rating)} ({protection[rating]:N0})");
         var service = link.Service.Length > 0 ? link.Service + " · " : "";
-        var flags = link.Alerts > 0 ? $" · {link.Alerts:N0} alerts or failures" : "";
+        var flags = link.Alerts > 0 ? $" · {link.Alerts:N0} Alerts or Failures" : "";
         if (link.Unencrypted > 0)
-            flags += $" · {link.Unencrypted:N0} unencrypted";
+            flags += $" · {link.Unencrypted:N0} Unencrypted";
         if (link.Partial > 0)
-            flags += $" · {link.Partial:N0} partial";
-        return $"{link.First}  {Arrow(link)}  {link.Second}\n{service}{link.Count:N0} records{flags}\n" +
+            flags += $" · {link.Partial:N0} Partial";
+        return $"{link.First}  {Arrow(link)}  {link.Second}\n{service}{link.Count:N0} Records{flags}\n" +
             string.Join(" · ", counts) + $"\n{protection.Reason}\nClick to inspect the evidence.";
     }
 
@@ -506,11 +506,11 @@ internal sealed class NetworkCanvas : Control
             // A link badge belongs at the midpoint of its curve, clear of cards and neighbouring badges.
             if (scale < 0.6f)
                 return;
-            var value = rating == LinkRating.Weak ? $"{link.Protection[rating]:N0} weak" :
-                link.Alerts > 0 ? $"{link.Alerts:N0} " + (link.Evidence[0].Key.Reports ? "failed" : "alerts") :
-                link.Partial > 0 ? $"{link.Partial:N0} partial" :
+            var value = rating == LinkRating.Weak ? $"{link.Protection[rating]:N0} Weak" :
+                link.Alerts > 0 ? $"{link.Alerts:N0} " + (link.Evidence[0].Key.Reports ? "Failed" : "Alerts") :
+                link.Partial > 0 ? $"{link.Partial:N0} Partial" :
                 highContrast ? Caption(rating) :
-                link.Service.Length is > 0 and <= 15 ? link.Service : $"{link.Count:N0} records";
+                link.Service.Length is > 0 and <= 15 ? link.Service : $"{link.Count:N0} Records";
             var size = TextRenderer.MeasureText(g, value, detail, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
             var x = (a.X + 3 * b.X + 3 * c.X + d.X) / 8;
@@ -588,7 +588,7 @@ internal sealed class NetworkCanvas : Control
                 var name = node.Names.Count == 1 ? node.Caption : node.Address;
                 var subtitle = node.Names.Count switch
                 {
-                    0 => node.Links.Count == 1 ? "1 link" : $"{node.Links.Count:N0} links",
+                    0 => node.Links.Count == 1 ? "1 Link" : $"{node.Links.Count:N0} Links",
                     1 => node.Address,
                     _ => node.Caption
                 };
