@@ -7,12 +7,15 @@ using Microsoft.Win32.SafeHandles;
 namespace Cipherazzi.Viewer;
 
 internal sealed record SpyStatus(string Journal, ulong Revision, bool Service, bool EndpointOnly, bool Http,
-    bool Passive, bool Credentials, uint LdapPid, string? Error)
+    bool Passive, bool Credentials, uint LdapPid, bool ProxyAvailable, string? Error)
 {
     public string RunId { get; init; } = "";
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WaitNamedPipe(string name, uint milliseconds);
 
     // Recheck the selected journal before each command. A copied journal or a restarted collector is read-only.
     public static async Task<SpyStatus?> RequestAsync(DatabaseSource source, CancellationToken cancellation,
@@ -25,24 +28,42 @@ internal sealed record SpyStatus(string Journal, ulong Revision, bool Service, b
         using (var command = connection.CreateCommand())
         {
             source.Validate(connection, cancellation);
+            command.CommandTimeout = source.QuickTimeoutSeconds;
             command.CommandText = """
-                SELECT id FROM capture_sessions WHERE stopped_us IS NULL AND status='running'
-                ORDER BY started_us DESC LIMIT 1
+                SELECT id,status,stopped_us,updated_us FROM capture_sessions ORDER BY started_us DESC LIMIT 1
                 """;
-            run = command.ExecuteScalar() as string;
+            using var reader = await command.ExecuteReaderAsync(cancellation);
+            if (!await reader.ReadAsync(cancellation) || reader.GetString(1) != "running" || !reader.IsDBNull(2) ||
+                previous is null && reader.GetInt64(3) < DatabaseSource.UtcNowUs -
+                    Database.HeartbeatStaleMilliseconds * DatabaseSource.MicrosecondsPerMillisecond)
+                return null;
+            run = reader.GetString(0);
         }
         if (run is not { Length: > 0 and <= 48 } || run.Any(c => !char.IsAsciiDigit(c) && c != '-') ||
             run.Split('-') is not [_, var process, _] || !uint.TryParse(process, out var expected) ||
             previous is not null && previous.RunId != run)
             return null;
 
+        // A fresh copy may still have a recent heartbeat. Only wait for busy collectors, never missing pipes.
+        var name = "Cipherazzi.Spy." + run;
+        const int FileNotFound = 2;
+        if (previous is null && !WaitNamedPipe(@"\\.\pipe\" + name, 1) && Marshal.GetLastWin32Error() == FileNotFound)
+            return null;
+
         // Never allow a pipe server selected by journal content to impersonate the Viewer.
-        using var pipe = new NamedPipeClientStream(".", "Cipherazzi.Spy." + run, PipeDirection.InOut,
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(previous is null ? 3 : 30));
         await pipe.ConnectAsync(previous is null ? 1500 : 5000, timeout.Token);
         if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var actual) || expected != actual)
+            return null;
+
+        // The journal supplies the PID. Independently verify ownership before trusting another process.
+        if (actual != Environment.ProcessId &&
+            (pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner ||
+             !owner.IsWellKnown(WellKnownSidType.BuiltinAdministratorsSid) &&
+             !owner.IsWellKnown(WellKnownSidType.LocalSystemSid)))
             return null;
         pipe.ReadMode = PipeTransmissionMode.Message;
         var request = JsonSerializer.SerializeToUtf8Bytes(
@@ -60,6 +81,26 @@ internal sealed record SpyStatus(string Journal, ulong Revision, bool Service, b
     }
 }
 
+internal sealed class LdapPidInput : NumericUpDown
+{
+    public LdapPidInput()
+    {
+        AutoSize = true;
+        Anchor = AnchorStyles.Left;
+        Maximum = uint.MaxValue;
+        AccessibleName = "LDAP Spy PID";
+    }
+
+    // The editor can contain a new PID before focus leaves and commits Value.
+    public uint Pid => uint.TryParse(Text, out var pid) ? pid : 0;
+
+    public void ClearPid()
+    {
+        Value = 0;
+        Text = "0";
+    }
+}
+
 internal sealed partial class MainForm
 {
     private readonly TableLayoutPanel spyControls = new()
@@ -71,13 +112,9 @@ internal sealed partial class MainForm
     {
         AutoSize = true, Anchor = AnchorStyles.Left, UseMnemonic = false, AccessibleName = "Live Spy Status"
     };
-    private readonly NumericUpDown spyPid = new()
-    {
-        AutoSize = true, Anchor = AnchorStyles.Left, Maximum = uint.MaxValue, AccessibleName = "LDAP Spy PID"
-    };
+    private readonly LdapPidInput spyPid = new();
     private readonly Label spyPidLabel = new() { Text = "&PID", AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly CommandButton spyToggle = new() { AutoSize = true, Name = "SpyToggle" };
-    private uint SelectedSpyPid => uint.TryParse(spyPid.Text, out var pid) ? pid : 0;
     private SpyStatus? spy;
     private int spyRequest;
     private bool changingSpy;
@@ -91,7 +128,11 @@ internal sealed partial class MainForm
         hints.SetHints((spyPid, "Enter the PID of a running Windows LDAP client from Task Manager."),
             (spyPidLabel, "Trace LDAP operations from one local process."),
             (spyStatus, "Changes last only for this collector run. Closing the Viewer leaves collection running."));
-        spyPid.TextChanged += (_, _) => spyToggle.Enabled = SelectedSpyPid > 0;
+        spyPid.TextChanged += (_, _) =>
+        {
+            if (spyPid.Visible)
+                spyToggle.Enabled = spyPid.Pid > 0;
+        };
         spyToggle.Click += async (_, _) => await TrackAsync(ChangeSpyAsync());
     }
 
@@ -111,8 +152,8 @@ internal sealed partial class MainForm
             var detail = ldap ? $"PID {current.LdapPid}" :
                 (current.Passive ? "Key Log" : "Proxy") + (enabled ? " · On" : " · Off");
             spyStatus.Text = $"{mode} · {detail}";
-            spyToggle.Text = (enabled ? "D&isable " : "&Enable ") + (ldap ? "LDAP Spy" : "HTTP Spy");
-            spyToggle.Enabled = !ldap || enabled || SelectedSpyPid > 0;
+            spyToggle.Text = (enabled ? "Dis&able " : "En&able ") + (ldap ? "LDAP Spy" : "HTTP Spy");
+            spyToggle.Enabled = !ldap || enabled || spyPid.Pid > 0;
             var hint = ldap ? "Trace operations from the selected LDAP client." :
                 current.Passive ? "Use the collector's configured key log for new connections." :
                 "Use the local HTTPS proxy. Stopping it closes connections through the proxy.";
@@ -130,7 +171,7 @@ internal sealed partial class MainForm
         {
             ++spyRequest;
             ShowSpy(null);
-            spyPid.Value = 0;
+            spyPid.ClearPid();
         }
         if (closing || changingSpy || source is not { Provider: DatabaseProvider.Sqlite } selected ||
             !LdapSpyScope && ActiveView is not HttpSpyView)
@@ -145,14 +186,15 @@ internal sealed partial class MainForm
         catch (Exception) { /* Offline journals remain available for browsing. */ }
         if (closing || request != spyRequest)
             return;
-        if (current is { EndpointOnly: true } && !LdapSpyScope)
+        if (!LdapSpyScope && current is { } state &&
+            (state.EndpointOnly || !state.Http && !state.Passive && !state.ProxyAvailable))
         {
             current = null;
-            message = "HTTP Spy requires packet capture.";
+            message = state.EndpointOnly ? "HTTP Spy requires packet capture." : "HTTP Spy needs CipherazziLoopback.";
         }
         if (spy is not null && spy.RunId != current?.RunId)
-            spyPid.Value = 0;
-        if (current is null || current != spy)
+            spyPid.ClearPid();
+        if (current != spy || current is null && spyStatus.Text != message)
             ShowSpy(current, message);
     }
 
@@ -162,7 +204,7 @@ internal sealed partial class MainForm
             return;
         var ldap = LdapSpyScope;
         var enable = ldap ? current.LdapPid == 0 : !current.Http;
-        var pid = ldap && enable ? SelectedSpyPid : 0U;
+        var pid = ldap && enable ? spyPid.Pid : 0U;
         var action = (enable ? "Enable" : "Disable") + (ldap ? "Ldap" : "Http");
         changingSpy = true;
         var request = ++spyRequest;
@@ -191,7 +233,7 @@ internal sealed partial class MainForm
             if (changed is null)
                 throw new InvalidOperationException("The connected collector has changed or stopped.");
             if (ldap)
-                spyPid.Value = 0;
+                spyPid.ClearPid();
             ShowSpy(changed);
             await RefreshActiveViewAsync(true);
         }

@@ -75,8 +75,8 @@ public static class HttpSpyStore
         if (path.Length == 0)
             throw new HttpSpyUnavailableException("HTTP Spy messages are stored beside local capture journals only.");
         var directory = Path.GetDirectoryName(path)!;
-        var absent = new HttpSpyUnavailableException("This capture has no HTTP Spy messages. Start the collector " +
-            "with --httpspy to decode HTTP and HTTPS traffic.");
+        var absent = new HttpSpyUnavailableException("This capture has no HTTP Spy messages. Enable HTTP Spy " +
+            "on the toolbar for a live local capture or start the collector with --httpspy.");
         if (!Directory.Exists(directory))
             throw absent;
 
@@ -113,8 +113,8 @@ public static class HttpSpyStore
             if (error is UnauthorizedAccessException or IOException ||
                 error is SqliteException { SqliteErrorCode: SqliteCantOpen })
                 throw new HttpSpyUnavailableException("The HTTP Spy store could not be opened. It holds decrypted " +
-                    "traffic that only Administrators can read, and exists only after a collector run with " +
-                    "--httpspy. Start the viewer as an administrator. " + error.Message, denied: true);
+                    "traffic that only administrators can read. Start the Viewer as an administrator. " +
+                    error.Message, denied: true);
             throw;
         }
     }

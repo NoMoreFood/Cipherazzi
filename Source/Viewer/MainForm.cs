@@ -970,6 +970,13 @@ internal sealed partial class MainForm : Form
 
     private void ClearFilters()
     {
+        // The spy tabs only expose Search. Their empty-state action must preserve other investigations.
+        if (LdapSpyScope || ActiveView is HttpSpyView)
+        {
+            search.Clear();
+            return;
+        }
+
         // Clear the active investigation's shared filters through the ordinary refresh path.
         ClearPath();
         search.Clear();

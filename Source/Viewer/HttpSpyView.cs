@@ -171,7 +171,7 @@ internal sealed class HttpSpyView : InvestigationView
         grid.ColumnHeadersHeightChanged += (_, _) => FitMessages();
         root.Controls.Add(split, 0, 0);
         Controls.Add(root);
-        grid.SetEmptyState("No HTTP Spy Messages", "Connect to a capture journal recorded with HTTP Spy.",
+        grid.SetEmptyState("No HTTP Spy Messages", "Connect to a local journal to enable HTTP Spy or read messages.",
             "Connect…", Connect);
         pages.BindButtons(previous, next, () => rows, row => new(row.StartedUs, row.Id), RequestRefresh);
         grid.CurrentCellChanged += (_, _) => _ = TrackAsync(SelectionAsync());
@@ -602,7 +602,7 @@ internal sealed class HttpSpyView : InvestigationView
             " · Contains decrypted traffic");
         UpdateStatus();
         grid.SetEmptyState("No Matching HTTP Spy Messages",
-            "Clear the search filter. The collector records messages while it runs with --httpspy.",
+            "Clear the search or enable HTTP Spy on the toolbar for a live local capture.",
             "Clear Search", ClearFilters);
         if (rows.Count == 0)
             Clear("No matching HTTP Spy messages.");
@@ -621,7 +621,8 @@ internal sealed class HttpSpyView : InvestigationView
             absent ? "No HTTP Spy messages for this journal." : "HTTP Spy messages are unavailable.";
         Clear(error.Message);
         if (absent)
-            grid.SetEmptyState("No HTTP Spy Messages", "This journal has no decoded HTTP or HTTPS traffic.");
+            grid.SetEmptyState("No HTTP Spy Messages",
+                "For a live local capture, enable HTTP Spy on the toolbar to record new messages.");
         else
             grid.SetEmptyState(denied ? "Administrator Rights Are Needed" : "HTTP Spy Messages Are Unavailable",
                 denied ? "Start the viewer as an administrator to read decrypted traffic." :

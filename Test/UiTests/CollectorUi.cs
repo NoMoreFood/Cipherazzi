@@ -187,10 +187,16 @@ internal static class CollectorUi
             Require(Insights.ReadEvents(database, filter with { Search = term }, long.MaxValue, "\uffff",
                 0, default).Rows.Single().Process == "directory.exe", "Missing LDAP endpoint match for " + term);
 
+        using var fixture = new SqliteConnection($"Data Source={journal}");
+        fixture.Open();
+        using var heartbeat = fixture.CreateCommand();
+        heartbeat.CommandText = "UPDATE capture_sessions SET updated_us=@updated WHERE id=@id";
+        heartbeat.Parameters.AddWithValue("@id", run);
+        var updated = heartbeat.Parameters.AddWithValue("@updated", DatabaseSource.UtcNowUs);
         using var server = new NamedPipeServerStream("Cipherazzi.Spy." + run, PipeDirection.InOut, 1,
             PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var current = new SpyStatus(journal, 0, true, false, true, false, false, 0, null);
+        var current = new SpyStatus(journal, 0, true, false, true, false, false, 0, true, null);
         async Task Respond()
         {
             var bytes = new byte[512];
@@ -198,6 +204,8 @@ internal static class CollectorUi
             {
                 await server.WaitForConnectionAsync(stop.Token);
                 var length = await server.ReadAsync(bytes, stop.Token);
+                updated.Value = DatabaseSource.UtcNowUs;
+                heartbeat.ExecuteNonQuery();
                 using var request = JsonDocument.Parse(bytes.AsMemory(0, length));
                 var command = request.RootElement;
                 var action = command.GetProperty("Action").GetString();
@@ -232,6 +240,9 @@ internal static class CollectorUi
             Require(!pid.Visible, "HTTP Spy exposed the LDAP process field.");
             toggle.PerformClick();
             await Until(() => toggle.Visible && !current.Http && summary.Text.EndsWith("Off"));
+            Require(Control.IsMnemonic('A', toggle.Text), "Enable HTTP Spy conflicts with Export HAR or paging.");
+            current = current with { ProxyAvailable = false };
+            await Until(() => !toggle.Visible && summary.Text.Contains("CipherazziLoopback"));
 
             // A second Viewer or the target process exiting can change state without refreshing the journal.
             current = current with { Service = false };
@@ -253,13 +264,48 @@ internal static class CollectorUi
             await Until(() => toggle.Visible && !pid.Visible && summary.Text == "Standalone · PID 4242");
             toggle.PerformClick();
             await Until(() => pid.Visible && current.LdapPid == 0);
+            Require(pid.Text == "0" && !toggle.Enabled, "LDAP Spy kept a typed PID after disabling tracing.");
             current = current with { LdapPid = 1234, Revision = current.Revision + 1 };
             await Until(() => !pid.Visible && summary.Text.EndsWith("PID 1234"));
             current = current with { LdapPid = 0, Revision = current.Revision + 1 };
             await Until(() => pid.Visible);
+
+            // Clear the LDAP search with two independent filters already set on the other tabs.
+            window.ApplyFilters(new Query("", "TLS 1.2", true, PageCursor.Newest), InvestigationTarget.Connections);
+            window.ApplyFilters(filter, InvestigationTarget.Endpoints);
+            search.Text = "absent-from-LDAP";
+            var ldap = Descendants(window).OfType<DataGridView>().Single(item => item.Name == "LdapSpyGrid");
+            await Until(() => Descendants(ldap).OfType<Button>().Any(b => b.Visible && b.Text == "Clear Search"));
+            Descendants(ldap).OfType<Button>().Single(b => b.Visible && b.Text == "Clear Search").PerformClick();
+            await Until(() => search.Text.Length == 0 && ldap.Rows.Count == 1);
+            pid.Text = "1234";
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(item => item.Text == "Endpoint Telemetry");
+            Require(controls.OfType<Button>().Any(b => b.Visible && b.Text == "&Filters… *") &&
+                controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Observed Protocol").Text == "TLS 1.2" &&
+                controls.OfType<CheckBox>().Single(c => c.Text == "Partial E&xchanges").Checked,
+                "Clearing LDAP search discarded endpoint or connection filters.");
+            tabs.SelectedTab = tabs.TabPages.Cast<TabPage>().Single(item => item.Text == "LDAP Spy");
+            await Until(() => pid.Visible && !toggle.Enabled && pid.Text == "0");
             await window.ConnectAsync(DatabaseSource.Sqlite(copy));
             Require(!toggle.Visible && await SpyStatus.RequestAsync(DatabaseSource.Sqlite(copy), stop.Token) is null,
                 "A copied journal controlled the original capture.");
+
+            // Keep the server reachable to prove that stale and superseded runs are ignored before connecting.
+            updated.Value = DatabaseSource.UtcNowUs - 2 * Database.HeartbeatStaleMilliseconds *
+                DatabaseSource.MicrosecondsPerMillisecond;
+            heartbeat.ExecuteNonQuery();
+            Require(await SpyStatus.RequestAsync(database, stop.Token) is null, "A stale heartbeat appeared live.");
+            updated.Value = DatabaseSource.UtcNowUs;
+            heartbeat.ExecuteNonQuery();
+            using var stopped = fixture.CreateCommand();
+            stopped.CommandText = """
+                INSERT INTO capture_sessions(id,started_us,updated_us,stopped_us,source,
+                    process_status,status,computer_name)
+                VALUES('newer',@now,@now,@now,'fixture','disabled','stopped','local')
+                """;
+            stopped.Parameters.AddWithValue("@now", DatabaseSource.UtcNowUs);
+            stopped.ExecuteNonQuery();
+            Require(await SpyStatus.RequestAsync(database, stop.Token) is null, "A prior run hid the stopped session.");
         }
         finally
         {
@@ -522,8 +568,9 @@ internal static class CollectorUi
         schannel.Checked = false;
         Require(!endpoint.Checked && spy.Enabled && command.Text.Contains("--no-loopback"),
             "Leaving endpoint-only collection lost the live capture settings.");
-        ldapPid.Value = 4242;
-        Require(ldapPid.Visible && endpoint.Enabled, "LDAP Spy did not enable endpoint-only collection.");
+        ldapPid.Text = "4242";
+        Require(ldapPid.Visible && endpoint.Enabled && command.Text.Contains("--ldap-spy-pid 4242"),
+            "Typing the LDAP PID did not update the preview and enable endpoint-only collection.");
         endpoint.Checked = true;
         Require(!schannel.Checked && !spy.Enabled && command.Text.Contains("--ldap-spy-pid 4242") &&
             command.Text.Contains("--endpoint-only"), "LDAP Spy did not scope its endpoint-only command to the PID.");

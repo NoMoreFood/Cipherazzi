@@ -19,10 +19,7 @@ internal sealed class CollectorDialog : Form
         AccessibleName = "Traffic to Capture"
     };
     private readonly NumericUpDown duration = Number(0, CollectorOptions.MaximumDurationSeconds, 0);
-    private readonly NumericUpDown ldapSpyPid = new()
-    {
-        Anchor = AnchorStyles.Left, AutoSize = true, Maximum = uint.MaxValue, AccessibleName = "LDAP Spy PID"
-    };
+    private readonly LdapPidInput ldapSpyPid = new();
     private readonly OptionCheckBox processes = new() { Text = "Attribute Connections to &Processes", Checked = true };
     private readonly OptionCheckBox schannel = new() { Text = "Collect Schannel E&vents" };
     private readonly OptionCheckBox http = new() { Text = "Monitor &HTTP Metadata", Checked = true };
@@ -265,8 +262,8 @@ internal sealed class CollectorDialog : Form
             http, endpoint, classify, spy, credentials, ldapSpyPid, bodyKilobytes, spyDays, spyMegabytes, retentionDays,
             retentionMegabytes, flows, buffer })
         {
-            if (control is TextBox text)
-                text.TextChanged += (_, _) => Synchronize();
+            if (control is TextBox or LdapPidInput)
+                control.TextChanged += (_, _) => Synchronize();
             else if (control is CheckBox check)
                 check.CheckedChanged += (_, _) => Synchronize();
             else if (control is ComboBox choice)
@@ -363,7 +360,7 @@ internal sealed class CollectorDialog : Form
         Http = EndpointOnly || http.Checked,
         ClassifyRaw = !EndpointOnly && classify.Checked,
         Schannel = Live && schannel.Checked,
-        LdapSpyPid = Live ? (uint)ldapSpyPid.Value : 0,
+        LdapSpyPid = Live ? ldapSpyPid.Pid : 0,
         EndpointOnly = EndpointOnly,
         HttpSpy = Decode,
         Credentials = credentials.Checked && Decode,
@@ -390,7 +387,7 @@ internal sealed class CollectorDialog : Form
         limitsTable.SuspendLayout();
         try
         {
-            if (!schannel.Checked && ldapSpyPid.Value == 0)
+            if (!schannel.Checked && ldapSpyPid.Pid == 0)
                 endpoint.Checked = false;
             ApplyOptions(Gather());
         }

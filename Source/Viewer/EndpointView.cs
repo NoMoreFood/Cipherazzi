@@ -34,7 +34,8 @@ internal sealed class EndpointView : JournalView
         root.Controls.Add(split, 0, 0);
         Controls.Add(root);
         grid.SetEmptyState(ldapSpy ? "No LDAP Events Loaded" : "No Endpoint Reports Loaded",
-            ldapSpy ? "Connect to a journal recorded with LDAP Spy." : "Connect to a capture with endpoint telemetry.",
+            ldapSpy ? "Connect to a local journal to enable LDAP Spy or read events." :
+                "Connect to a capture with endpoint telemetry.",
             "Connect…", Connect);
         pages.BindButtons(previous, next, () => rows, row => (row.TimestampUs, row.Id), RequestRefresh);
         grid.CurrentCellChanged += (_, _) => Selection();
@@ -98,7 +99,7 @@ internal sealed class EndpointView : JournalView
         Status.Text = $"{rows.Count:N0} events · page {pages.PageNumber} · " + (IsLdapSpy ?
             "Windows LDAP client trace" : "Provider reports; correlation shown in connection details");
         grid.SetEmptyState(IsLdapSpy ? "No Matching LDAP Events" : "No Matching Endpoint Reports", IsLdapSpy ?
-            "Clear the search or run LDAP operations in the process selected for LDAP Spy." :
+            "Clear the search or enable LDAP Spy on the toolbar and run an operation in the selected process." :
             "Clear the search filter. If no reports are recorded, inspect capture coverage and telemetry setup.",
             "Clear Search", ClearFilters);
         if (rows.Count == 0)
