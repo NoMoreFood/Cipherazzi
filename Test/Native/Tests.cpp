@@ -32,6 +32,8 @@ void processLifetimeCoverage();
 void proxyOwnershipCoverage();
 void liveKeyLogCoverage(const std::filesystem::path& capture = {}, const std::filesystem::path& secrets = {});
 void httpStoreRecoveryCoverage();
+void spyCoverage();
+void spyPipeCoverage();
 void http3Coverage();
 void ownershipCorrectionCoverage();
 void captureQueueConcurrency();
@@ -1411,6 +1413,12 @@ int main(int argc, char** argv)
             certificateOwner(argv[2]);
         else if (argc == 4 && std::string_view(argv[1]) == "--live-keylog")
             liveKeyLogCoverage(argv[2], argv[3]);
+        else if (argc == 2 && std::string_view(argv[1]) == "--spy-control")
+        {
+            spyCoverage();
+            spyPipeCoverage();
+            std::cout << "LDAP parsing and live spy control checks passed.\n";
+        }
         else if (argc == 2 && std::string_view(argv[1]) == "--httpspy-storage")
         {
             require(Cipherazzi::FileSecurity::administrator(), "HTTP Spy permission verification requires elevation");
@@ -1447,6 +1455,9 @@ int main(int argc, char** argv)
             storageOwnershipCoverage();
             processLifetimeCoverage();
             proxyOwnershipCoverage();
+            spyCoverage();
+            if (Cipherazzi::FileSecurity::administrator())
+                spyPipeCoverage();
             ownershipCorrectionCoverage();
             packetMonitorOffload();
             packetBoundariesAndLimits();

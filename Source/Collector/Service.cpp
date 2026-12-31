@@ -388,7 +388,9 @@ void installService(const std::vector<std::wstring>& arguments)
     const auto source = collectorPath(), destination = installedExecutable();
     const auto packageSource = source.parent_path() / L"CipherazziLoopback";
     const auto packageDestination = destination.parent_path() / L"CipherazziLoopback";
-    const bool needsDriver = std::ranges::contains(arguments, L"--config") ||
+    const bool proxy = std::ranges::contains(arguments, L"--httpspy") &&
+        !std::ranges::contains(arguments, L"--keylog");
+    const bool needsDriver = proxy || std::ranges::contains(arguments, L"--config") ||
         (!std::ranges::contains(arguments, L"--endpoint-only") &&
             (!std::ranges::contains(arguments, L"--no-loopback") || !Capture::packetMonitorAvailable()));
     std::array<std::vector<uint8_t>, std::size(LoopbackFiles)> package;

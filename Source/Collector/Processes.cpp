@@ -146,36 +146,6 @@ Endpoint tableEndpoint(const UCHAR (&address)[16], DWORD port)
     result.port = ntohs(static_cast<uint16_t>(port));
     return result;
 }
-
-// A real-time session outlives a collector that was killed, and Windows allows only 64 sessions in all. Stop the
-// sessions of collectors that are no longer running.
-void stopAbandonedSessions(std::wstring_view prefix)
-{
-    constexpr size_t Sessions = 64, Size = sizeof(EVENT_TRACE_PROPERTIES) + 2 * 1024 * sizeof(wchar_t);
-    std::vector<uint8_t> storage(Sessions * Size);
-    EVENT_TRACE_PROPERTIES* list[Sessions]{};
-    for (size_t index = 0; index < Sessions; ++index)
-    {
-        list[index] = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(storage.data() + index * Size);
-        list[index]->Wnode.BufferSize = static_cast<ULONG>(Size);
-    }
-    ULONG count = 0;
-    if (QueryAllTracesW(list, static_cast<ULONG>(Sessions), &count) != ERROR_SUCCESS)
-        return;
-    for (ULONG index = 0; index < std::min<ULONG>(count, Sessions); ++index)
-    {
-        if (!list[index]->LoggerNameOffset)
-            continue;
-        const std::wstring_view name(reinterpret_cast<const wchar_t*>(
-            reinterpret_cast<const uint8_t*>(list[index]) + list[index]->LoggerNameOffset));
-        if (!name.starts_with(prefix))
-            continue;
-        const auto pid = static_cast<DWORD>(std::wcstoul(name.data() + prefix.size(), nullptr, 10));
-        ProcessHandle owner(OpenProcess(SYNCHRONIZE, FALSE, pid), CloseHandle);
-        if (!owner || WaitForSingleObject(owner.get(), 0) != WAIT_TIMEOUT)
-            ControlTraceW(0, name.data(), list[index], EVENT_TRACE_CONTROL_STOP);
-    }
-}
 }
 using namespace ProcessesDetail;
 
@@ -312,26 +282,9 @@ Owner Processes::describe(uint32_t pid, int64_t atUs, std::string evidence, int6
 Processes::Processes(Counters& counters) : counters_(counters)
 {
     // Connection and process lifetimes allow attribution after a short-lived client has already exited.
-    constexpr auto prefix = L"Cipherazzi-Process-";
-    stopAbandonedSessions(prefix);
-    name_ = prefix + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
-    const auto nameBytes = (name_.size() + 1) * sizeof(wchar_t);
-    properties_.resize(sizeof(EVENT_TRACE_PROPERTIES) + nameBytes);
-    auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data());
-    properties->Wnode.BufferSize = static_cast<ULONG>(properties_.size());
-    properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    properties->Wnode.ClientContext = 2;
-    properties->BufferSize = 64;
-    properties->MinimumBuffers = 4;
-    properties->MaximumBuffers = 32;
-    properties->FlushTimer = 1;
-    properties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-    properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-    std::memcpy(properties_.data() + properties->LoggerNameOffset, name_.c_str(), nameBytes);
-    auto result = StartTraceW(&session_, name_.c_str(), properties);
+    auto result = session_.start(L"Cipherazzi-Process-");
     if (result != ERROR_SUCCESS)
     {
-        session_ = 0;
         status_ = "TCP table snapshots only; ETW unavailable (" + std::to_string(result) + ")";
         return;
     }
@@ -351,7 +304,7 @@ Processes::Processes(Counters& counters) : counters_(counters)
     parameters.Version = ENABLE_TRACE_PARAMETERS_VERSION_2;
     parameters.EnableFilterDesc = &descriptor;
     parameters.FilterDescCount = 1;
-    result = EnableTraceEx2(session_, &NetworkProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+    result = EnableTraceEx2(session_.handle, &NetworkProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
         TRACE_LEVEL_INFORMATION, 0x30, 0, 0, &parameters);
     ULONG lifecycleResult = ERROR_NOT_SUPPORTED;
     if (result == ERROR_SUCCESS)
@@ -360,13 +313,13 @@ Processes::Processes(Counters& counters) : counters_(counters)
         filter.ids[0] = ProcessStarted;
         filter.ids[1] = ProcessStopped;
         descriptor.Size = static_cast<ULONG>(offsetof(EventFilter, ids) + filter.count * sizeof(filter.ids[0]));
-        lifecycleResult = EnableTraceEx2(session_, &ProcessProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+        lifecycleResult = EnableTraceEx2(session_.handle, &ProcessProvider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
             TRACE_LEVEL_INFORMATION, 0x10, 0, 0, &parameters);
     }
     if (result == ERROR_SUCCESS)
     {
         EVENT_TRACE_LOGFILEW logfile{};
-        logfile.LoggerName = name_.data();
+        logfile.LoggerName = session_.name.data();
         logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         logfile.EventRecordCallback = eventCallback;
         logfile.BufferCallback = bufferCallback;
@@ -405,19 +358,12 @@ Processes::~Processes() { stop(); }
 void Processes::flush()
 {
     // Deliver process starts while their tokens can still be queried. The session timer remains a fallback.
-    if (session_)
-        ControlTraceW(session_, name_.c_str(), reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data()),
-            EVENT_TRACE_CONTROL_FLUSH);
+    session_.flush();
 }
 
 void Processes::stop()
 {
-    if (session_)
-    {
-        ControlTraceW(session_, name_.c_str(), reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data()),
-            EVENT_TRACE_CONTROL_STOP);
-        session_ = 0;
-    }
+    session_.stop();
     if (trace_ != INVALID_PROCESSTRACE_HANDLE)
         CloseTrace(trace_);
     if (thread_.joinable())

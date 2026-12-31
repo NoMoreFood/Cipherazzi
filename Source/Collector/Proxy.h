@@ -97,6 +97,7 @@ public:
     void start(HttpSpyOptions options, Sink sink, ProxyTargets targets, Processes* processes);
     void stop();
     void check();
+    bool used() const { return used_.load(); }
 
     // The most recent distinct reasons a connection could not be intercepted.
     std::vector<std::string> failures();
@@ -109,6 +110,7 @@ public:
 
 private:
     // Identifiers, counters and delayed client attribution span every activation in the same journal run.
+    std::atomic<bool> used_{};
     std::atomic<uint64_t> nextFlowId_{};
     UpstreamPorts upstreamPorts_;
     std::mutex failureMutex_;

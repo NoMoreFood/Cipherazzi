@@ -148,6 +148,9 @@ try
         & "$cipherGuestRun\Cipherazzi.Tests.exe" --httpspy-storage |
             Set-Content -LiteralPath "$cipherGuestRun\storage-recovery.log"
         if ($LASTEXITCODE) { throw 'Elevated storage permission and recovery checks failed.' }
+        & "$cipherGuestRun\Cipherazzi.Tests.exe" --spy-control |
+            Set-Content -LiteralPath "$cipherGuestRun\spy-control.log"
+        if ($LASTEXITCODE) { throw 'Live spy control checks failed.' }
         $collector = Start-Process "$cipherGuestRun\Cipherazzi.Collector.exe" -WindowStyle Hidden -PassThru `
             -ArgumentList '--db', "$cipherGuestRun\capture.db", '--httpspy', '--httpspy-port', $cipherPort,
                 '--httpspy-process', 'curl.exe', '--httpspy-host', 'httpspy.test', '--httpspy-host', 'wrong.test',

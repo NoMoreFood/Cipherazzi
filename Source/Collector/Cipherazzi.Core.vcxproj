@@ -89,6 +89,7 @@
     <ClInclude Include="Network.h" />
     <ClInclude Include="PacketQueue.h" />
     <ClInclude Include="Processes.h" />
+    <ClInclude Include="TraceSession.h" />
     <ClInclude Include="Proxy.h" />
     <ClInclude Include="ProxyRouting.h" />
     <ClInclude Include="Protocols.h" />

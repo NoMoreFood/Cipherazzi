@@ -4,6 +4,7 @@
 #include "JournalWriter.h"
 #include "KeyLog.h"
 #include "LdapSpy.h"
+#include "Loopback.h"
 #include "Proxy.h"
 #include "Processes.h"
 #include "Service.h"
@@ -177,8 +178,6 @@ void collect(const Options& options)
     KeyLog keys;
     std::unique_ptr<HttpSpy> plus;
     Proxy proxy;
-    std::atomic<bool> proxyUsed{};
-    bool httpActive = options.httpSpy;
     const auto journal = std::filesystem::absolute(options.database).lexically_normal();
     HttpSpyStorage httpStorage{HttpSpyStore::pathFor(journal), {}, options.httpDays,
         options.httpMegabytes * 1024 * 1024};
@@ -228,10 +227,7 @@ void collect(const Options& options)
         options.replay.empty() ? Storage::Enricher([&](Observation& observation)
         {
             if (processes)
-            {
-                if (proxyUsed.load()) proxy.attribute(observation, *processes);
-                else processes->recheck(observation);
-            }
+                proxy.attribute(observation, *processes);
             associations.enrich(observation);
         }) : Storage::Enricher{}, options.retention, processes != nullptr,
         processes ? Storage::OwnerChanges([&] { return processes->changes(); }) : Storage::OwnerChanges{},
@@ -252,19 +248,24 @@ void collect(const Options& options)
         proxy.start(options.plus,
             [&](HttpExchange exchange) { storage.enqueue(std::move(exchange), false); },
             options.targets, processes.get());
-        proxyUsed = true;
         collectorLog("HTTP Spy proxy active; root CA installed in machine Trusted Root store.");
     };
     Telemetry telemetry(storage, counters, options.schannel, options.javaDirectory, options.endpointDirectory);
     uint64_t ldapSequence{};
     std::unique_ptr<LdapSpy> ldapSpy;
-    auto startLdap = [&](uint32_t pid)
+    auto setLdap = [&](uint32_t pid)
     {
+        if (!pid)
+        {
+            ldapSpy.reset();
+            collectorLog("LDAP Spy stopped.");
+            return;
+        }
         ldapSpy = std::make_unique<LdapSpy>(storage, counters, pid, ldapSequence);
         collectorLog("LDAP Spy is tracing process " + std::to_string(pid) + ".");
     };
     if (options.ldapSpyPid)
-        startLdap(options.ldapSpyPid);
+        setLdap(options.ldapSpyPid);
     serviceProgress(ServicePhase::Starting);
     Engine engine(counters, [&](Observation observation)
     {
@@ -299,7 +300,7 @@ void collect(const Options& options)
         }
         else
         {
-            if (httpActive && !plus)
+            if (options.httpSpy && !plus)
                 startProxy();
             std::unique_ptr<Capture> capture;
             if (!options.endpointOnly)
@@ -316,60 +317,31 @@ void collect(const Options& options)
                 try { control.emplace(storage.runId()); }
                 catch (const std::exception& error) { collectorLog(error.what()); }
             }
-            uint64_t revision{};
-            auto handle = [&](const Json& request)
+            // Network-only Packet Monitor captures can run without the optional proxy package.
+            const bool proxyAvailable = capture && !plus && (options.httpSpy || mode != CaptureMode::Network ||
+                fallback || LoopbackLibrary::available());
+            SpyState spy{.journal=utf8(journal.wstring()), .service=options.service, .endpointOnly=options.endpointOnly,
+                .passive=bool(plus), .credentials=options.plus.credentials, .proxyAvailable=proxyAvailable,
+                .http=options.httpSpy, .ldapPid=options.ldapSpyPid};
+            auto setHttp = [&](bool enable)
             {
-                const auto& action = request.at("Action").string();
-                if (action != "Status")
+                if (plus)
                 {
-                    // Reject stale commands after another Viewer changed a trace or the LDAP process exited.
-                    if (request.at("Revision").get<uint64_t>() != revision)
-                        throw std::runtime_error("Spy settings changed. Check the current state and try again.");
-                    if (action == "EnableHttp" || action == "DisableHttp")
-                    {
-                        const bool enable = action == "EnableHttp";
-                        if (!capture)
-                            throw std::runtime_error("HTTP Spy requires packet capture.");
-                        if (enable == httpActive)
-                            throw std::runtime_error("HTTP Spy is already in the requested state.");
-                        if (plus)
-                        {
-                            if (enable)
-                                keys.tail(options.keylog);
-                            capture->httpSpy(enable ? plus.get() : nullptr);
-                            collectorLog(enable ? "HTTP Spy passive capture enabled." : "HTTP Spy stopped.");
-                        }
-                        else if (enable)
-                        {
-                            storage.openHttp(httpStorage, std::string(captureSource) + "; HTTP Spy proxy");
-                            startProxy();
-                        }
-                        else
-                        {
-                            proxy.stop();
-                            collectorLog("HTTP Spy proxy stopped.");
-                        }
-                        httpActive = enable;
-                    }
-                    else if (action == "EnableLdap" && !ldapSpy)
-                    {
-                        const auto pid = request.at("Pid").get<uint32_t>();
-                        if (!pid)
-                            throw std::runtime_error("Enter the process ID of a running LDAP client.");
-                        startLdap(pid);
-                    }
-                    else if (action == "DisableLdap" && ldapSpy)
-                    {
-                        ldapSpy.reset();
-                        collectorLog("LDAP Spy stopped.");
-                    }
-                    else
-                        throw std::runtime_error("Invalid spy control request.");
-                    ++revision;
+                    if (enable)
+                        keys.tail(options.keylog);
+                    capture->httpSpy(enable ? plus.get() : nullptr);
+                    collectorLog(enable ? "HTTP Spy passive capture enabled." : "HTTP Spy stopped.");
                 }
-                return Json{{"Journal", utf8(journal.wstring())}, {"Revision", revision}, {"Service", options.service},
-                    {"EndpointOnly", options.endpointOnly}, {"Http", httpActive}, {"Passive", bool(plus)},
-                    {"Credentials", options.plus.credentials}, {"LdapPid", ldapSpy ? ldapSpy->pid() : 0U}};
+                else if (enable)
+                {
+                    storage.openHttp(httpStorage, std::string(captureSource) + "; HTTP Spy proxy");
+                    startProxy();
+                }
+                else
+                {
+                    proxy.stop();
+                    collectorLog("HTTP Spy proxy stopped.");
+                }
             };
             storage.check();
             serviceProgress(ServicePhase::Running);
@@ -389,20 +361,19 @@ void collect(const Options& options)
                 std::this_thread::sleep_for(MainLoopPollInterval);
                 if (processes && capture)
                     processes->flush();
-                if (httpActive && plus)
+                if (spy.http && plus)
                     keys.tail(options.keylog);
                 if (capture)
                     capture->check();
-                if (httpActive && !plus)
+                if (spy.http && !plus)
                     proxy.check();
                 if (ldapSpy)
                 {
-                    ldapSpy->check();
-                    if (ldapSpy->targetExited())
+                    if (const auto reason = ldapSpy->stopReason())
                     {
                         ldapSpy.reset();
-                        ++revision;
-                        collectorLog("LDAP Spy stopped because its target process exited.");
+                        spy.ldapStopped();
+                        collectorLog(*reason);
                         if (options.endpointOnly && !options.schannel && options.javaDirectory.empty() &&
                             options.endpointDirectory.empty())
                             break;
@@ -410,7 +381,7 @@ void collect(const Options& options)
                 }
                 storage.check();
                 if (control && !Stopped.load())
-                    control->poll(handle);
+                    control->poll([&](const Json& request) { return spy.handle(request, setHttp, setLdap); });
                 const auto tick = GetTickCount64();
                 if (tick >= refresh)
                 {
@@ -428,7 +399,7 @@ void collect(const Options& options)
             serviceProgress(ServicePhase::Stopping);
             if (capture)
             {
-                if (httpActive && plus)
+                if (spy.http && plus)
                     keys.tail(options.keylog);
                 capture->stop();
                 capture->check();
@@ -454,7 +425,7 @@ void collect(const Options& options)
         std::cout << "HTTP Spy: " << plus->exchanges << " messages from " << plus->decoded << " of " << plus->tlsFlows
             << " TLS connections; without logged secrets " << plus->withoutSecrets << ", unsupported "
             << plus->unsupported << ", failed " << plus->failed << ".\n";
-    if (proxyUsed)
+    if (proxy.used())
     {
         std::cout << "HTTP Spy: " << proxy.exchanges << " messages; " << proxy.intercepted << " intercepted, "
             << proxy.relayed << " relayed, " << proxy.failed << " failed.\n";

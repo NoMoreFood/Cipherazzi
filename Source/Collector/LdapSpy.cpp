@@ -175,10 +175,13 @@ bool diagnostic(uint16_t id, std::string_view message, EndpointEvent& row, Json&
         row.result = secure ? "LDAP connection initialized with TLS" : "LDAP connection initialized";
         constexpr std::string_view Prefix = "ldap_init called with HostName '";
         const auto quote = message.find('\'', Prefix.size());
-        const auto peer = message.substr(Prefix.size(), quote - Prefix.size());
-        if (quote != message.npos && peer.size() <= MaximumDnsNameLength &&
-            peer.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.:[]_") == peer.npos)
-            row.peer = peer;
+        if (quote != message.npos && quote - Prefix.size() <= MaximumDnsNameLength)
+        {
+            const auto peer = message.substr(Prefix.size(), quote - Prefix.size());
+            if (peer.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.:[]_") ==
+                peer.npos)
+                row.peer = peer;
+        }
         if (const auto port = numberAfter(message, " PortNumber ", 10); port && *port <= UINT16_MAX)
             row.port = static_cast<uint16_t>(*port);
     }
@@ -225,6 +228,17 @@ bool diagnostic(uint16_t id, std::string_view message, EndpointEvent& row, Json&
         return false;
     return true;
 }
+
+bool parse(uint16_t id, Bytes payload, DWORD pid, EndpointEvent& row, Json& detail)
+{
+    if (id == SearchEvent)
+        return search(payload, pid, row, detail);
+    if (payload.empty())
+        return false;
+    const auto* message = reinterpret_cast<const char*>(payload.data());
+    const auto* end = static_cast<const char*>(std::memchr(message, 0, payload.size()));
+    return end && diagnostic(id, {message, static_cast<size_t>(end - message)}, row, detail);
+}
 }
 using namespace LdapSpyDetail;
 
@@ -241,6 +255,8 @@ LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& s
         GetProcessTimes(target_.get(), &created, &exited, &kernel, &user), "Identify LDAP Spy target process");
     path.resize(length);
     const auto image = std::filesystem::path(path).filename().wstring();
+    if (image.empty() || targetExited())
+        throw std::runtime_error("The LDAP Spy target is no longer available");
     startedUs_ = filetimeUs(created);
     image_ = utf8(image);
 
@@ -268,22 +284,7 @@ LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& s
         }
 
         // Collect only real-time operation events from this process. Raw byte and result-value keywords stay off.
-        sessionName_ = L"Cipherazzi-LDAP-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
-            std::to_wstring(GetTickCount64());
-        properties_.resize(sizeof(EVENT_TRACE_PROPERTIES) + (sessionName_.size() + 1) * sizeof(wchar_t));
-        auto* properties = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data());
-        properties->Wnode.BufferSize = static_cast<ULONG>(properties_.size());
-        properties->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-        properties->Wnode.ClientContext = 2;
-        properties->BufferSize = 64;
-        properties->MinimumBuffers = 4;
-        properties->MaximumBuffers = 32;
-        properties->FlushTimer = 1;
-        properties->LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-        properties->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
-        TRACEHANDLE session{};
-        requireTrace(StartTraceW(&session, sessionName_.c_str(), properties), "Start LDAP Spy ETW session");
-        session_ = session;
+        requireTrace(session_.start(L"Cipherazzi-LDAP-"), "Start LDAP Spy ETW session");
 
         EVENT_FILTER_DESCRIPTOR filter{};
         filter.Ptr = reinterpret_cast<ULONGLONG>(&pid_);
@@ -293,11 +294,11 @@ LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& s
         parameters.Version = ENABLE_TRACE_PARAMETERS_VERSION_2;
         parameters.EnableFilterDesc = &filter;
         parameters.FilterDescCount = 1;
-        requireTrace(EnableTraceEx2(session_, &Provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE,
+        requireTrace(EnableTraceEx2(session_.handle, &Provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_VERBOSE,
             Keywords, 0, 0, &parameters), "Enable LDAP client ETW for the target PID");
 
         EVENT_TRACE_LOGFILEW logfile{};
-        logfile.LoggerName = sessionName_.data();
+        logfile.LoggerName = session_.name.data();
         logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
         logfile.EventRecordCallback = eventCallback;
         logfile.BufferCallback = bufferCallback;
@@ -317,12 +318,10 @@ LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& s
         record(std::move(status), std::move(detail));
         thread_ = std::thread([this]
         {
-            const auto error = ProcessTrace(&trace_, 1, nullptr, nullptr);
-            if (error != ERROR_SUCCESS && error != ERROR_CANCELLED)
-            {
-                traceError_.store(error);
+            traceResult_ = ProcessTrace(&trace_, 1, nullptr, nullptr);
+            if (traceResult_ != ERROR_SUCCESS && traceResult_ != ERROR_CANCELLED)
                 ++counters_.telemetryLost;
-            }
+            finished_ = true;
         });
     }
     catch (...)
@@ -334,7 +333,20 @@ LdapSpy::LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& s
 
 LdapSpy::~LdapSpy() { stop(); }
 
-void LdapSpy::check() const { requireTrace(traceError_.load(), "Consume LDAP Spy ETW events"); }
+std::optional<std::string> LdapSpy::stopReason() const
+{
+    // An externally stopped ETW session can complete successfully while its target is still running.
+    if (finished_)
+    {
+        if (traceResult_ != ERROR_SUCCESS && traceResult_ != ERROR_CANCELLED)
+            return std::system_error(static_cast<int>(traceResult_), std::system_category(),
+                "LDAP Spy stopped while consuming ETW events").what();
+        return "LDAP Spy stopped because its ETW session ended.";
+    }
+    if (targetExited())
+        return "LDAP Spy stopped because its target process exited.";
+    return {};
+}
 
 bool LdapSpy::targetExited() const { return WaitForSingleObject(target_.get(), 0) == WAIT_OBJECT_0; }
 
@@ -342,11 +354,9 @@ void LdapSpy::stop() noexcept
 {
     // A normal stop flushes the final events before the journal finishes.
     bool closed = false;
-    if (session_)
+    if (session_.handle)
     {
-        const auto error = ControlTraceW(session_, sessionName_.c_str(),
-            reinterpret_cast<EVENT_TRACE_PROPERTIES*>(properties_.data()), EVENT_TRACE_CONTROL_STOP);
-        session_ = 0;
+        const auto error = session_.stop();
         closed = error != ERROR_SUCCESS && trace_ != INVALID_PROCESSTRACE_HANDLE;
         if (closed)
             CloseTrace(trace_);
@@ -406,19 +416,8 @@ void LdapSpy::event(const EVENT_RECORD& event)
     EndpointEvent row;
     row.timestampUs = timestamp;
     Json detail{{"etw_event_id", id}};
-    if (id == SearchEvent)
-    {
-        if (!search(payload, pid_, row, detail))
-            return;
-    }
-    else
-    {
-        const auto* message = reinterpret_cast<const char*>(payload.data());
-        const auto* end = static_cast<const char*>(std::memchr(message, 0, payload.size()));
-        if (!end || !diagnostic(id, {message, static_cast<size_t>(end - message)}, row, detail))
-            return;
-    }
-    record(std::move(row), std::move(detail));
+    if (LdapSpyDetail::parse(id, payload, pid_, row, detail))
+        record(std::move(row), std::move(detail));
 }
 
 void LdapSpy::record(EndpointEvent row, Json detail)

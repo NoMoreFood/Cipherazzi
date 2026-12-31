@@ -3,8 +3,7 @@
 #include "Model.h"
 #include <winsock2.h>
 #include <windows.h>
-#include <evntrace.h>
-#include <evntcons.h>
+#include "TraceSession.h"
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -95,9 +94,7 @@ private:
     std::array<UdpSnapshot, 2> udpSnapshots_;
     Counters& counters_;
     std::string status_;
-    std::wstring name_;
-    std::vector<uint8_t> properties_;
-    TRACEHANDLE session_{};
+    TraceSession session_;
     TRACEHANDLE trace_{INVALID_PROCESSTRACE_HANDLE};
     std::thread thread_;
     std::mutex mutex_;

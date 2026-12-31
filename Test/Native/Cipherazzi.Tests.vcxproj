@@ -34,6 +34,7 @@
     <ClCompile Include="Parsing.cpp" />
     <ClCompile Include="Rdma.cpp" />
     <ClCompile Include="Retention.cpp" />
+    <ClCompile Include="Spy.cpp" />
     <ClCompile Include="Ownership.cpp" />
     <ClCompile Include="Rpc.cpp" />
     <ClCompile Include="Tests.cpp" />

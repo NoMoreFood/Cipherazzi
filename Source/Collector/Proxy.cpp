@@ -688,6 +688,8 @@ struct Proxy::Impl
         wdParam(divert, WINDIVERT_PARAM_QUEUE_SIZE, WINDIVERT_PARAM_QUEUE_SIZE_MAX);
         wdParam(divert, WINDIVERT_PARAM_QUEUE_TIME, WinDivertQueueTimeMs);
 
+        // The journal can receive the first redirected connection before start() returns.
+        proxy.used_ = true;
         redirectThread = std::thread([this, handle = divert] { redirectLoop(handle); });
         listenerThread = std::thread([this] { listenerLoop(); });
     }
@@ -1345,6 +1347,9 @@ Proxy::~Proxy() = default;
 
 void Proxy::start(HttpSpyOptions options, Sink sink, ProxyTargets targets, Processes* processes)
 {
+    if (impl_)
+        throw std::logic_error("HTTP Spy proxy is already running");
+
     // A failed start unwinds the listener and temporary authority before returning to normal capture.
     auto next = std::make_unique<Impl>(std::move(options), std::move(sink), *this, std::move(targets), processes);
     next->start();
@@ -1383,7 +1388,10 @@ void UpstreamPorts::attribute(Observation& observation, Processes& processes)
 
 void Proxy::attribute(Observation& observation, Processes& processes)
 {
-    upstreamPorts_.attribute(observation, processes);
+    if (used())
+        upstreamPorts_.attribute(observation, processes);
+    else
+        processes.recheck(observation);
 }
 
 std::vector<std::string> Proxy::failures()
@@ -1393,6 +1401,8 @@ std::vector<std::string> Proxy::failures()
 }
 void Proxy::check()
 {
+    if (!impl_)
+        return;
     if (auto err = impl_->fatal.load())
         throw std::runtime_error("HTTPS proxy stopped (" + std::to_string(err) + ")");
     impl_->ca.check();

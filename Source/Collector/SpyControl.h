@@ -6,6 +6,64 @@
 
 namespace Cipherazzi
 {
+// Commit a revision only after the owning capture source has accepted the transition.
+struct SpyState
+{
+    std::string journal;
+    bool service{}, endpointOnly{}, passive{}, credentials{}, proxyAvailable{};
+    bool http{};
+    uint32_t ldapPid{};
+    uint64_t revision{};
+
+    void ldapStopped()
+    {
+        ldapPid = 0;
+        ++revision;
+    }
+
+    Json handle(const Json& request, const auto& setHttp, const auto& setLdap)
+    {
+        const auto& action = request.at("Action").string();
+        if (action != "Status")
+        {
+            // Reject stale commands after another Viewer changed a trace or the LDAP session ended.
+            if (request.at("Revision").get<uint64_t>() != revision)
+                throw std::runtime_error("Spy settings changed. Check the current state and try again.");
+            if (action == "EnableHttp" || action == "DisableHttp")
+            {
+                const bool enable = action == "EnableHttp";
+                if (endpointOnly)
+                    throw std::runtime_error("HTTP Spy requires packet capture.");
+                if (enable && !passive && !proxyAvailable)
+                    throw std::runtime_error("HTTP Spy requires the CipherazziLoopback package.");
+                if (enable == http)
+                    throw std::runtime_error("HTTP Spy is already in the requested state.");
+                setHttp(enable);
+                http = enable;
+            }
+            else if (action == "EnableLdap" && !ldapPid)
+            {
+                const auto pid = request.at("Pid").get<uint32_t>();
+                if (!pid)
+                    throw std::runtime_error("Enter the process ID of a running LDAP client.");
+                setLdap(pid);
+                ldapPid = pid;
+            }
+            else if (action == "DisableLdap" && ldapPid)
+            {
+                setLdap(0);
+                ldapPid = 0;
+            }
+            else
+                throw std::runtime_error("Invalid spy control request.");
+            ++revision;
+        }
+        return Json{{"Journal", journal}, {"Revision", revision}, {"Service", service},
+            {"EndpointOnly", endpointOnly}, {"Http", http}, {"Passive", passive}, {"Credentials", credentials},
+            {"LdapPid", ldapPid}, {"ProxyAvailable", proxyAvailable}};
+    }
+};
+
 // One local transaction per connection. The capture control loop serializes changes with source shutdown.
 class SpyControl
 {

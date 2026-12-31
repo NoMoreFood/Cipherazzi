@@ -47,7 +47,15 @@ std::filesystem::path collectorPath()
     return executable;
 }
 
-HMODULE LoopbackLibrary::load(const std::filesystem::path& executable)
+bool LoopbackLibrary::available()
+{
+    // A network-only installation can omit WinDivert. Check the package without loading it or starting a driver.
+    try { LoopbackLibrary{}.verify(collectorPath()); }
+    catch (const std::exception&) { return false; }
+    return true;
+}
+
+std::filesystem::path LoopbackLibrary::verify(const std::filesystem::path& executable)
 {
     // Keep the verified library and driver read-locked for every capture that uses them.
     const auto directory = std::filesystem::canonical(executable.parent_path()) / L"CipherazziLoopback";
@@ -55,6 +63,12 @@ HMODULE LoopbackLibrary::load(const std::filesystem::path& executable)
     const auto path = directory / LoopbackFiles[0].name;
     readLoopbackFile(path, LoopbackFiles[0], &library_);
     readLoopbackFile(directory / LoopbackFiles[1].name, LoopbackFiles[1], &driver_);
+    return path;
+}
+
+HMODULE LoopbackLibrary::load(const std::filesystem::path& executable)
+{
+    const auto path = verify(executable);
     module_.reset(LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
     if (!module_)
         throw std::runtime_error("Loopback capture package is unavailable; restore CipherazziLoopback "

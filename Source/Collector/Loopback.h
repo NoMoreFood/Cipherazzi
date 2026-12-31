@@ -29,9 +29,11 @@ std::vector<uint8_t> readLoopbackFile(const std::filesystem::path& path, const L
 class LoopbackLibrary
 {
 public:
+    static bool available();
     HMODULE load(const std::filesystem::path& executable);
 
 private:
+    std::filesystem::path verify(const std::filesystem::path& executable);
     FileSecurity::Handle directory_{nullptr, CloseHandle};
     FileSecurity::Handle library_{nullptr, CloseHandle};
     FileSecurity::Handle driver_{nullptr, CloseHandle};

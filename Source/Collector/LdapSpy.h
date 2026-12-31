@@ -3,22 +3,25 @@
 #include "Json.h"
 #include "Storage.h"
 #include "../Shared/FileSecurity.h"
-#include <evntrace.h>
-#include <evntcons.h>
+#include "TraceSession.h"
 
 namespace Cipherazzi
 {
+namespace LdapSpyDetail
+{
+bool parse(uint16_t id, Bytes payload, DWORD pid, EndpointEvent& row, Json& detail);
+}
+
 class LdapSpy
 {
 public:
     LdapSpy(Storage& storage, Counters& counters, uint32_t pid, uint64_t& sequence);
     ~LdapSpy();
-    void check() const;
-    uint32_t pid() const { return pid_; }
-    bool targetExited() const;
+    std::optional<std::string> stopReason() const;
     void stop() noexcept;
 
 private:
+    bool targetExited() const;
     static void WINAPI eventCallback(EVENT_RECORD* event) noexcept;
     static ULONG WINAPI bufferCallback(EVENT_TRACE_LOGFILEW* trace) noexcept;
     void event(const EVENT_RECORD& event);
@@ -30,12 +33,12 @@ private:
     FileSecurity::Handle target_{nullptr, CloseHandle};
     int64_t startedUs_{};
     std::string image_;
-    std::wstring registryPath_, sessionName_;
-    std::vector<uint8_t> properties_;
-    TRACEHANDLE session_{};
+    std::wstring registryPath_;
+    TraceSession session_;
     TRACEHANDLE trace_{INVALID_PROCESSTRACE_HANDLE};
     std::thread thread_;
-    std::atomic<ULONG> traceError_{};
+    ULONG traceResult_{};
+    std::atomic<bool> finished_{};
     uint32_t lost_{};
     uint64_t& sequence_;
 };
