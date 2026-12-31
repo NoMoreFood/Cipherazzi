@@ -287,10 +287,10 @@ internal sealed partial class MainForm : Form
                 () => new CertificatesView(settings)),
             ("Policies", "Evaluate captured observations against the enabled cryptographic policies.",
                 () => new PoliciesView(settings)),
-            ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.",
-                () => new HttpSpyView(settings)),
             ("Paths", "Follow communication between endpoints and inspect the evidence for each path.",
                 () => new PathsView(settings)),
+            ("HTTP Spy", "Read decrypted HTTP and HTTPS requests and responses recorded by the collector.",
+                () => new HttpSpyView(settings)),
             ("LDAP Spy", "Read operations reported by a selected Windows LDAP client process.",
                 () => new EndpointView(settings, ldapSpy: true))
         })
