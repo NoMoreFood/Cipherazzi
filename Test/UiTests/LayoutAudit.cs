@@ -367,7 +367,12 @@ internal static class LayoutAudit
                 tabs.SelectedIndex = 0;
                 window.Font = new Font("Segoe UI", 9);
                 window.ClientSize = new Size(1000, 650);
-                search.Text = "no-match-layout-audit";
+                refresh.Select();
+                var hintStart = TextStart(search);
+                search.Text = "SNI-no-match-layout-audit";
+                var valueStart = TextStart(search);
+                Require(hintStart >= 0 && valueStart >= 0 && Math.Abs(hintStart - valueStart) <= 1,
+                    $"Search placeholder starts at {hintStart}, typed text at {valueStart}.");
                 await Until(() => grid.RowCount == 0 && refresh.Enabled);
                 await Task.Delay(400);
                 Capture(window, "empty-filter", output, frames);
@@ -587,6 +592,20 @@ internal static class LayoutAudit
             if (ratio < minimum)
                 issues.Add($"Low-contrast label ({ratio:0.0}:1): {control.Text}");
         }
+    }
+
+    private static int TextStart(TextBox edit)
+    {
+        // Compare the first visible stroke of the same letter, ignoring the border and antialiasing.
+        using var image = new Bitmap(edit.Width, edit.Height);
+        edit.DrawToBitmap(image, new Rectangle(Point.Empty, edit.Size));
+        var border = (edit.Width - edit.ClientSize.Width) / 2;
+        var background = image.GetPixel(border, border);
+        for (var x = border; x < image.Width - border; ++x)
+            for (var y = border; y < image.Height - border; ++y)
+                if (Contrast(image.GetPixel(x, y), background) > 1.5)
+                    return x - border;
+        return -1;
     }
 
     private static double Contrast(Color first, Color second)

@@ -91,6 +91,38 @@ internal sealed class InputTextBox : TextBox
         base.OnDpiChangedAfterParent(e);
         Height = PreferredHeight;
     }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int Paint = 0x000F, PrintClient = 0x0318;
+        if (m.Msg is not (Paint or PrintClient) || PlaceholderText.Length == 0 || Focused || TextLength != 0)
+        {
+            base.WndProc(ref m);
+            return;
+        }
+
+        // WinForms draws its placeholder against the client edge. Let Windows handle editing and selection.
+        SetStyle(ControlStyles.UserPaint, true);
+        try { base.WndProc(ref m); }
+        finally { SetStyle(ControlStyles.UserPaint, false); }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        // Use the native text area so the hint follows the edit margins after font and DPI changes.
+        const int GetRect = 0x00B2;
+        SendMessage(Handle, GetRect, 0, out var rect);
+        var bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        e.Graphics.Clear(BackColor);
+        TextRenderer.DrawText(e.Graphics, PlaceholderText, Font, bounds, SystemColors.GrayText,
+            TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix |
+            TextFormatFlags.NoPadding);
+    }
+
+    private readonly record struct EditRect(int Left, int Top, int Right, int Bottom);
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendMessage(nint window, int message, nint wparam, out EditRect rect);
 }
 
 // Tracks the cursor that starts each visited page; page 0 holds the newest rows.
