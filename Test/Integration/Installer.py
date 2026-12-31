@@ -279,6 +279,7 @@ def verify(package, payload, output):
                                 f"Feature selection leaked into {component}: {requested.value}")
                 report["feature_combinations"].append(states)
                 check(set_property(session, "EXISTINGCOLLECTOR", "1"), "Simulate an existing service")
+                check(set_property(session, "COLLECTORINSTALLER", ""), "Clear installer ownership from AppSearch")
                 assert_true(evaluate_condition(session, guard) == (1 if "Collector" in chosen else 0),
                             "An unmanaged service can be overwritten or incorrectly blocks Viewer installation")
                 check(set_property(session, "COLLECTORINSTALLER", upgrade_code), "Simulate installer ownership")
