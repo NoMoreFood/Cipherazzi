@@ -67,6 +67,8 @@ public sealed class AlgorithmCatalog
         };
         if (catalog != null)
             return catalog.Describe(value);
+        if (field == "extension_ids" && ExtensionName(AlgorithmId(value)) is { } extension)
+            return $"{extension} ({value})";
         if (field is "smb_selected_dialect" or "smb_offered_dialects" &&
             AlgorithmId(value) is > 0 and var dialect && SmbDialectConverter.Dialects.TryGetValue(dialect, out var smb))
             return $"{smb} ({value})";
@@ -75,6 +77,34 @@ public sealed class AlgorithmCatalog
             return $"{tls} ({value})";
         return value;
     }
+
+    // Friendly names for IANA TLS ExtensionType assignments and the GREASE values reserved by RFC 8701.
+    private static string? ExtensionName(int id) => id switch
+    {
+        0 => "Server Name", 1 => "Maximum Fragment Length", 2 => "Client Certificate URL",
+        3 => "Trusted CA Keys", 4 => "Truncated HMAC", 5 => "Status Request",
+        6 => "User Mapping", 7 => "Client Authorization", 8 => "Server Authorization",
+        9 => "Certificate Type", 10 => "Supported Groups", 11 => "EC Point Formats",
+        12 => "SRP", 13 => "Signature Algorithms", 14 => "Use SRTP", 15 => "Heartbeat",
+        16 => "ALPN", 17 => "Status Request v2", 18 => "Signed Certificate Timestamp",
+        19 => "Client Certificate Type", 20 => "Server Certificate Type", 21 => "Padding",
+        22 => "Encrypt Then MAC", 23 => "Extended Master Secret", 24 => "Token Binding",
+        25 => "Cached Information", 26 => "TLS LTS", 27 => "Certificate Compression",
+        28 => "Record Size Limit", 29 => "PWD Protect", 30 => "PWD Clear", 31 => "Password Salt",
+        32 => "Ticket Pinning", 33 => "Certificate with External PSK", 34 => "Delegated Credential",
+        35 => "Session Ticket", 36 => "TLMSP", 37 => "TLMSP Proxying", 38 => "TLMSP Delegate",
+        39 => "Supported EKT Ciphers", 41 => "Pre-Shared Key", 42 => "Early Data",
+        43 => "Supported Versions", 44 => "Cookie", 45 => "PSK Key Exchange Modes",
+        47 => "Certificate Authorities", 48 => "OID Filters", 49 => "Post-Handshake Authentication",
+        50 => "Certificate Signature Algorithms", 51 => "Key Share", 52 => "Transparency Information",
+        53 => "Connection ID (Deprecated)", 54 => "Connection ID", 55 => "External ID Hash",
+        56 => "External Session ID", 57 => "QUIC Transport Parameters", 58 => "Ticket Request",
+        59 => "DNSSEC Chain", 60 => "Sequence Number Encryption Algorithms", 61 => "RRC",
+        62 => "TLS Flags", 63 => "DANE Client ID", 0xCA34 => "Trust Anchors",
+        0xFD00 => "ECH Outer Extensions", 0xFE0D => "Encrypted Client Hello", 0xFF01 => "Renegotiation Info",
+        _ when (id & 0x0F0F) == 0x0A0A && (id >> 8) == (id & 0xFF) => "GREASE",
+        _ => null
+    };
 
     internal int Id(string value) => AlgorithmId(lookup.GetValueOrDefault(value)?.Identifier ?? value);
 

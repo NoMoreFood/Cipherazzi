@@ -1131,9 +1131,13 @@ public sealed record ColumnDefinition(string Name, string Caption, string Catego
     internal string Display(Dictionary<string, string> values)
     {
         var value = values.GetValueOrDefault(Name, "");
-        if (Name == "OfferedCiphers" && value.Length > 0)
+        if (value.Length > 0 && Name is "OfferedCiphers" or "ClientExtensions" or "ServerExtensions")
+        {
+            // Use the same registry as the corresponding negotiation stage.
+            var field = Name == "OfferedCiphers" ? "cipher_ids" : "extension_ids";
             return string.Join(", ", value.Split(',', StringSplitOptions.TrimEntries)
-                .Select(AlgorithmCatalog.Ciphers.Describe));
+                .Select(id => AlgorithmCatalog.DescribeField(field, id)));
+        }
         if (Name == "Findings" && value.Length == 0)
             return EvidenceLabels.NotPresent;
         if (Name == "Process" && value == "Unattributed")

@@ -208,9 +208,21 @@ internal static class Program
                     grid.CurrentRow.Cells["NegotiationStages"].Value?.ToString() == "4",
                     "PQC classification and stage columns were not populated.");
 
+                // Compare the recorded summary lists with the numeric extensions on each hello.
+                const string clientExtensions = "Server Name (0x0000), Supported Groups (0x000A), " +
+                    "Signature Algorithms (0x000D), ALPN (0x0010), GREASE (0x0A0A), 0xBEEF, " +
+                    "Certificate Compression (0x001B), Supported Versions (0x002B), Key Share (0x0033)";
+                const string serverExtensions = "Key Share (0x0033), Supported Versions (0x002B)";
+                Require(identityProperties[("Negotiation 03 · ClientHello", "Extension IDs")]
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == clientExtensions &&
+                    identityProperties[("Negotiation 04 · ServerHello", "Extension IDs")]
+                    .GetValue(details.Grid.SelectedObject)?.ToString() == serverExtensions,
+                    "The inspector lost extension names, unknown IDs or wire order.");
+
                 // Distinguish incomplete, unrecognized, absent, encrypted and irrelevant evidence in both views.
                 foreach (var (column, expected) in new[]
                 {
+                    ("ClientExtensions", clientExtensions), ("ServerExtensions", serverExtensions),
                     ("Ticket", "Not Observed"), ("AlertLevel", "Unknown"), ("EmsOffered", "Not Present"),
                     ("SelectedAlpn", "Hidden (Encrypted)"), ("Ems", "Not Applicable")
                 })
@@ -596,24 +608,26 @@ internal static class Program
             "client_certificates":[]}],
           "group_class":"Hybrid post-quantum","group_standardization":"Standardized",
           "group_components":["X25519","ML-KEM-768"],"group_reference":"RFC10024",
+          "client_extensions":"0x0000, 0x000A, 0x000D, 0x0010, 0x0A0A, 0xBEEF, 0x001B, 0x002B, 0x0033",
+          "server_extensions":"0x0033, 0x002B",
           "classification_rule_version":1,"negotiation_stages_dropped":0,"negotiation_history_truncated":false,
           "negotiation_stages":[
             {"type":"ClientHello","ordinal":1,"timestamp_us":1790956000000000,"handshake_bytes":240,
              "legacy_version":771,"ech_offered":false,"sni":"pqc-fixture.test","alpn":["h2"],
              "offered_version_ids":[772,771],"cipher_ids":[4866,4865],"group_ids":[4588,29],
-             "signature_ids":[2052,1027],"certificate_signature_ids":[],"extension_ids":[0,10,13,16,43,51],
-             "key_shares":[{"group_id":29,"bytes":32}]},
+             "signature_ids":[2052,1027],"certificate_signature_ids":[],
+             "extension_ids":[0,10,13,16,2570,48879,27,43,51],"key_shares":[{"group_id":29,"bytes":32}]},
             {"type":"HelloRetryRequest","ordinal":2,"timestamp_us":1790956000010000,"handshake_bytes":84,
              "legacy_version":771,"selected_version":772,"cipher_id":4866,"selected_group_id":4588,
              "extension_ids":[43,51],"key_shares":[]},
             {"type":"ClientHello","ordinal":3,"timestamp_us":1790956000020000,"handshake_bytes":1424,
              "legacy_version":771,"ech_offered":false,"sni":"pqc-fixture.test","alpn":["h2"],
              "offered_version_ids":[772,771],"cipher_ids":[4866,4865],"group_ids":[4588,29],
-             "signature_ids":[2052,1027],"certificate_signature_ids":[],"extension_ids":[0,10,13,16,43,51],
-             "key_shares":[{"group_id":4588,"bytes":1216}]},
+             "signature_ids":[2052,1027],"certificate_signature_ids":[],
+             "extension_ids":[0,10,13,16,2570,48879,27,43,51],"key_shares":[{"group_id":4588,"bytes":1216}]},
             {"type":"ServerHello","ordinal":4,"timestamp_us":1790956000030000,"handshake_bytes":1212,
              "legacy_version":771,"selected_version":772,"cipher_id":4866,"selected_group_id":4588,
-             "extension_ids":[43,51],"key_shares":[{"group_id":4588,"bytes":1120}]}
+             "extension_ids":[51,43],"key_shares":[{"group_id":4588,"bytes":1120}]}
           ]
         }
         """;
