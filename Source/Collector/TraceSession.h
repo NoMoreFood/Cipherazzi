@@ -4,8 +4,8 @@
 #include <windows.h>
 #include <evntrace.h>
 #include <evntcons.h>
-#include <algorithm>
 #include <cstring>
+#include <cwchar>
 
 namespace Cipherazzi
 {
@@ -61,19 +61,30 @@ private:
 
     static void stopAbandonedSessions(std::wstring_view prefix)
     {
-        // A killed collector can leave its ETW sessions running. Only reclaim sessions with a known dead owner.
-        constexpr size_t Sessions = 64, Size = sizeof(EVENT_TRACE_PROPERTIES) + 2 * 1024 * sizeof(wchar_t);
-        std::vector<uint8_t> storage(Sessions * Size);
-        EVENT_TRACE_PROPERTIES* list[Sessions]{};
-        for (size_t index = 0; index < Sessions; ++index)
+        // Windows can be configured for more than the default number of trace sessions.
+        constexpr size_t NameBytes = 1024 * sizeof(wchar_t), Size = sizeof(EVENT_TRACE_PROPERTIES) + 2 * NameBytes;
+        std::vector<uint8_t> storage;
+        std::vector<EVENT_TRACE_PROPERTIES*> list;
+        ULONG count = 32, result;
+        do
         {
-            list[index] = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(storage.data() + index * Size);
-            list[index]->Wnode.BufferSize = static_cast<ULONG>(Size);
-        }
-        ULONG count = 0;
-        if (QueryAllTracesW(list, static_cast<ULONG>(Sessions), &count) != ERROR_SUCCESS)
+            storage.assign(count * Size, 0);
+            list.resize(count);
+            for (size_t index = 0; index < count; ++index)
+            {
+                auto* entry = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(storage.data() + index * Size);
+                entry->Wnode.BufferSize = static_cast<ULONG>(Size);
+                entry->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+                entry->LogFileNameOffset = static_cast<ULONG>(sizeof(EVENT_TRACE_PROPERTIES) + NameBytes);
+                list[index] = entry;
+            }
+            result = QueryAllTracesW(list.data(), count, &count);
+        } while (result == ERROR_MORE_DATA && count > list.size());
+        if (result != ERROR_SUCCESS)
             return;
-        for (ULONG index = 0; index < std::min<ULONG>(count, Sessions); ++index)
+
+        // A killed collector can leave its ETW sessions running. Only reclaim sessions with a known dead owner.
+        for (ULONG index = 0; index < count; ++index)
         {
             if (!list[index]->LoggerNameOffset)
                 continue;
