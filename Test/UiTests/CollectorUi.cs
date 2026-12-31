@@ -157,7 +157,12 @@ internal static class CollectorUi
             using var insert = connection.CreateCommand();
             insert.CommandText = """
                 INSERT INTO capture_sessions(id,started_us,updated_us,source,process_status,status,computer_name)
-                VALUES(@id,@now,@now,'fixture','disabled','running','local')
+                VALUES(@id,@now,@now,'fixture','disabled','running','local');
+                INSERT INTO endpoint_events(id,run_id,timestamp_us,provider,kind,result,pid,peer,port,
+                    protocol,cipher,certificate_id,detail_json,change_revision)
+                VALUES('ldap-event',@id,@now,'Microsoft-Windows-LDAP-Client','Search Request','Redacted',4242,
+                    '',0,'LDAP','','',
+                    '{"ldap_process":"directory.exe","search_base":"DC=example","requested_attributes":"givenName"}',1)
                 """;
             insert.Parameters.AddWithValue("@id", run);
             insert.Parameters.AddWithValue("@now", DatabaseSource.UtcNowUs);
@@ -171,6 +176,16 @@ internal static class CollectorUi
             target.Open();
             source.BackupDatabase(target);
         }
+
+        // General endpoint filters and the LDAP workspace must find the same process and search metadata.
+        var database = DatabaseSource.Sqlite(journal);
+        var filter = new Query("", "", false, PageCursor.Newest)
+        {
+            Conditions = [new(ObservationField.Process, FilterComparison.Equals, "directory.exe")]
+        };
+        foreach (var term in new[] { "directory.exe", "DC=example", "givenName" })
+            Require(Insights.ReadEvents(database, filter with { Search = term }, long.MaxValue, "\uffff",
+                0, default).Rows.Single().Process == "directory.exe", "Missing LDAP endpoint match for " + term);
 
         using var server = new NamedPipeServerStream("Cipherazzi.Spy." + run, PipeDirection.InOut, 1,
             PipeTransmissionMode.Message, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

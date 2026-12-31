@@ -201,7 +201,8 @@ internal static class InvestigationSql
             ObservationField.FlowId => ["c.flow_id"],
             ObservationField.EventId => ["e.id"],
             ObservationField.Computer => ["s.computer_name"],
-            ObservationField.Process => endpoint ? [Json("assessment.process"), Json("assessment.path")] :
+            ObservationField.Process => endpoint ?
+                [Json("assessment.process"), Json("assessment.path"), Json("ldap_process")] :
                 [ObservationSql.SourceProcess, "c.source_path",
                  ObservationSql.DestinationProcess, "c.destination_path"],
             ObservationField.ClientProcess => Process("client"),
@@ -325,14 +326,11 @@ internal static class InvestigationSql
         {
             var document = source.SafeJson("e.detail_json");
             string Field(string path) => source.JsonValue(document, "assessment." + path);
-            List<string> fields = ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol",
+            string[] fields = ["e.peer", "e.provider", "e.kind", "e.result", "e.cipher", "e.protocol",
                 "s.computer_name", Field("process"), Field("path"), source.JsonValue(document, "service_name"),
                 Field("server_name"), Field("group_name"), Field("crypto.group_class"), Field("crypto.transport"),
-                Field("key_exchange"), Field("authentication")];
-            if (query.Conditions.Any(condition => condition.Field == ObservationField.Provider &&
-                condition.Comparison == FilterComparison.Equals && condition.Value == Insights.LdapClientProvider))
-                fields.AddRange([source.JsonValue(document, "ldap_process"), source.JsonValue(document, "search_base"),
-                    source.JsonValue(document, "requested_attributes")]);
+                Field("key_exchange"), Field("authentication"), source.JsonValue(document, "ldap_process"),
+                source.JsonValue(document, "search_base"), source.JsonValue(document, "requested_attributes")];
             conditions.Add(source.TextMatch(command, fields, "@endpointPattern", query.Search));
             DatabaseSource.AddParameter(command, "@endpointPattern", "%" + Escape(query.Search) + "%");
         }
